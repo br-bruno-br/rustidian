@@ -644,8 +644,8 @@ mod tests {
     #[test]
     fn normaliza_ordena_funde_e_corta_no_texto() {
         let s = Selections::new(vec![sel(9, 9), sel(2, 5), sel(4, 7), sel(7, 7)], 1, 8);
-        // 2..5 e 4..7 se sobrepõem; 7 toca o fim de 4..7; 9 é cortado em 8 e também toca.
-        assert_eq!(s.items(), [sel(2, 8)]);
+        // 2..5 e 4..7 se sobrepõem; 7 toca o fim de 4..7; 9 é cortado em 8 e fica à parte.
+        assert_eq!(s.items(), [sel(2, 7), sel(8, 8)]);
         assert_eq!(s.primary_index(), 0);
         let s = Selections::new(vec![sel(5, 5), sel(5, 5), sel(1, 1)], 2, 10);
         assert_eq!(s.items(), [sel(1, 1), sel(5, 5)]);
