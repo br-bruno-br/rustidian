@@ -3391,7 +3391,8 @@ impl Editor {
                             let response = ui.add(
                                 egui::Button::new(RichText::new(&candidate.label).size(14.0))
                                     .selected(index == self.completion_selected)
-                                    .frame_when_inactive(false)
+                                    // O item da vez com fundo: é o que o Enter insere.
+                                    .frame_when_inactive(index == self.completion_selected)
                                     .min_size(egui::vec2(330.0, crate::theme::space::CONTROL)),
                             );
                             crate::ui_probe::record(
