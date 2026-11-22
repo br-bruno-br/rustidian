@@ -1288,7 +1288,7 @@ fn nota_nova_nasce_vazia_o_titulo_selecionado_renomeia_e_enter_leva_ao_corpo() {
         session.app().dialog.is_none(),
         "criar nota não abre um modal de nome"
     );
-    let first = session.path("Untitled.md");
+    let first = session.path("Sem título.md");
     assert!(first.is_file());
     assert_eq!(
         std::fs::read(&first).unwrap(),
@@ -1316,7 +1316,7 @@ fn criar_nota_pelo_comando_usa_nomes_sem_colisao_e_nao_toca_nas_existentes() {
     session.key(egui::Modifiers::NONE, egui::Key::Escape);
     session.command("New note");
     session.key(egui::Modifiers::NONE, egui::Key::Escape);
-    for name in ["Untitled.md", "Untitled 1.md", "Untitled 2.md"] {
+    for name in ["Sem título.md", "Sem título 1.md", "Sem título 2.md"] {
         assert_eq!(std::fs::read(session.path(name)).unwrap(), b"", "{name}");
     }
     assert!(session.app().dialog.is_none());
@@ -1594,7 +1594,7 @@ fn mover_pasta_aninhada_atualiza_ligacoes_abas_e_historico_e_recusa_destinos_ins
 fn new_folder_in(session: &mut Session, folder: &str, name: &str) {
     session.app_mut().ask(Dialog::NewFolder);
     session.app_mut().dialog_path = Some(PathBuf::from(folder));
-    session.app_mut().dialog_input = "Untitled".into();
+    session.app_mut().dialog_input = "Sem título".into();
     session.settle();
     fill_dialog(session, name);
 }
@@ -1604,9 +1604,13 @@ fn folder_session() -> Session {
     std::fs::create_dir_all(session.path("Create here/Nested")).unwrap();
     std::fs::create_dir_all(session.path("Elsewhere")).unwrap();
     write_note(&session, "Elsewhere/Active.md", "ACTIVE_ELSEWHERE\n");
-    write_note(&session, "Untitled.md", "KEEP_ROOT\n");
-    write_note(&session, "Create here/Untitled.md", "KEEP_PARENT\n");
-    write_note(&session, "Create here/Nested/Untitled.md", "KEEP_NESTED\n");
+    write_note(&session, "Sem título.md", "KEEP_ROOT\n");
+    write_note(&session, "Create here/Sem título.md", "KEEP_PARENT\n");
+    write_note(
+        &session,
+        "Create here/Nested/Sem título.md",
+        "KEEP_NESTED\n",
+    );
     refresh(&mut session, 7);
     session.open_note("Elsewhere/Active");
     session
@@ -1617,17 +1621,17 @@ fn nova_nota_numa_pasta_fechada_cria_filha_unica_renomeia_no_lugar_e_salva() {
     let mut session = folder_session();
     session.app_mut().create_note_in(Path::new("Create here"));
     session.settle();
-    assert_eq!(active_file(&session), "Untitled 1.md");
-    assert!(session.path("Create here/Untitled 1.md").is_file());
+    assert_eq!(active_file(&session), "Sem título 1.md");
+    assert!(session.path("Create here/Sem título 1.md").is_file());
     assert_eq!(
-        std::fs::read(session.path("Create here/Untitled 1.md")).unwrap(),
+        std::fs::read(session.path("Create here/Sem título 1.md")).unwrap(),
         b""
     );
     session.type_text("Created child");
     session.key(egui::Modifiers::NONE, egui::Key::Enter);
     let renamed = session.path("Create here/Created child.md");
     session.wait_for(|_| renamed.is_file());
-    assert!(!session.path("Create here/Untitled 1.md").exists());
+    assert!(!session.path("Create here/Sem título 1.md").exists());
     assert!(
         !session.path("Created child.md").exists(),
         "renomeia dentro da pasta, não na raiz"
@@ -1663,7 +1667,7 @@ fn nome_so_de_pasta_fica_preso_a_pasta_clicada_e_aceita_aninhadas_e_unicode() {
     assert!(!session.path("Create here/Root child").exists());
     session.app_mut().create_note_in(Path::new(""));
     session.settle();
-    assert!(session.path("Untitled 1.md").is_file());
+    assert!(session.path("Sem título 1.md").is_file());
 }
 
 #[test]
@@ -1688,9 +1692,9 @@ fn pasta_repetida_com_escape_ou_vazia_falha_sem_criar_caminhos() {
     assert_eq!(file_set(&session), before);
     // As notas protegidas continuam com os bytes originais.
     for (path, text) in [
-        ("Untitled.md", "KEEP_ROOT\n"),
-        ("Create here/Untitled.md", "KEEP_PARENT\n"),
-        ("Create here/Nested/Untitled.md", "KEEP_NESTED\n"),
+        ("Sem título.md", "KEEP_ROOT\n"),
+        ("Create here/Sem título.md", "KEEP_PARENT\n"),
+        ("Create here/Nested/Sem título.md", "KEEP_NESTED\n"),
     ] {
         assert_eq!(std::fs::read_to_string(session.path(path)).unwrap(), text);
     }
@@ -1699,7 +1703,7 @@ fn pasta_repetida_com_escape_ou_vazia_falha_sem_criar_caminhos() {
 fn new_folder_in_cancelled(session: &mut Session) {
     session.app_mut().ask(Dialog::NewFolder);
     session.app_mut().dialog_path = Some(PathBuf::from("Create here"));
-    session.app_mut().dialog_input = "Untitled".into();
+    session.app_mut().dialog_input = "Sem título".into();
     session.settle();
     session.type_text("Cancelled child");
     session.key(egui::Modifiers::NONE, egui::Key::Escape);

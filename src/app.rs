@@ -1887,7 +1887,7 @@ impl NotesApp {
                 .get(self.active)
                 .and_then(|tab| tab.document.path.parent())
                 .unwrap_or(Path::new(""))
-                .join("Untitled")
+                .join("Sem título")
                 .display()
                 .to_string(),
             Dialog::SaveCopy => self
@@ -3263,7 +3263,7 @@ impl NotesApp {
                 FileAction::NewFolder(folder) => {
                     self.ask(Dialog::NewFolder);
                     self.dialog_path = Some(folder);
-                    self.dialog_input = "Untitled".into();
+                    self.dialog_input = "Sem título".into();
                 }
                 FileAction::OpenInNewTab(path) => self.open_note_at(&path, true),
                 FileAction::Copy(path) => {

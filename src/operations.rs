@@ -281,7 +281,7 @@ impl Vault {
             return Err("Escolha uma pasta visível dentro deste cofre.".into());
         }
         // The existing safe-path routine checks every ancestor and rejects links.
-        let destination = self.safe_file_path(&folder.join("Untitled.md"), create)?;
+        let destination = self.safe_file_path(&folder.join("Sem título.md"), create)?;
         let parent = destination.parent().ok_or("Escolha uma pasta.")?;
         let metadata = std::fs::symlink_metadata(parent)
             .map_err(|_| "Esta pasta não existe. Use Shift+Enter para criá-la.")?;

@@ -713,9 +713,9 @@ impl Vault {
         }
         for number in 0..u64::MAX {
             let name = if number == 0 {
-                "Untitled.md".to_owned()
+                "Sem título.md".to_owned()
             } else {
-                format!("Untitled {number}.md")
+                format!("Sem título {number}.md")
             };
             let path = folder.join(name);
             let absolute = self.root.join(&path);
