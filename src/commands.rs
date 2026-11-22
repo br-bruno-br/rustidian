@@ -632,7 +632,7 @@ pub fn label(name: &str) -> &str {
         CLOSE_OTHER_TABS => "Fechar todas as outras abas",
         OPEN_FILE => "Abrir arquivo…",
         OPEN_FOLDER => "Abrir pasta…",
-        OPEN_GRAPH => "Visão de grafo: Abrir visão de grafo",
+        OPEN_GRAPH => "Visão de grafo: Abrir grafo geral",
         OPEN_LOCAL_GRAPH => "Visão de grafo: Abrir grafo local",
         INCREASE_FONT_SIZE => "Aumentar tamanho da fonte",
         DECREASE_FONT_SIZE => "Diminuir tamanho da fonte",
@@ -728,21 +728,32 @@ pub fn ranked(query: &str, scope: Scope) -> Vec<&'static Command> {
     );
     // Um comando que apaga não entra por letras soltas: "tema" casava com "Move file to
     // sysTEM trAsh" e punha a lixeira ao lado do tema. Ele ainda entra pelos pedaços inteiros.
-    let mut scored: Vec<(&'static Command, u32)> = pattern
+    //
+    // O terceiro valor diz se o comando casou só por letras soltas do nome em inglês: esses vêm
+    // depois dos que casam com o nome mostrado ("tema" trazia "Modelos: Inserir data atual" por
+    // "TEMplAtes"). Um pedaço inteiro do nome em inglês ("graph") conta como casamento direto.
+    let lower = query.to_lowercase();
+    let mut scored: Vec<(&'static Command, u32, bool)> = pattern
         .match_list(available(), &mut matcher)
         .into_iter()
         .filter(|(command, _)| {
-            command.name != TRASH_FILE
-                || command.name.to_lowercase().contains(&query.to_lowercase())
+            command.name != TRASH_FILE || command.name.to_lowercase().contains(&lower)
+        })
+        .map(|(command, score)| {
+            let loose = !command.name.to_lowercase().contains(&lower);
+            (command, score, loose)
         })
         .collect();
     for (shown, score) in shown_pattern.match_list(available().map(Shown), &mut matcher) {
         match scored
             .iter_mut()
-            .find(|(known, _)| std::ptr::eq(*known, shown.0))
+            .find(|(known, _, _)| std::ptr::eq(*known, shown.0))
         {
-            Some(entry) => entry.1 = entry.1.max(score),
-            None => scored.push((shown.0, score)),
+            Some(entry) => {
+                entry.1 = entry.1.max(score);
+                entry.2 = false;
+            }
+            None => scored.push((shown.0, score, false)),
         }
     }
     // O casamento por pedaços do nucleo falha quando o nome mostrado tem letra acentuada e a
@@ -751,20 +762,21 @@ pub fn ranked(query: &str, scope: Scope) -> Vec<&'static Command> {
     let words: Vec<String> = query.split_whitespace().map(fold).collect();
     if !words.is_empty() {
         for command in available() {
-            if scored
-                .iter()
-                .any(|(known, _)| std::ptr::eq(*known, command))
-            {
+            let shown = fold(label(command.name));
+            if !words.iter().all(|word| shown.contains(word.as_str())) {
                 continue;
             }
-            let shown = fold(label(command.name));
-            if words.iter().all(|word| shown.contains(word.as_str())) {
-                scored.push((command, 1));
+            match scored
+                .iter_mut()
+                .find(|(known, _, _)| std::ptr::eq(*known, command))
+            {
+                Some(entry) => entry.2 = false,
+                None => scored.push((command, 1, false)),
             }
         }
     }
-    scored.sort_by_key(|entry| std::cmp::Reverse(entry.1));
-    let mut matches: Vec<_> = scored.into_iter().map(|(command, _)| command).collect();
+    scored.sort_by_key(|entry| (entry.2, std::cmp::Reverse(entry.1)));
+    let mut matches: Vec<_> = scored.into_iter().map(|(command, _, _)| command).collect();
     if let Some(index) = matches.iter().position(|command| {
         command.name.eq_ignore_ascii_case(query) || label(command.name).eq_ignore_ascii_case(query)
     }) {
@@ -951,6 +963,25 @@ mod tests {
             BOARD_ALIGN_LEFT
         );
         assert_eq!(ranked("grade", Scope::Document)[0].name, BOARD_ARRANGE_GRID);
+    }
+
+    #[test]
+    fn letras_soltas_do_nome_em_ingles_vem_depois_do_nome_mostrado() {
+        let lista = ranked("tema", Scope::File);
+        let modelo = lista
+            .iter()
+            .position(|command| label(command.name).starts_with("Modelos:"));
+        let tema = lista
+            .iter()
+            .position(|command| label(command.name).contains("tema"))
+            .expect("algum comando com \"tema\" no nome");
+        if let Some(modelo) = modelo {
+            assert!(
+                tema < modelo,
+                "{:?}",
+                lista.iter().map(|c| label(c.name)).collect::<Vec<_>>()
+            );
+        }
     }
 
     #[test]

@@ -52,7 +52,7 @@ pub fn t(english: &str) -> &str {
         "Reveal in system file manager" => "Mostrar no gerenciador de arquivos",
         "Delete" => "Excluir",
         "Open in new tab" => "Abrir em nova aba",
-        "Move file to..." => "Mover arquivo para...",
+        "Move file to..." => "Mover arquivo para…",
         "Bookmark…" => "Favoritar…",
         "Rename…" => "Renomear…",
         // Seletores de modo
