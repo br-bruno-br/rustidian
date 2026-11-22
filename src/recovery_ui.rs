@@ -900,7 +900,11 @@ impl Manager {
                                 .unwrap_or_default();
                             ui.add_sized(
                                 egui::vec2((ui.available_width() - 360.0).max(20.0), 24.0),
-                                egui::Label::new(RichText::new(name.as_ref()).strong()).truncate(),
+                                egui::Label::new(
+                                    RichText::new(format!("Histórico de versões · {name}"))
+                                        .strong(),
+                                )
+                                .truncate(),
                             )
                             .on_hover_text(name.as_ref());
                             if busy {
@@ -912,7 +916,11 @@ impl Manager {
                                 close = button.clicked();
                                 let button = ui.add_enabled(
                                     !busy && self.text.is_some() && self.expected.is_some(),
-                                    egui::Button::new("Restaurar").min_size(touch),
+                                    egui::Button::new(
+                                        RichText::new("Restaurar").color(theme::on_accent(ui)),
+                                    )
+                                    .fill(theme::accent(ui))
+                                    .min_size(touch),
                                 );
                                 ui_probe::record(ctx, "recovery-restore", button.rect);
                                 if button.clicked()
@@ -926,7 +934,17 @@ impl Manager {
                                 }
                                 let button = ui.add_enabled(
                                     !busy && self.text.is_some(),
-                                    egui::Button::new("Copiar").min_size(touch),
+                                    egui::Button::new("Copiar")
+                                        .stroke((
+                                            1.0,
+                                            ui.visuals()
+                                                .widgets
+                                                .inactive
+                                                .fg_stroke
+                                                .color
+                                                .gamma_multiply(0.4),
+                                        ))
+                                        .min_size(touch),
                                 );
                                 ui_probe::record(ctx, "recovery-copy", button.rect);
                                 if !busy {
@@ -960,6 +978,15 @@ impl Manager {
                                     } else {
                                         "Dar nome"
                                     })
+                                    .stroke((
+                                        1.0,
+                                        ui.visuals()
+                                            .widgets
+                                            .inactive
+                                            .fg_stroke
+                                            .color
+                                            .gamma_multiply(0.4),
+                                    ))
                                     .min_size(touch),
                                 );
                                 ui_probe::record(ctx, "recovery-name", button.rect);
@@ -993,7 +1020,12 @@ impl Manager {
                             }
                             let apagar = ui.add_enabled(
                                 !busy && self.path.is_some() && !self.choosing_file,
-                                egui::Button::new("Apagar do histórico…").min_size(touch),
+                                egui::Button::new(
+                                    RichText::new("Apagar do histórico…")
+                                        .color(ui.visuals().error_fg_color),
+                                )
+                                .stroke((1.0, ui.visuals().error_fg_color.gamma_multiply(0.5)))
+                                .min_size(touch),
                             );
                             ui_probe::record(ctx, "recovery-erase", apagar.rect);
                             open_erase = apagar.clicked();

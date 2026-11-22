@@ -242,6 +242,16 @@ pub fn accent(ui: &egui::Ui) -> Color32 {
     ui.visuals().hyperlink_color
 }
 
+/// O texto sobre um fundo da cor de destaque (botão principal): escuro no tema escuro, onde o
+/// destaque é claro, e branco no claro.
+pub fn on_accent(ui: &egui::Ui) -> Color32 {
+    if ui.visuals().dark_mode {
+        DARK_BG
+    } else {
+        Color32::WHITE
+    }
+}
+
 pub fn marker(ui: &egui::Ui) -> Color32 {
     if ui.visuals().dark_mode {
         DARK_FAINT
