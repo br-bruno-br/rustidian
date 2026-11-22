@@ -518,7 +518,7 @@ fn line_end(chars: &[char], at: usize) -> usize {
     while i < chars.len() && chars[i] != '\n' {
         i += 1;
     }
-    if i < chars.len() && i > 0 && chars[i - 1] == '\r' && i - 1 >= at.min(chars.len()) {
+    if i < chars.len() && i > 0 && chars[i - 1] == '\r' && i > at.min(chars.len()) {
         i -= 1;
     }
     i

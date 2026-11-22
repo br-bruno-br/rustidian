@@ -25,6 +25,10 @@ mod math_inline;
 mod math_ui;
 #[cfg(not(test))]
 #[allow(dead_code, unused_imports)]
+#[path = "../src/multicursor_ui.rs"]
+mod multicursor_ui;
+#[cfg(not(test))]
+#[allow(dead_code, unused_imports)]
 #[path = "../src/note_embed_ui.rs"]
 mod note_embed_ui;
 #[cfg(not(test))]
