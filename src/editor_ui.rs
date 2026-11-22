@@ -227,6 +227,8 @@ pub struct Editor {
     spell_target: Option<SpellTarget>,
     /// Quando o texto mudou pela ultima vez: a palavra sendo digitada nao e marcada.
     spell_changed_at: f64,
+    /// R17: os cursores extras (Alt+clique, Ctrl+D, Ctrl+Alt+setas).
+    multi: crate::multicursor_ui::MultiCursor,
 }
 
 /// O que o editor guarda do texto que desenhou por último (R15). Com duas notas na tela, o painel
@@ -243,6 +245,12 @@ pub struct DocCaches {
 }
 
 impl Editor {
+    /// R17: quantos cursores o editor tem agora (só os testes de tela olham).
+    #[cfg(test)]
+    pub fn multi_cursor_count(&self) -> usize {
+        self.multi.count()
+    }
+
     /// Troca o que o editor guarda do texto pelo jogo dado (chamar de novo desfaz a troca).
     pub fn swap_caches(&mut self, other: &mut DocCaches) {
         std::mem::swap(&mut self.source, &mut other.source);
@@ -1922,6 +1930,8 @@ impl Editor {
             }
         }
         cp.at(1460);
+        // R17: com vários cursores o teclado passa por `multicursor` antes do TextEdit.
+        self.multi.before_show(ui, tab, id, header_end);
         let mut action_handled = false;
         cp.at(1461);
         let mut action_ready = true;
@@ -2003,7 +2013,7 @@ impl Editor {
             }
         }
         cp.at(1538);
-        if action_ready && ui.memory(|m| m.has_focus(id)) {
+        if action_ready && !self.multi.is_active(id) && ui.memory(|m| m.has_focus(id)) {
             let cursor = TextEditState::load(ui.ctx(), id)
                 .and_then(|s| s.cursor.char_range())
                 .map(|c| c.primary.index.0);
@@ -2724,6 +2734,7 @@ impl Editor {
         if bulk_edit && output.response.changed() {
             save_undo(ui.ctx(), &tab.document.text);
         }
+        self.multi.after_show(ui, &output, tab, id, body_start);
         cp.at(2165);
         if self.focus
             && !ui.is_sizing_pass()
@@ -2849,6 +2860,18 @@ impl Editor {
         });
         cp.at(2260);
         self.paint_spelling(ui, &positioned, tab, live);
+        if !active_image && output.response.has_focus() {
+            paint_extra_cursors(
+                ui,
+                &positioned,
+                self.multi.extras(id),
+                &images,
+                &tab.document.text,
+                selection_shape,
+                selection,
+                &cursor_style,
+            );
+        }
         cp.at(2261);
         slow("heading folds", tab.document.text.len(), || {
             paint_heading_folds(ui, &positioned, &self.sections, &mut collapsed)
@@ -3142,10 +3165,15 @@ impl Editor {
             ui.scroll_to_rect(rect, Some(egui::Align::Center));
         }
         cp.at(2543);
+        // Alt+clique acrescenta um cursor (R17); não segue o link sob ele.
         let pressed_button = ui.input(|input| {
-            [egui::PointerButton::Primary, egui::PointerButton::Middle]
-                .into_iter()
-                .find(|button| input.pointer.button_pressed(*button))
+            (!(input.modifiers.alt && !input.modifiers.command))
+                .then(|| {
+                    [egui::PointerButton::Primary, egui::PointerButton::Middle]
+                        .into_iter()
+                        .find(|button| input.pointer.button_pressed(*button))
+                })
+                .flatten()
         });
         cp.at(2548);
         if pressed_button.is_some() {
@@ -3254,6 +3282,7 @@ impl Editor {
         });
         cp.at(2647);
         if (output.response.has_focus() || pointer_in_completion)
+            && !self.multi.is_active(id)
             && !self.completion_dismissed
             && let Some(cursor) = completion_cursor
             && let Some(completion) = link_completion(&tab.document.text, cursor.primary.index.0)
@@ -3966,6 +3995,44 @@ fn paint_markers(
             crate::ui_probe::record(ui.ctx(), format!("quote-source:{ordinal}"), rect);
         }
     }
+}
+
+/// R17: os cursores além do principal. A seleção entra no espaço reservado antes do texto (fica
+/// por baixo das letras, como a do egui); o traço do cursor vai por cima. Sem piscar.
+#[allow(clippy::too_many_arguments)]
+fn paint_extra_cursors(
+    ui: &egui::Ui,
+    positioned: &PositionedText<'_>,
+    extras: &[rustidian::multicursor::Sel],
+    images: &[LiveImage],
+    source: &str,
+    shape: egui::layers::ShapeIdx,
+    color: Color32,
+    cursor_style: &egui::style::TextCursorStyle,
+) {
+    if extras.is_empty() {
+        return;
+    }
+    let output = positioned.output;
+    let mut selected = Vec::new();
+    let painter = ui
+        .painter()
+        .with_clip_rect(output.text_clip_rect.intersect(ui.clip_rect()));
+    for sel in extras {
+        if !sel.is_empty() {
+            let range = CCursorRange::two(CCursor::new(sel.anchor), CCursor::new(sel.head));
+            selected.extend(
+                selection_rects(output, range, images, source)
+                    .into_iter()
+                    .map(|rect| egui::Shape::rect_filled(rect, 0.0, color)),
+            );
+        }
+        let caret = positioned
+            .at(sel.head)
+            .translate(output.galley_pos.to_vec2());
+        painter.line_segment([caret.left_top(), caret.left_bottom()], cursor_style.stroke);
+    }
+    ui.painter().set(shape, egui::Shape::Vec(selected));
 }
 
 fn paint_image_selection(

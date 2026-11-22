@@ -35,6 +35,7 @@ Este repositório é um fork do [Rustidian de Masih Moafi](https://github.com/Ma
 - **Interface em português do Brasil** e **corretor ortográfico pt-BR** (dicionário baixado pelo botão "Baixar dicionário pt-BR" e conferido por sha256).
 - **Tela dividida**: dois painéis, lado a lado ou um sobre o outro, cada um com as suas abas. A mesma nota nos dois painéis é uma só.
 - **Tabelas**: inserir, colar da planilha, converter seleção e alinhar.
+- **Vários cursores**: Alt+clique acrescenta um cursor, Ctrl+D seleciona a próxima ocorrência, Ctrl+Alt+↑/↓ sobe ou desce um cursor; o que se digita, cola ou apaga vale em todos de uma vez, e Ctrl+Z desfaz tudo junto.
 - **Menções sem link**: o painel de backlinks lista as notas que citam o título da nota aberta, e o botão **Link** transforma a menção em `[[link]]`.
 - **Cofre grande e vigia confiável**: índice incremental, abre cofres de dezenas de milhares de notas e não perde nota por causa de sync ou de editor externo.
 - **Atualizações assinadas**: o app só instala o que bate com a chave pública embutida. A chave pública do dono já está no app; o primeiro release assinado sai com o instalador do Windows.
