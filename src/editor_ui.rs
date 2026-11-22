@@ -3378,7 +3378,8 @@ impl Editor {
                 .pos_from_cursor(cursor.primary)
                 .translate(output.galley_pos.to_vec2());
             let screen = ui.ctx().content_rect();
-            let height = (candidates.len().max(1) as f32 * 34.0 + 18.0).min(310.0);
+            // + 22 px da linha de dica embaixo da lista.
+            let height = (candidates.len().max(1) as f32 * 34.0 + 40.0).min(332.0);
             let position = egui::pos2(
                 caret.left().min(screen.right() - 350.0).max(screen.left()),
                 if caret.bottom() + height < screen.bottom() {
@@ -3419,6 +3420,17 @@ impl Editor {
                                     "Nenhum arquivo encontrado. Termine o link para criar uma nota."
                                 })
                                 .size(13.0)
+                                .weak(),
+                            );
+                        } else {
+                            // Como inserir, e como seguir o link depois (nenhuma tela dizia).
+                            ui.add_space(crate::theme::space::XS);
+                            ui.label(
+                                RichText::new(
+                                    "Enter ou Tab: inserir · Esc: fechar · \
+                                     depois, Alt+Enter segue o link",
+                                )
+                                .size(11.0)
                                 .weak(),
                             );
                         }
