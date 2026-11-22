@@ -1578,7 +1578,13 @@ impl Editor {
         let spell_target = self.spell_target.clone().filter(|t| t.tab == tab.id());
         if let Some(target) = spell_target.clone() {
             // As sugestões com título e em negrito: no meio dos comandos se confundiam com eles.
-            ui.label(RichText::new("Sugestões").small().weak());
+            // Recuado como o texto dos botões, para alinhar com as sugestões, e com respiro da
+            // borda de cima do menu.
+            ui.add_space(crate::theme::space::XS);
+            ui.horizontal(|ui| {
+                ui.add_space(ui.spacing().button_padding.x);
+                ui.label(RichText::new("Sugestões").small().weak());
+            });
             for suggestion in &target.suggestions {
                 let response = ui.add(egui::Button::new(RichText::new(suggestion).strong()));
                 crate::ui_probe::record(
