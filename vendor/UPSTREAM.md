@@ -31,9 +31,9 @@ Local corrections after reproducing failures:
 - Keep a section's leading space when a row break lands just before it,
   so a Live preview inline formula keeps its reserved width after a wrap
   (`patches/wrap-keeps-leading-space.patch`).
-- Draw an underline at the bottom of the font, not of a taller line box
-  (`TextFormat::line_height`), so a Live preview link underline sits under the
-  text instead of floating about 7 px below it
+- Draw an underline just below the baseline (half the font's descent), not at the
+  bottom of a taller line box (`TextFormat::line_height`), so a Live preview link
+  underline sits under the text, as in browsers, instead of floating below it
   (`patches/underline-at-font-baseline.patch`).
 
 Application tests exercise glyph counts, original Unicode, mark ownership,
