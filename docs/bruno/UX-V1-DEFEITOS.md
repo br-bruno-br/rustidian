@@ -133,6 +133,34 @@ Notas de fluidez: criar nota 9, link 6, busca e outro painel 6, corretor 8, desf
 | R3U7–R3U9 | menor | Bytes no histórico, diferença emendada, caminho cortado na tela dividida | aberto | Bytes e diferença: no histórico. Caminho cortado melhorou com o seletor mais estreito |
 | R3U10 | menor | "Não salvo" laranja durante a digitação, num app que salva sozinho | corrigido (rodada 4) | Com o salvamento automático em dia, o rodapé diz "Salvando…", discreto. "Não salvo" em destaque fica para quando é preciso agir |
 
+## Rodada 4: crítico visual (nota 7/10)
+
+Nenhum grave.
+
+| # | Grav. | Defeito | Estado | Como / por quê |
+|---|---|---|---|---|
+| R4V1 | médio | Tela inicial em inglês, toda sublinhada | corrigido (rodada 5) | O corretor não sublinha um trecho em outra língua: com 20 palavras conferidas ou mais e 40% delas fora do dicionário, nada é marcado. O cofre de exemplo (fixture do `gui_smoke.py`) não muda. Teste em `spell/tests.rs` |
+| R4V2–R4V4 | médio | Leitura × edição, espaço dos títulos na edição, quebra da tarefa | aberto | Os mesmos R3V3, R3V13 e R3V5 |
+| R4V5 | médio | Vermelho puro, 3,3:1 a 3,7:1 no tema claro | corrigido (rodada 5) | Erro e aviso com cores próprias do tema, todas acima de 4,5:1 (medido: 5,2 a 7,7:1) |
+| R4V6 | médio | Seletor ainda corta o nome da nota com painel lateral | aberto | Ficou 24 px mais estreito na rodada 4; levá-lo para o menu "⋯" está em UX-SUGESTOES |
+| R4V7 | menor | "Criar link" desalinhado e colado na borda | corrigido (rodada 5) | Encostado à direita numa coluna só, com 8 px de respiro |
+| R4V9 | menor | Atalho cinza ilegível na linha escolhida da paleta (2,65:1) | corrigido (rodada 5) | Na linha escolhida o atalho fica na cor do texto |
+| R4V8, R4V10–R4V20 | menor | Seções dos backlinks, nomes da paleta de comandos, hierarquia do histórico, configurações, menu do corretor, 3º cursor, busca sem item escolhido, rodapé, ícone de recolher, painel ativo | aberto ou recusado | Os mesmos da rodada 3 (R3V10, R3V11, R3V14, R3V16–R3V23) |
+
+## Rodada 4: crítico de uso
+
+Nenhum grave. Notas de fluidez: criar nota 9, link 8 (era 6), busca e outro painel 6, corretor 8, desfazer e histórico 6, tema 8. As contagens estão iguais ou abaixo das do Obsidian em todas as tarefas; o atrito está em descobrir os caminhos, não no número de passos.
+
+| # | Grav. | Defeito | Estado | Como / por quê |
+|---|---|---|---|---|
+| R4U1 | médio | Abrir no outro painel não aparece na tela | corrigido (rodada 5) | O menu do botão direito já existia desde a rodada 4, mas captura não mostra menu fechado. Agora uma linha fixa embaixo dos resultados diz "Ctrl+clique: nova aba · Ctrl+Alt+clique: outro painel · botão direito: mais" |
+| R4U2 | médio | Quatro comandos de histórico; "Galhos" é jargão | recusado em parte | "Versões da nota (restaurar)" já vem primeiro. "Galhos do desfazer" é o nome da H3 (R3U6) |
+| R4U3 | médio | Duas versões "agora há pouco" iguais | corrigido (rodada 5) | Versões de menos de 45 s mostram a hora com segundos ("agora · 15:30:12") |
+| R4U4, R4U5 | médio/menor | "cafe"; Ctrl+Z com tudo selecionado | recusado | R3U4 e U2 |
+| R4U7 | menor | "Dar nome" não diz a quê | corrigido (rodada 5) | "Dar nome à versão" / "Mudar nome da versão" |
+| R4U11 | — | Sugestão: dica no autocompletar do [[ | feito (rodada 5) | Linha "Enter ou Tab: inserir · Esc: fechar · depois, Alt+Enter segue o link" embaixo das sugestões |
+| R4U6, R4U8–R4U10 | menor | Janela do histórico aberta depois de restaurar, menu do corretor, caminho cortado, "tema" traz "Inserir data atual" | aberto | A busca da paleta casa letras soltas do nome em inglês ("TEMplAtes"); mudar a regra mexe na ordem que os testes usam |
+
 ## Desempenho
 
 Medido com `ux_medir` (`src/app/gui_tests/ux.rs`), sem janela, em 1280×800, 3 rodadas.
