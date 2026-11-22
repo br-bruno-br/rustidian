@@ -3732,7 +3732,7 @@ impl NotesApp {
                                     ..Default::default()
                                 };
                                 let mut job = egui::text::LayoutJob::default();
-                                job.wrap.max_width = (ui.available_width() - 56.0).max(24.0);
+                                job.wrap.max_width = (ui.available_width() - 96.0).max(24.0);
                                 // "linha 4 ·" em cinza: só "4:" não dizia o que era.
                                 job.append(
                                     &format!("linha {} · ", mention.line),
@@ -3761,13 +3761,25 @@ impl NotesApp {
                                     let row = ui
                                         .add(egui::Button::new(job).frame_when_inactive(false))
                                         .on_hover_text(mention.path.display().to_string());
-                                    // Com borda: sem ela parecia texto solto.
+                                    // Com borda: sem ela parecia texto solto. Encostado à
+                                    // direita, numa coluna só, com um respiro da borda.
                                     let link = ui
-                                        .add(
-                                            egui::Button::new(RichText::new("Criar link").small())
-                                                .stroke((1.0, ui.visuals().weak_text_color())),
+                                        .with_layout(
+                                            egui::Layout::right_to_left(egui::Align::Min),
+                                            |ui| {
+                                                ui.add_space(theme::space::S);
+                                                ui.add(
+                                                    egui::Button::new(
+                                                        RichText::new("Criar link").small(),
+                                                    )
+                                                    .stroke((1.0, ui.visuals().weak_text_color())),
+                                                )
+                                                .on_hover_text(
+                                                    "Transformar esta menção em [[link]]",
+                                                )
+                                            },
                                         )
-                                        .on_hover_text("Transformar esta menção em [[link]]");
+                                        .inner;
                                     crate::ui_probe::record(
                                         ui.ctx(),
                                         format!(
