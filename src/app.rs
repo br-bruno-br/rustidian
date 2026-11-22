@@ -3492,18 +3492,22 @@ impl NotesApp {
             .show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
                 ui.horizontal_wrapped(|ui| {
-                    for (tab, title, key) in [
-                        (0, "Sumário", "outline"),
-                        (1, "Links de entrada", "backlinks"),
-                        (2, "Links de saída", "outgoing"),
+                    // Rótulos curtos, para caber numa linha na largura padrão do painel ("Links de
+                    // saída" caía sozinho embaixo). O nome inteiro fica na dica e no título abaixo.
+                    for (tab, title, full, key) in [
+                        (0, "Sumário", "Sumário", "outline"),
+                        (1, "Entrada", "Links de entrada", "backlinks"),
+                        (2, "Saída", "Links de saída", "outgoing"),
                         #[cfg(feature = "agente")]
-                        (3, "Agente", "agent"),
+                        (3, "Agente", "Agente", "agent"),
                     ] {
-                        let response = ui.selectable_value(
-                            &mut self.right_tab,
-                            tab,
-                            RichText::new(title).size(12.0),
-                        );
+                        let response = ui
+                            .selectable_value(
+                                &mut self.right_tab,
+                                tab,
+                                RichText::new(title).size(12.0),
+                            )
+                            .on_hover_text(full);
                         crate::ui_probe::record(ui.ctx(), format!("panel:{key}"), response.rect);
                     }
                 });
