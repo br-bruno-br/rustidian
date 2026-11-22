@@ -3427,8 +3427,7 @@ impl Editor {
                             ui.add_space(crate::theme::space::XS);
                             ui.label(
                                 RichText::new(
-                                    "Enter ou Tab: inserir · Esc: fechar · \
-                                     depois, Alt+Enter segue o link",
+                                    "Enter: inserir · Esc: fechar · Alt+Enter: seguir o link",
                                 )
                                 .size(11.0)
                                 .weak(),
