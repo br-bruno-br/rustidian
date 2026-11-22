@@ -8144,10 +8144,8 @@ impl NotesApp {
                     ui.add_space(theme::space::S);
                     if let Some(mode) = self.board_mode() {
                         let chip = ui.label(
-                            RichText::new(mode.label())
-                                .size(11.0)
-                                .strong()
-                                .color(theme::accent(ui)),
+                            // Discreto, como o resto da barra: na cor de destaque parecia um link.
+                            RichText::new(mode.label()).size(11.0).weak(),
                         );
                         crate::ui_probe::record(ui.ctx(), "board-mode", chip.rect);
                         ui.add_space(theme::space::S);
