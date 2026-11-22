@@ -1575,9 +1575,18 @@ impl Editor {
             response.clicked()
         };
         let mut done = false;
-        if let Some(target) = self.spell_target.clone().filter(|t| t.tab == tab.id()) {
+        let spell_target = self.spell_target.clone().filter(|t| t.tab == tab.id());
+        if let Some(target) = spell_target.clone() {
+            // As sugestões com título e em negrito: no meio dos comandos se confundiam com eles.
+            ui.label(RichText::new("Sugestões").small().weak());
             for suggestion in &target.suggestions {
-                if item(ui, suggestion, "", true) {
+                let response = ui.add(egui::Button::new(RichText::new(suggestion).strong()));
+                crate::ui_probe::record(
+                    ui.ctx(),
+                    format!("editor-menu:{suggestion}"),
+                    response.rect,
+                );
+                if response.clicked() {
                     self.replace_chars_with(tab, target.chars.clone(), suggestion.clone());
                     done = true;
                 }
@@ -1638,6 +1647,42 @@ impl Editor {
             done = true;
         }
         ui.separator();
+        // Num clique em palavra errada, formatação e histórico vão para um submenu: o menu tinha
+        // 25 itens e chegava à borda da janela.
+        if spell_target.is_some() {
+            let formatted = ui
+                .menu_button(rustidian::i18n::t("Formatar e mais"), |ui| {
+                    crate::theme::menu_style(ui);
+                    self.note_menu_formatting(ui, tab, selected.as_deref())
+                })
+                .inner;
+            done |= formatted == Some(true);
+        } else {
+            done |= self.note_menu_formatting(ui, tab, selected.as_deref());
+        }
+        if done {
+            ui.close();
+            ui.ctx().request_repaint();
+        }
+    }
+
+    /// Formatação, títulos, busca e histórico do menu da nota; `true` se algum foi escolhido.
+    fn note_menu_formatting(
+        &mut self,
+        ui: &mut egui::Ui,
+        tab: &Tab,
+        selected: Option<&str>,
+    ) -> bool {
+        let item = |ui: &mut egui::Ui, label: &str, shortcut: &str, enabled: bool| {
+            let mut button = egui::Button::new(rustidian::i18n::t(label));
+            if !shortcut.is_empty() {
+                button = button.shortcut_text(shortcut);
+            }
+            let response = ui.add_enabled(enabled, button);
+            crate::ui_probe::record(ui.ctx(), format!("editor-menu:{label}"), response.rect);
+            response.clicked()
+        };
+        let mut done = false;
         for (label, shortcut, opening, closing) in FORMATS {
             if item(ui, label, shortcut, true) {
                 self.edit(tab, Edit::Wrap(opening, closing));
@@ -1651,7 +1696,7 @@ impl Editor {
                 done = true;
             }
         }
-        if let Some(text) = &selected {
+        if let Some(text) = selected {
             ui.separator();
             if item(ui, "Search for selection", "", true) {
                 self.search_request = Some(text.split_whitespace().collect::<Vec<_>>().join(" "));
@@ -1670,8 +1715,8 @@ impl Editor {
         }
         if done {
             ui.close();
-            ui.ctx().request_repaint();
         }
+        done
     }
 
     fn import_images(
