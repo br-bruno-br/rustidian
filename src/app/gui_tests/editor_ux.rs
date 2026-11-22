@@ -163,3 +163,34 @@ Texto.
         );
     }
 }
+
+#[test]
+fn criar_link_nao_cobre_o_trecho_da_mencao() {
+    let mut session = Session::open_with(&[
+        ("Plano.md", "# Plano\n".as_bytes()),
+        (
+            "Reunião.md",
+            "Falamos sobre o Plano com o fornecedor e definimos o prazo de entrega da vitrine \
+             nova para a próxima sexta-feira, sem falta.\n"
+                .as_bytes(),
+        ),
+    ]);
+    session.open_note("Plano");
+    session.app_mut().show_right = true;
+    session.app_mut().right_tab = 1;
+    session.app_mut().unlinked_open = true;
+    for _ in 0..10 {
+        session.settle();
+    }
+    let botao = session.harness.get_by_label("Criar link").rect();
+    let trecho = session
+        .harness
+        .query_all_by_label_contains("definimos o prazo")
+        .map(|node| node.rect())
+        .next()
+        .expect("o trecho da menção no painel de links (a nota aberta não tem esse texto)");
+    assert!(
+        !trecho.intersects(botao),
+        "o trecho {trecho:?} passa por baixo do botão {botao:?}"
+    );
+}

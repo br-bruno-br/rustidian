@@ -3771,9 +3771,20 @@ impl NotesApp {
                                     },
                                 );
                                 job.append(&mention.after, 0.0, format);
-                                ui.horizontal(|ui| {
+                                ui.horizontal_top(|ui| {
+                                    // O trecho quebra na largura que sobra ao lado do botão: numa
+                                    // linha horizontal o egui estica o texto, que passava por baixo
+                                    // de "Criar link".
+                                    let largura = (ui.available_width() - 96.0).max(24.0);
                                     let row = ui
-                                        .add(egui::Button::new(job).frame_when_inactive(false))
+                                        .allocate_ui(egui::vec2(largura, 0.0), |ui| {
+                                            ui.add(
+                                                egui::Button::new(job)
+                                                    .wrap()
+                                                    .frame_when_inactive(false),
+                                            )
+                                        })
+                                        .inner
                                         .on_hover_text(mention.path.display().to_string());
                                     // Com borda: sem ela parecia texto solto. Encostado à
                                     // direita, numa coluna só, com um respiro da borda.
