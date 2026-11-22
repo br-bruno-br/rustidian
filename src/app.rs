@@ -1000,7 +1000,8 @@ impl NotesApp {
                         // Só na abertura: uma releitura de fundo (watcher, sync) não pode apagar
                         // o aviso que o usuário acabou de receber no rodapé.
                         if opening {
-                            self.status = format!("{} notes", vault.notes.len());
+                            self.status =
+                                rustidian::i18n::contagem(vault.notes.len(), "nota", "notas");
                         }
                         if !vault.warnings.is_empty() {
                             self.error = Some(format!(
@@ -2968,14 +2969,19 @@ impl NotesApp {
                                 RichText::new(error).size(12.0),
                             );
                         }
-                        ui.label(
-                            RichText::new(match results.len() {
-                                1 => "1 resultado".to_owned(),
-                                count => format!("{count} resultados"),
-                            })
-                            .small()
-                            .weak(),
-                        );
+                        // Na mesma margem dos nomes dos resultados.
+                        ui.horizontal(|ui| {
+                            ui.add_space(theme::space::S);
+                            ui.label(
+                                RichText::new(rustidian::i18n::contagem(
+                                    results.len(),
+                                    "resultado",
+                                    "resultados",
+                                ))
+                                .small()
+                                .weak(),
+                            );
+                        });
                         let target = crate::file_tree::pending_reveal(ui.ctx());
                         let mut search_scroll = theme::sidebar_scroll().id_salt("search-results");
                         if let Some(index) = target
@@ -3471,9 +3477,13 @@ impl NotesApp {
                         ui.label(RichText::new("Links de entrada").size(14.0).strong());
                         ui.add_space(theme::space::S);
                         let count = ui.label(
-                            RichText::new(format!("{} menções com link", backlinks.len()))
-                                .size(12.0)
-                                .weak(),
+                            RichText::new(rustidian::i18n::contagem(
+                                backlinks.len(),
+                                "menção com link",
+                                "menções com link",
+                            ))
+                            .size(12.0)
+                            .weak(),
                         );
                         crate::ui_probe::record(
                             ui.ctx(),
@@ -8078,9 +8088,17 @@ impl NotesApp {
                         {
                             ui.label(
                                 RichText::new(format!(
-                                    "{} palavras   {} caracteres",
-                                    document.text.split_whitespace().count(),
-                                    document.text.chars().count()
+                                    "{}   {}",
+                                    rustidian::i18n::contagem(
+                                        document.text.split_whitespace().count(),
+                                        "palavra",
+                                        "palavras"
+                                    ),
+                                    rustidian::i18n::contagem(
+                                        document.text.chars().count(),
+                                        "caractere",
+                                        "caracteres"
+                                    )
                                 ))
                                 .size(11.0)
                                 .weak(),

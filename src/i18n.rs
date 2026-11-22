@@ -118,9 +118,50 @@ pub fn t(english: &str) -> &str {
     }
 }
 
+/// Uma contagem com o substantivo no singular ou no plural: "1 nota", "4 notas", "0 notas".
+pub fn contagem(n: usize, singular: &str, plural: &str) -> String {
+    format!("{n} {}", if n == 1 { singular } else { plural })
+}
+
+/// A mensagem sem o código técnico que o sistema põe no fim ("Acesso negado. (os error 5)").
+pub fn sem_codigo_do_sistema(message: &str) -> String {
+    let mut out = String::with_capacity(message.len());
+    let mut rest = message;
+    while let Some(start) = rest.find(" (os error ") {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + " (os error ".len()..];
+        let digits = after.bytes().take_while(u8::is_ascii_digit).count();
+        if digits > 0 && after.as_bytes().get(digits) == Some(&b')') {
+            rest = &after[digits + 1..];
+        } else {
+            out.push_str(" (os error ");
+            rest = after;
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
 #[cfg(test)]
 mod tests {
-    use super::t;
+    use super::{contagem, sem_codigo_do_sistema, t};
+
+    #[test]
+    fn o_codigo_do_sistema_sai_da_mensagem() {
+        assert_eq!(
+            sem_codigo_do_sistema("Não salvou: Acesso negado. (os error 5)"),
+            "Não salvou: Acesso negado."
+        );
+        assert_eq!(sem_codigo_do_sistema("sem código"), "sem código");
+        assert_eq!(sem_codigo_do_sistema("a (os error x)"), "a (os error x)");
+    }
+
+    #[test]
+    fn contagem_concorda_o_plural() {
+        assert_eq!(contagem(1, "nota", "notas"), "1 nota");
+        assert_eq!(contagem(0, "nota", "notas"), "0 notas");
+        assert_eq!(contagem(4, "nota", "notas"), "4 notas");
+    }
 
     #[test]
     fn unknown_labels_are_shown_unchanged() {

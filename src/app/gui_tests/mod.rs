@@ -268,14 +268,14 @@ fn painel_de_links_de_entrada_lista_quem_aponta_para_a_nota() {
     session.settle();
     // A Home é a única que aponta para a Second: o painel conta uma menção e a lista vem do cofre.
     assert!(
-        session.has_label("1 menções com link"),
+        session.has_label("1 menção com link"),
         "o painel deve contar uma menção"
     );
     assert_eq!(session.sources_linking_to("Second.md"), ["Home.md"]);
     // Quem aponta para a Home é a Second.
     session.open_note("Home");
     session.settle();
-    assert!(session.has_label("1 menções com link"));
+    assert!(session.has_label("1 menção com link"));
     assert_eq!(session.sources_linking_to("Home.md"), ["Second.md"]);
 }
 
