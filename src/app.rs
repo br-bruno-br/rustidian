@@ -1324,7 +1324,8 @@ impl NotesApp {
                 self.cache = Default::default();
                 self.search_cache.invalidate();
                 self.recovery_manager.restored(document, &self.ctx);
-                self.status = "Versão restaurada".into();
+                self.status = "Nota restaurada. A versão de antes continua no histórico.".into();
+                self.focus_editor();
                 self.error = None;
                 self.ctx.request_repaint();
             }

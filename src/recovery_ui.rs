@@ -356,15 +356,20 @@ impl Manager {
         self.notice.take()
     }
 
+    /// Depois de restaurar, a janela fecha e a nota restaurada fica à vista (como no Obsidian):
+    /// aberta, ela cobria o resultado e pedia mais um passo. O aviso vai para a barra de status.
     pub fn restored(&mut self, document: Document, ctx: &egui::Context) {
         self.expected = Some(document);
         self.error = None;
-        self.notice = Some("Nota restaurada. A versão de antes continua no histórico.".into());
-        // A versão nova (origem "restaurada") entra no topo da lista e fica escolhida, mostrada
-        // como texto: a diferença contra a anterior aparecia toda riscada e parecia uma perda.
+        self.notice = None;
+        // Ao reabrir, a versão nova (origem "restaurada") vem no topo e escolhida, como texto: a
+        // diferença contra a anterior aparecia toda riscada e parecia uma perda.
         self.selected = None;
         self.show_changes = false;
-        self.reload(ctx, true);
+        self.open = false;
+        self.loading = None;
+        self.refresh_due = false;
+        ctx.request_repaint();
     }
 
     /// Escolhe a versão da posição `indice` da linha do tempo (0 = a mais antiga) e mostra o texto

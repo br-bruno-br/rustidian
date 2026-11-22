@@ -503,9 +503,14 @@ fn prints_do_historico_h1() {
         session.settle();
         std::thread::sleep(Duration::from_millis(20));
     }
+    // A janela fecha e a nota restaurada fica à vista, com o aviso na barra de status.
     assert!(
-        session.has_label("você · restaurada"),
-        "a versão nova aparece no topo da lista"
+        !session.app_mut().recovery_manager.active(),
+        "o histórico fecha ao restaurar"
+    );
+    assert!(
+        session.has_label("Nota restaurada. A versão de antes continua no histórico."),
+        "o aviso fica na barra de status"
     );
     gravar_print(&mut session, &pasta, "3-depois-de-restaurar.png");
     assert_eq!(
