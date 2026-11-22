@@ -3098,6 +3098,12 @@ impl NotesApp {
                                                 format!("search:{}", note.display()),
                                                 result.rect,
                                             );
+                                            // O caminho para abrir em outra aba ou painel, que
+                                            // nenhuma tela mostrava.
+                                            let result = result.on_hover_text(
+                                                "Clique: abrir · Ctrl+clique: nova aba · \
+                                                 Ctrl+Alt+clique: outro painel",
+                                            );
                                             if result.clicked() {
                                                 selected = Some(FileAction::Open(note.clone()));
                                             }
