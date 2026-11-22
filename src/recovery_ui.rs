@@ -192,14 +192,16 @@ fn linhas(ascendente: Vec<VersaoInfo>) -> Vec<Linha> {
     linhas
 }
 
-/// "há 5 min", "há 2 h", "ontem 14:32", "12/11 09:10": a hora relativa que a lista mostra.
+/// "agora · 14:32:05", "há 5 min", "há 2 h", "ontem 14:32", "12/11 09:10": a hora relativa que a
+/// lista mostra.
 pub fn rotulo_relativo(agora: chrono::DateTime<chrono::Local>, quando: SystemTime) -> String {
     let quando: chrono::DateTime<chrono::Local> = quando.into();
     let segundos = (agora - quando).num_seconds();
     let hora = quando.format("%H:%M");
     let hoje = agora.date_naive();
     if segundos < 45 {
-        "agora há pouco".into()
+        // Com os segundos: duas versões do mesmo minuto ("apagou" e "desfez") se distinguem.
+        format!("agora · {}", quando.format("%H:%M:%S"))
     } else if segundos < 3600 {
         format!("há {} min · {hora}", (segundos / 60).max(1))
     } else if segundos < 6 * 3600 {
@@ -973,9 +975,9 @@ impl Manager {
                                 let button = ui.add_enabled(
                                     !busy && nome_atual.is_some(),
                                     egui::Button::new(if nome_atual == Some(true) {
-                                        "Mudar nome"
+                                        "Mudar nome da versão"
                                     } else {
-                                        "Dar nome"
+                                        "Dar nome à versão"
                                     })
                                     .stroke((
                                         1.0,
@@ -1460,7 +1462,7 @@ mod testes {
         let agora = local(2026, 11, 18, 15, 30);
         let antes =
             |minutos: i64| -> SystemTime { (agora - chrono::Duration::minutes(minutos)).into() };
-        assert_eq!(rotulo_relativo(agora, antes(0)), "agora há pouco");
+        assert_eq!(rotulo_relativo(agora, antes(0)), "agora · 15:30:00");
         assert_eq!(rotulo_relativo(agora, antes(5)), "há 5 min · 15:25");
         assert_eq!(rotulo_relativo(agora, antes(125)), "há 2 h · 13:25");
         // Mais de 6 h atrás, mas hoje.

@@ -662,8 +662,8 @@ fn dar_nome_pela_tela_aparece_na_lista_e_a_poda_so_leva_as_sem_nome() {
         esperar_a_tela(&mut session);
     }
     assert_eq!(session.app().recovery_manager.escolhida(), Some(ids[1]));
-    assert!(session.has_label("Dar nome"));
-    click_label(&mut session, "Dar nome");
+    assert!(session.has_label("Dar nome à versão"));
+    click_label(&mut session, "Dar nome à versão");
     assert!(session.has_label("Nome da versão"));
     assert!(session.has_label("Versões com nome nunca saem do histórico."));
     session.type_text("Antes da feira");
@@ -674,7 +674,10 @@ fn dar_nome_pela_tela_aparece_na_lista_e_a_poda_so_leva_as_sem_nome() {
     assert_eq!(infos[1].nome.as_deref(), Some("Antes da feira"));
     assert_eq!(infos.iter().filter(|info| info.nome.is_some()).count(), 1);
     assert!(session.has_label("Antes da feira"), "a linha mostra o nome");
-    assert!(session.has_label("Mudar nome"), "o botão agora muda o nome");
+    assert!(
+        session.has_label("Mudar nome da versão"),
+        "o botão agora muda o nome"
+    );
     // O filtro só aparece com alguma nomeada e deixa só ela na lista.
     let antes = session.harness.query_all_by_label_contains("você").count();
     click_label(&mut session, "Só com nome");
@@ -720,17 +723,17 @@ fn tirar_o_nome_devolve_a_versao_ao_normal() {
     let ctx = session.app().ctx.clone();
     session.app_mut().recovery_manager.ir_para(1, &ctx);
     esperar_a_tela(&mut session);
-    click_label(&mut session, "Dar nome");
+    click_label(&mut session, "Dar nome à versão");
     session.type_text("Rascunho bom");
     click_label(&mut session, "Salvar");
     esperar_a_tela(&mut session);
     assert!(versoes(&session, "Diário de bordo.md")[1].nome.is_some());
-    click_label(&mut session, "Mudar nome");
+    click_label(&mut session, "Mudar nome da versão");
     click_label(&mut session, "Tirar o nome");
     esperar_a_tela(&mut session);
     assert!(versoes(&session, "Diário de bordo.md")[1].nome.is_none());
     assert_eq!(session.app().recovery_manager.escolhida(), Some(ids[1]));
-    assert!(session.has_label("Dar nome"));
+    assert!(session.has_label("Dar nome à versão"));
 }
 
 const COM_SENHA: &str = "# Cofre\n\nA senha do wifi é senha-123-secreta e não pode vazar.\n";
@@ -843,7 +846,7 @@ fn fechar_a_tela_com_o_dialogo_filho_aberto_nao_deixa_estado_preso() {
     click_label(&mut session, "Apagar do histórico…");
     assert!(session.app().recovery_manager.active());
     click_label(&mut session, "Cancelar");
-    click_label(&mut session, "Dar nome");
+    click_label(&mut session, "Dar nome à versão");
     session.key(egui::Modifiers::NONE, egui::Key::Escape);
     esperar_a_tela(&mut session);
     assert!(
@@ -918,7 +921,7 @@ fn prints_do_historico_h2() {
     for (posicao, nome) in [(1, "Antes da feira"), (3, "Versão que mandei")] {
         session.app_mut().recovery_manager.ir_para(posicao, &ctx);
         esperar_a_tela(&mut session);
-        click_label(&mut session, "Dar nome");
+        click_label(&mut session, "Dar nome à versão");
         session.type_text(nome);
         click_label(&mut session, "Salvar");
         esperar_a_tela(&mut session);
@@ -930,7 +933,7 @@ fn prints_do_historico_h2() {
     // 3. O diálogo para dar (ou mudar) o nome, com um nome já escrito.
     session.app_mut().recovery_manager.ir_para(1, &ctx);
     esperar_a_tela(&mut session);
-    click_label(&mut session, "Mudar nome");
+    click_label(&mut session, "Mudar nome da versão");
     gravar_print_h2(&mut session, &pasta, "3-dar-nome.png");
     click_label(&mut session, "Cancelar");
 
