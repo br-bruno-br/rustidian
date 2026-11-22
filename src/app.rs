@@ -7486,13 +7486,11 @@ impl NotesApp {
             } else {
                 text.color(ui.visuals().weak_text_color())
             };
+            // O modo atual fica marcado nos dois painéis (o fundo diz o modo); o painel com foco
+            // se distingue pelo texto cheio e pela aba.
             let mut button = egui::Button::new(text);
             if selected {
-                button = button.fill(if focused {
-                    ui.visuals().widgets.hovered.weak_bg_fill
-                } else {
-                    ui.visuals().faint_bg_color
-                });
+                button = button.fill(ui.visuals().widgets.hovered.weak_bg_fill);
             }
             let response = ui
                 .add(
