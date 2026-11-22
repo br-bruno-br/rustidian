@@ -25,6 +25,7 @@ pub mod inline_style;
 pub mod install_linux;
 pub mod math;
 pub mod metadata;
+pub mod multicursor;
 pub mod native_picker;
 pub mod navigation;
 pub mod note_aids;

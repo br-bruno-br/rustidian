@@ -35,6 +35,7 @@ This repository is a fork of [Rustidian by Masih Moafi](https://github.com/Masih
 - **Brazilian Portuguese UI** and a **pt-BR spell checker** (the dictionary is downloaded from a button and checked by sha256).
 - **Split view**: two panes, side by side or stacked, each with its own tabs. The same note in both panes is a single note.
 - **Tables**: insert, paste from a spreadsheet, convert a selection, align.
+- **Multiple cursors**: Alt+click adds a cursor, Ctrl+D selects the next occurrence, Ctrl+Alt+Up/Down adds a cursor above or below; typing, pasting and deleting apply to all of them at once, and one Ctrl+Z undoes it all.
 - **Unlinked mentions**: the backlinks panel lists notes that mention the open note's title, and a **Link** button turns the mention into a `[[link]]`.
 - **Large vaults and a reliable file watcher**: incremental index, tens of thousands of notes, and no note lost to sync or external editors.
 - **Signed updates**: the app only installs what matches the embedded public key. The owner's public key is already in the app; the first signed release ships with the Windows installer.

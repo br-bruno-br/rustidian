@@ -16,6 +16,7 @@ mod historico;
 mod historico_config;
 mod historico_h3h4;
 mod migrados_janela;
+mod multicursor;
 mod navegacao;
 mod nota_quadro;
 mod onde_aparece;
