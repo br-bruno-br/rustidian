@@ -2782,11 +2782,17 @@ impl Editor {
             save_undo(ui.ctx(), &tab.document.text);
         }
         cp.at(2134);
+        // Com vários cursores, o principal fica fixo como os extras (R17), que não piscam: um
+        // piscando e os outros não parecia um cursor a menos.
+        let steady_caret = self.multi.is_active(id);
         let output = slow("text edit", tab.document.text.len(), || {
             ui.scope(|ui| {
                 if active_image {
                     ui.visuals_mut().selection.bg_fill = Color32::TRANSPARENT;
                     ui.visuals_mut().text_cursor.stroke.color = Color32::TRANSPARENT;
+                }
+                if steady_caret {
+                    ui.visuals_mut().text_cursor.blink = false;
                 }
                 // O egui pinta o texto selecionado com a cor do traço da seleção (a dos links):
                 // a seleção parecia um link e destoava dos cursores extras (R17), cujo texto
