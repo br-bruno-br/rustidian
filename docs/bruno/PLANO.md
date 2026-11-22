@@ -289,6 +289,80 @@ O dono quer o quadro como no Heptabase: um lugar de **organizar** as notas, não
 - **H2 (próximo):** *onde esta nota aparece* (índice dos quadros que citam cada nota e uma seção no painel de links da nota, em andamento em outra frente), seções melhores (cartão mostra e edita só um trecho: `subpath` por cabeçalho), **quadro dentro de quadro** (cartão de `.canvas` que abre e mostra o quadro menor) e (feito no H2b) atualizar o `file` dos cartões quando a nota é renomeada ou movida pelo app.
 - **H3 (depois):** *organizar sozinho*: alinhar, espaçar e distribuir os cartões, e arrumar em mapa mental a partir de um cartão; etiquetas e cores com **filtro** (mostrar só os cartões de uma cor ou etiqueta).
 
+## UX v1: interface e editor (branch `ux-v1`, 22/11/2026)
+
+O objetivo era escrever nota sem atrito no Windows, com a interface toda em português e o estado da nota à vista. Nada foi reescrito, e não entrou dependência nova. O formato dos `.md` não mudou, e os atalhos antigos continuam iguais. Tudo foi conferido sem janela, pelo `egui_kittest`.
+
+**O que entrou**
+- **Editor** (atalhos do Obsidian que faltavam; todos estavam livres no código):
+  - Alt+↑/↓ move a linha ou as linhas selecionadas;
+  - Shift+Alt+↑/↓ duplica a linha;
+  - Ctrl+L cria, marca e desmarca a tarefa.
+
+  Cada um é um passo de desfazer, e todos ficam de fora com vários cursores. Fechar pares, envolver a seleção ao digitar `*` `_` etc. e recuar a lista com Tab **já existiam**: o ponto de partida do pedido estava desatualizado nisso.
+- **Título:** o nome da nota não aparece duas vezes quando ela abre com `# Nome`.
+- **Navegação:**
+  - Ctrl+Alt+clique na busca ou no explorador abre a nota no outro painel;
+  - "tema" na paleta acha "Alternar tema claro/escuro" e não traz mais a Lixeira;
+  - a paleta marca o item que o Enter vai rodar.
+- **Busca:**
+  - cada resultado mostra a pasta e o trecho com o termo destacado;
+  - a barra do explorador some durante a busca;
+  - passar o mouse num resultado mostra os cliques com Ctrl e Ctrl+Alt.
+- **Estado da nota:**
+  - "Não salvo" na cor de alerta, ou em destaque de erro quando a gravação falhou;
+  - "<nota> salvo" sai do rodapé quando a nota muda de novo;
+  - o aviso de erro foi para o canto de baixo, sem cobrir a barra da nota, e sem o código "(os error 5)";
+  - "Salvar uma cópia…" ganhou cara de botão.
+- **Histórico:**
+  - "Restaurar" é o botão principal;
+  - "Apagar do histórico…" fica em vermelho;
+  - o diálogo tem título.
+- **Português:**
+  - contagens com plural certo ("1 menção com link", "4 notas");
+  - "Sem título";
+  - "Paleta de cores" e "Verde-azulado";
+  - "Criar link" e "Inserir link".
+- **Acabamento:**
+  - o sublinhado do link fica na base da fonte (patch no `vendor/epaint`, registrado em `vendor/UPSTREAM.md`);
+  - o tachado da tarefa não pega mais a marca escondida;
+  - a seta das menções sem link agora é desenhada;
+  - a aba do painel ativo ganha um traço de destaque.
+
+**Como foi conferido**
+- **Linha de base:** as 13 telas do pedido em 1280×800 e 1920×1080, claro e escuro, mais as 6 tarefas de uso. Ficam em `src/app/gui_tests/ux.rs` (`ux_telas`, `ux_tarefas`, `ux_medir`, todos `#[ignore]`).
+- **Testes de tela dos recursos novos:** `src/app/gui_tests/editor_ux.rs` (6), com teclas reais e bytes conferidos no disco.
+- **Críticos:** duas rodadas, cada uma com subagentes novos:
+  - o visual só via as capturas;
+  - o de uso via as sequências de telas e as contagens.
+
+  A lista única de defeitos, com o motivo de cada recusa, está em `docs/bruno/UX-V1-DEFEITOS.md`. As sugestões, não aplicadas, estão em `docs/bruno/UX-SUGESTOES.md`.
+- **Comparação:** não houve capturas do Obsidian para comparar ("crítico sem referência").
+
+**Teclas e cliques nas 6 tarefas (antes → depois)**
+
+| Tarefa | Teclas | Caracteres | Cliques | Telas intermediárias |
+|---|---|---|---|---|
+| 1. Criar nota com título e 3 itens | 5 → 5 | 31 → 31 | 0 → 0 | 2 → 2 |
+| 2. Ligar com `[[...]]` e seguir | 9 → 9 | 20 → 20 | 0 → 0 | 3 → 3 |
+| 3. Achar pela busca e abrir no outro painel | 8 → 5 | 23 → 6 | 1 → 1 | 3 → 2 |
+| 4. Corrigir uma palavra pelo corretor | 3 → 3 | 7 → 7 | 2 → 2 | 2 → 2 |
+| 5. Desfazer exclusão grande e restaurar versão | 11 → 11 | 14 → 14 | 2 → 2 | 5 → 5 |
+| 6. Trocar o tema e voltar | 6 → 6 (**falhava**) | 8 → 8 | 0 → 0 | 2 → 2 |
+
+**Desempenho:** a UX v1 não piorou nada (antes × depois nas mesmas condições). O cofre de 10.000 notas abre em 0,15–0,29 s em release (meta: 2 s). **A digitação numa nota de 5.000 linhas não cumpre a meta de 16 ms, nem antes nem depois:** 73–86 ms de média em release. É problema anterior, que pede uma frente própria. Números em `UX-V1-DEFEITOS.md`.
+
+**O que ficou aberto**
+- Não houve rodada 3, porque o teto era de 5 horas.
+- A rodada 2 não teve nenhum defeito grave.
+- Seguem abertos, com motivo, no `UX-V1-DEFEITOS.md`:
+  - **Painel ativo:** na tela dividida ainda é pouco visível.
+  - **Cursores:** a 3ª ocorrência dos vários cursores é desenhada diferente.
+  - **Histórico:** os quatro comandos de "histórico" na paleta são parecidos.
+  - **Leitura e edição:** a nota tem aparência diferente nos dois modos. Leitura e edição usam desenhistas diferentes, e igualar os dois é reescrever um deles.
+  - **Cofre de exemplo:** continua em inglês, porque é o fixture de `tests/gui_smoke.py`, que só roda no Linux.
+  - Menores e mínimos de alinhamento.
+
 ## O que depende do dono
 - **R6:** login no Google pelo `rclone config` (no re-servidor, com o navegador do PC), e criar e guardar as duas senhas.
 - **R7:** ok para instalar o Android SDK e o NDK (~5–8 GB) no PC; instalar o APK no celular.
