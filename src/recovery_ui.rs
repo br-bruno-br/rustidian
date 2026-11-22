@@ -907,13 +907,10 @@ impl Manager {
                                 .and_then(|path| path.file_stem())
                                 .map(|name| name.to_string_lossy())
                                 .unwrap_or_default();
-                            ui.add_sized(
-                                // Espaço para Fechar, Restaurar, Copiar e "Dar nome à versão".
-                                egui::vec2((ui.available_width() - 440.0).max(20.0), 24.0),
-                                egui::Label::new(RichText::new("Histórico de versões").strong())
-                                    .truncate(),
-                            )
-                            .on_hover_text(name.as_ref());
+                            // O título no tamanho do texto: numa largura fixa ele saía cortado
+                            // ("Histórico de ...") ou encostava nos botões.
+                            ui.label(RichText::new("Histórico de versões").strong())
+                                .on_hover_text(name.as_ref());
                             if busy {
                                 ui.spinner();
                             }

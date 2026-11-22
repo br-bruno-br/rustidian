@@ -244,9 +244,7 @@ pub fn picker(ui: &mut egui::Ui, selected: &mut Palette, dark: bool) -> bool {
     egui::ScrollArea::horizontal()
         .id_salt("theme-cards")
         .show(ui, |ui| {
-            // 12 px a mais de folga à direita: a barra de rolagem da página passava por cima do
-            // último cartão.
-            let width = ((ui.available_width() - 36.0) / 4.0).clamp(116.0, 210.0);
+            let width = ((ui.available_width() - 24.0) / 4.0).clamp(116.0, 210.0);
             ui.horizontal(|ui| {
                 for palette in [
                     Palette::Teal,
