@@ -648,11 +648,11 @@ pub fn label(name: &str) -> &str {
         "Go to previous tab" => "Ir para a aba anterior",
         "Unique note creator: Create new unique note" => "Criador de nota única: Criar nota única",
         "Random note: Open random note" => "Nota aleatória: Abrir nota aleatória",
-        "File recovery: Open local history" => "Recuperação de arquivo: Abrir histórico local",
+        "File recovery: Open local history" => "Histórico: Versões da nota (restaurar)",
         // Histórico H3/H4
         UNDO_BRANCHES => "Histórico: Galhos do desfazer",
         FIND_ERASED => "Histórico: Achar o que apaguei",
-        PASSAGE_HISTORY => "Histórico: Histórico deste trecho",
+        PASSAGE_HISTORY => "Histórico: Versões deste trecho",
         "Workspaces: Manage workspace layouts" => {
             "Espaços de trabalho: Gerenciar layouts de espaço de trabalho"
         }
@@ -951,6 +951,14 @@ mod tests {
             BOARD_ALIGN_LEFT
         );
         assert_eq!(ranked("grade", Scope::Document)[0].name, BOARD_ARRANGE_GRID);
+    }
+
+    #[test]
+    fn historico_traz_primeiro_as_versoes_da_nota() {
+        let first = ranked("histórico", Scope::File)[0].name;
+        assert_eq!(first, "File recovery: Open local history");
+        assert_eq!(label(first), "Histórico: Versões da nota (restaurar)");
+        assert_eq!(ranked("restaurar", Scope::File)[0].name, first);
     }
 
     #[test]
