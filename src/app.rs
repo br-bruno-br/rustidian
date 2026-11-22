@@ -8238,7 +8238,18 @@ impl NotesApp {
                                 .size(11.0)
                                 .weak(),
                             );
-                            if document.dirty() {
+                            // Com o salvamento automático em dia, a nota suja só espera a
+                            // vez de gravar: "Salvando…", discreto. "Não salvo" em destaque
+                            // fica para quando é preciso agir (autosave desligado ou falhou).
+                            let salva_sozinha = self.autosave_enabled
+                                && self.error.is_none()
+                                && !self
+                                    .tabs
+                                    .get(self.active)
+                                    .is_some_and(|tab| tab.autosave_failed);
+                            if document.dirty() && salva_sozinha {
+                                ui.label(RichText::new("Salvando…").size(11.0).weak());
+                            } else if document.dirty() {
                                 ui.label(
                                     // Depois de uma gravação que falhou, o aviso pode ser
                                     // fechado; o rodapé continua dizendo, em destaque.
