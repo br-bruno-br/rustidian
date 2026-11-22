@@ -217,7 +217,7 @@ impl Manager {
         let titulo = match self.vista {
             Vista::Galhos => "Galhos do desfazer",
             Vista::Apagados => "Achar o que apaguei",
-            Vista::Trecho => "Histórico deste trecho",
+            Vista::Trecho => "Versões deste trecho",
         };
         let mut fechar = false;
         let dialogo =

@@ -1664,7 +1664,7 @@ impl Editor {
             self.history_request = Some(rustidian::commands::FIND_ERASED);
             done = true;
         }
-        if item(ui, "Histórico deste trecho", "", selected.is_some()) {
+        if item(ui, "Versões deste trecho", "", selected.is_some()) {
             self.history_request = Some(rustidian::commands::PASSAGE_HISTORY);
             done = true;
         }
