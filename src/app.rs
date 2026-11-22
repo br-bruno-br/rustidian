@@ -8124,7 +8124,7 @@ impl NotesApp {
                                 ui.label(
                                     RichText::new("Não salvo")
                                         .size(11.0)
-                                        .color(theme::accent(ui)),
+                                        .color(ui.visuals().warn_fg_color),
                                 );
                             }
                         }
@@ -8137,7 +8137,7 @@ impl NotesApp {
         {
             egui::Area::new(egui::Id::unique("error"))
                 .order(egui::Order::Foreground)
-                .anchor(egui::Align2::RIGHT_TOP, egui::vec2(-16.0, 44.0))
+                .anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-16.0, -36.0))
                 .show(&ctx, |ui| {
                     theme::notice_frame(&ctx).show(ui, |ui| {
                         ui.horizontal_top(|ui| {
@@ -8150,15 +8150,25 @@ impl NotesApp {
                             );
                             ui.vertical(|ui| {
                                 ui.set_max_width(320.0);
-                                let message = ui
-                                    .add(egui::Label::new(RichText::new(error).size(13.0)).wrap());
+                                let message = ui.add(
+                                    egui::Label::new(
+                                        RichText::new(rustidian::i18n::sem_codigo_do_sistema(
+                                            &error,
+                                        ))
+                                        .size(13.0),
+                                    )
+                                    .wrap(),
+                                );
                                 crate::ui_probe::record(ui.ctx(), "error-notice", message.rect);
                                 if self
                                     .tabs
                                     .get(self.active)
                                     .is_some_and(|tab| tab.document.dirty())
                                 {
-                                    let copy = ui.button("Salvar uma cópia…");
+                                    let copy = ui.add(
+                                        egui::Button::new("Salvar uma cópia…")
+                                            .frame_when_inactive(true),
+                                    );
                                     crate::ui_probe::record(ui.ctx(), "error-save-copy", copy.rect);
                                     if copy.clicked() {
                                         self.ask(Dialog::SaveCopy);
