@@ -13,6 +13,8 @@ pub enum FileAction {
     NewFolder(PathBuf),
     Open(PathBuf),
     OpenInNewTab(PathBuf),
+    /// Abre na outra metade da tela dividida (divide, se ainda não está).
+    OpenInOtherPane(PathBuf),
     Copy(PathBuf),
     Move(PathBuf),
     MoveMany(Vec<PathBuf>),
@@ -830,6 +832,10 @@ impl Tree {
                 }
                 if theme::menu_item(ui, theme::Icon::NewTab, "Open in new tab").clicked() {
                     open = Some(FileAction::OpenInNewTab(path.clone()));
+                    ui.close();
+                }
+                if theme::menu_item(ui, theme::Icon::Split, "Abrir no outro painel").clicked() {
+                    open = Some(FileAction::OpenInOtherPane(path.clone()));
                     ui.close();
                 }
                 ui.separator();

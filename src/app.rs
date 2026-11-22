@@ -3078,10 +3078,14 @@ impl NotesApp {
                                                     push(" · ", weak);
                                                 }
                                             }
-                                            if let Some((trecho, marca)) = &trecho {
-                                                push(&trecho[..marca.start], weak);
-                                                push(&trecho[marca.clone()], strong);
-                                                push(&trecho[marca.end..], weak);
+                                            if let Some((trecho, marcas)) = &trecho {
+                                                let mut feito = 0;
+                                                for marca in marcas {
+                                                    push(&trecho[feito..marca.start], weak);
+                                                    push(&trecho[marca.clone()], strong);
+                                                    feito = marca.end;
+                                                }
+                                                push(&trecho[feito..], weak);
                                             }
                                             let path = text.add(
                                                 egui::Label::new(job).selectable(false).truncate(),
@@ -3330,6 +3334,9 @@ impl NotesApp {
                     self.dialog_input = "Sem título".into();
                 }
                 FileAction::OpenInNewTab(path) => self.open_note_at(&path, true),
+                FileAction::OpenInOtherPane(path) => {
+                    self.open_note_in_other_pane(&path, rustidian::panes::Orientation::Side)
+                }
                 FileAction::Copy(path) => {
                     self.duplicate_file(&path);
                 }
