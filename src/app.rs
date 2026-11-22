@@ -5883,7 +5883,7 @@ impl NotesApp {
                             let row = ui.add(
                                 egui::Button::new(rustidian::paths::display_path(path))
                                     .selected(index == self.dialog_selected)
-                                    .frame_when_inactive(false)
+                                    .frame_when_inactive(index == self.dialog_selected)
                                     .min_size(egui::vec2(ui.available_width(), theme::space::CONTROL)),
                             );
                             if crate::ui_probe::enabled() {
@@ -5956,7 +5956,7 @@ impl NotesApp {
                                     let row = ui.add(
                                         egui::Button::new(label)
                                             .selected(index == self.dialog_selected)
-                                            .frame_when_inactive(false)
+                                            .frame_when_inactive(index == self.dialog_selected)
                                             .min_size(egui::vec2(ui.available_width(), theme::space::CONTROL)),
                                     );
                                     crate::ui_probe::record(
@@ -6077,7 +6077,7 @@ impl NotesApp {
                                 egui::Button::new(rustidian::commands::label(command.name))
                                     .shortcut_text(command.shortcut)
                                     .selected(index == self.dialog_selected)
-                                    .frame_when_inactive(false)
+                                    .frame_when_inactive(index == self.dialog_selected)
                                     .min_size(egui::vec2(ui.available_width(), theme::space::CONTROL)),
                             );
                             crate::ui_probe::record(
@@ -6096,6 +6096,8 @@ impl NotesApp {
                     if matches.is_empty() {
                         ui.label("Nenhum comando encontrado");
                     }
+                    // Uma separação entre a lista e a dica: o último item não encosta nela.
+                    ui.separator();
                     ui.label(
                         RichText::new("↑ ↓ navegar · Enter para executar · Esc para fechar")
                             .size(11.0)
