@@ -192,6 +192,35 @@ Nenhum grave. Notas: criar nota 9, link 8, busca e outro painel 6, corretor 8, d
 | R5U12 | menor | "[ ]" cru no trecho da busca | corrigido (rodada 6) | A caixa da tarefa sai do trecho |
 | — | — | Paleta: "tema" trazia "Modelos: Inserir data atual" (R4U10) | corrigido (rodada 6) | Comandos que só casam por letras soltas do nome em inglês vêm depois dos que casam com o nome mostrado |
 
+## Rodada 6: crítico visual (nota 7/10)
+
+Nenhum grave. O crítico mediu o texto secundário entre 5,2:1 e 7,3:1 nos dois temas: o contraste deixou de ser problema.
+
+| # | Grav. | Defeito | Estado | Como / por quê |
+|---|---|---|---|---|
+| R6V1 | médio | No painel sem foco, o seletor não marca modo nenhum | corrigido (rodada 7) | O modo atual fica com fundo nos dois painéis; o painel com foco se distingue pelo texto cheio e pela aba |
+| R6V2 | médio | Leitura × edição | aberto | R3V3 |
+| R6V3 | médio | "Criar link" espreme o trecho numa coluna de 70 px; abas do painel direito em duas linhas | corrigido em parte (rodada 7) | O trecho ocupa a largura toda e o botão vai para baixo, à direita (o teste de não sobreposição continua). As abas do painel direito ficam abertas |
+| R6V4 | médio | Menu do corretor cobre a palavra e chega à borda | corrigido em parte (rodada 7) | Ver R6U3: o menu numa palavra errada ficou curto. A posição é do egui (V4 da rodada 2) |
+| R6V5 | médio | Título do histórico cortado ("Histórico de ...") | corrigido (rodada 7) | **Efeito da correção da rodada 6** (reserva de 440 px). O título agora ocupa o tamanho do próprio texto |
+| R6V6 | médio | Dica fixa da busca é ruído | recusado em parte | O crítico de uso pediu a dica à vista (rodadas 3 a 5). Ficou mais curta e clara: "Ctrl+Alt+clique abre no outro painel" |
+| R6V8 | menor | Cartões de paleta terminam antes do bloco de opções | corrigido (rodada 7) | **Efeito da correção da rodada 6**: a folga extra foi desfeita; cartões e bloco terminam na mesma borda |
+| R6V12, R6V15 | menor | Barra de rolagem cheia em nota curta; 3º cursor sem barra | corrigido (rodada 7) | A alça em repouso ficou discreta (opacidade 0,28/0,22) e cheia ao passar o mouse. Com vários cursores, o principal não pisca, como os extras da R17 |
+| R6V7, R6V9–R6V11, R6V13, R6V14, R6V16 | menor | Bytes no histórico, paletas com nomes próprios, lista numerada sem recuo, quebra da tarefa, rodapé, árvore, fundo dos diálogos no escuro | aberto / recusado | Nomes das paletas: R3V10 |
+
+## Rodada 6: crítico de uso
+
+Nenhum grave. Notas: criar nota 9, link 8, busca e outro painel 7 (era 6), corretor 6, desfazer e histórico 6, tema 8.
+
+| # | Grav. | Defeito | Estado | Como / por quê |
+|---|---|---|---|---|
+| R6U1 | médio | "cafe" | recusado | R3U4 |
+| R6U2 | médio | Quatro comandos de histórico | recusado em parte | R4U2 |
+| R6U3 | médio | Menu do corretor com 25 itens, sugestões iguais aos comandos | corrigido (rodada 7) | Num clique em palavra errada: título "Sugestões", sugestões em negrito, Recortar/Copiar/Colar, e formatação, títulos e histórico num submenu "Formatar e mais". Fora de palavra errada o menu não muda |
+| R6U5 | menor | Título do histórico cortado | corrigido (rodada 7) | R6V5 |
+| R6U7 | menor | "botão direito: outro painel" sugere que o clique direito já abre | corrigido (rodada 7) | R6V6 |
+| R6U4, R6U6, R6U8–R6U11 | menor | "caxo rro", bytes, seletor no painel, "tema" ainda lista "Modelos" (agora depois), "Abrir um arquivo", barra de rolagem | aberto / em parte | Sugestões partidas são de propósito ("derepente" → "de repente", teste do corretor). Barra: R6V12 |
+
 ## Desempenho
 
 Medido com `ux_medir` (`src/app/gui_tests/ux.rs`), sem janela, em 1280×800, 3 rodadas.
