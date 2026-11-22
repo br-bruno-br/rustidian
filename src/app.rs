@@ -8150,7 +8150,16 @@ impl NotesApp {
                         crate::ui_probe::record(ui.ctx(), "board-mode", chip.rect);
                         ui.add_space(theme::space::S);
                     }
-                    ui.label(RichText::new(&self.status).size(11.0).weak());
+                    // "<nota> salvo" sai do rodapé assim que a nota muda de novo: com "Não salvo" à
+                    // direita, as duas mensagens se contradiziam.
+                    let stale_saved = self.status.ends_with(" salvo")
+                        && self
+                            .tabs
+                            .get(self.active)
+                            .is_some_and(|tab| tab.document.dirty());
+                    if !stale_saved {
+                        ui.label(RichText::new(&self.status).size(11.0).weak());
+                    }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.add_space(theme::space::M);
                         self.sync_status_label(ui);
@@ -8187,9 +8196,16 @@ impl NotesApp {
                             );
                             if document.dirty() {
                                 ui.label(
+                                    // Depois de uma gravação que falhou, o aviso pode ser
+                                    // fechado; o rodapé continua dizendo, em destaque.
                                     RichText::new("Não salvo")
-                                        .size(11.0)
-                                        .color(ui.visuals().warn_fg_color),
+                                        .size(if self.error.is_some() { 12.0 } else { 11.0 })
+                                        .strong()
+                                        .color(if self.error.is_some() {
+                                            ui.visuals().error_fg_color
+                                        } else {
+                                            ui.visuals().warn_fg_color
+                                        }),
                                 );
                             }
                         }
