@@ -396,52 +396,67 @@ fn terms(query: &str) -> Vec<String> {
 }
 
 /// O trecho de uma nota que explica por que ela apareceu na busca: a primeira linha com um termo
-/// da consulta, cortada em volta dele, e onde o termo está (bytes do trecho) para destacá-lo.
+/// da consulta, sem as marcas de Markdown do começo nem os `[[ ]]` dos links, cortada em volta do
+/// termo, e onde estão todas as ocorrências dos termos (bytes do trecho) para destacá-las.
 /// Operadores (`tag:`, `path:`...) e termos negados não contam.
-pub fn snippet(text: &str, query: &str) -> Option<(String, std::ops::Range<usize>)> {
+pub fn snippet(text: &str, query: &str) -> Option<(String, Vec<std::ops::Range<usize>>)> {
     const LARGURA: usize = 60;
     let termos = terms(query);
     for linha in text.lines() {
-        let dobrada = linha.to_lowercase();
+        let limpa = linha
+            .trim_start_matches(['#', '>', '-', '*', ' ', '\t'])
+            .replace("[[", "")
+            .replace("]]", "");
+        let dobrada = limpa.to_lowercase();
         // O minúsculo pode mudar o tamanho em bytes; só se usa a posição quando ele não muda.
-        if dobrada.len() != linha.len() {
+        if dobrada.len() != limpa.len() {
             continue;
         }
-        let Some((inicio, termo)) = termos
+        let Some(inicio) = termos
             .iter()
-            .filter_map(|termo| dobrada.find(termo.as_str()).map(|at| (at, termo)))
-            .min_by_key(|(at, _)| *at)
+            .filter_map(|termo| dobrada.find(termo.as_str()))
+            .min()
         else {
             continue;
         };
-        let linha_limpa = linha.trim_start_matches(['#', '>', '-', '*', ' ', '\t']);
-        let recuo = linha.len() - linha_limpa.len();
-        let (inicio, fim) = (inicio.max(recuo), inicio + termo.len());
-        if fim <= recuo {
-            continue;
-        }
-        let antes: Vec<(usize, char)> = linha[..inicio].char_indices().collect();
+        let antes: Vec<usize> = limpa[..inicio].char_indices().map(|(at, _)| at).collect();
         let corte = if antes.len() > LARGURA / 3 {
-            antes[antes.len() - LARGURA / 3].0
+            antes[antes.len() - LARGURA / 3]
         } else {
-            recuo
+            0
         };
-        let fim_trecho = linha[fim..]
+        let fim = limpa[inicio..]
             .char_indices()
             .nth(LARGURA)
-            .map_or(linha.len(), |(at, _)| fim + at);
+            .map_or(limpa.len(), |(at, _)| inicio + at);
         let mut trecho = String::new();
-        if corte > recuo {
+        if corte > 0 {
             trecho.push('…');
         }
-        let deslocamento = trecho.len() as isize - corte as isize;
-        trecho.push_str(&linha[corte..fim_trecho]);
-        if fim_trecho < linha.len() {
+        let base = trecho.len();
+        trecho.push_str(&limpa[corte..fim]);
+        if fim < limpa.len() {
             trecho.push('…');
         }
-        let destaque =
-            (inicio as isize + deslocamento) as usize..(fim as isize + deslocamento) as usize;
-        return Some((trecho, destaque));
+        let corpo = &dobrada[corte..fim];
+        let mut marcas: Vec<std::ops::Range<usize>> = termos
+            .iter()
+            .flat_map(|termo| {
+                corpo
+                    .match_indices(termo.as_str())
+                    .map(move |(at, _)| base + at..base + at + termo.len())
+            })
+            .collect();
+        marcas.sort_by_key(|marca| marca.start);
+        // Termos que se sobrepõem viram uma marca só.
+        let mut juntas: Vec<std::ops::Range<usize>> = Vec::new();
+        for marca in marcas {
+            match juntas.last_mut() {
+                Some(ultima) if marca.start <= ultima.end => ultima.end = ultima.end.max(marca.end),
+                _ => juntas.push(marca),
+            }
+        }
+        return Some((trecho, juntas));
     }
     None
 }
@@ -455,12 +470,24 @@ mod snippet_tests {
         let (trecho, destaque) =
             snippet("# Título\n\n- comprar Vitrine nova\n", "vitrine").unwrap();
         assert_eq!(trecho, "comprar Vitrine nova");
-        assert_eq!(&trecho[destaque], "Vitrine");
+        assert_eq!(&trecho[destaque[0].clone()], "Vitrine");
         assert_eq!(snippet("nada aqui", "vitrine"), None);
         assert_eq!(snippet("tag aqui", "tag:x"), None);
         let longa = format!("{} achei {}", "a ".repeat(60), "b ".repeat(60));
         let (trecho, destaque) = snippet(&longa, "achei").unwrap();
         assert!(trecho.starts_with('…') && trecho.ends_with('…'));
-        assert_eq!(&trecho[destaque], "achei");
+        assert_eq!(&trecho[destaque[0].clone()], "achei");
+    }
+
+    #[test]
+    fn o_trecho_marca_todas_as_ocorrencias_e_tira_os_colchetes_do_link() {
+        let (trecho, marcas) = snippet(
+            "Vitrine nova, vitrine antiga e [[Vitrine de natal]]",
+            "vitrine",
+        )
+        .unwrap();
+        assert_eq!(trecho, "Vitrine nova, vitrine antiga e Vitrine de natal");
+        let achados: Vec<&str> = marcas.iter().map(|m| &trecho[m.clone()]).collect();
+        assert_eq!(achados, ["Vitrine", "vitrine", "Vitrine"]);
     }
 }

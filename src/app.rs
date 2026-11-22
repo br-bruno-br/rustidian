@@ -3110,6 +3110,29 @@ impl NotesApp {
                                             if result.clicked() {
                                                 selected = Some(FileAction::Open(note.clone()));
                                             }
+                                            // Os mesmos caminhos no botão direito, para quem não
+                                            // sabe os atalhos.
+                                            result.context_menu(|ui| {
+                                                theme::menu_style(ui);
+                                                for (icone, rotulo, acao) in [
+                                                    (
+                                                        theme::Icon::NewTab,
+                                                        "Abrir em nova aba",
+                                                        FileAction::OpenInNewTab(note.clone()),
+                                                    ),
+                                                    (
+                                                        theme::Icon::Split,
+                                                        "Abrir no outro painel",
+                                                        FileAction::OpenInOtherPane(note.clone()),
+                                                    ),
+                                                ] {
+                                                    if theme::menu_item(ui, icone, rotulo).clicked()
+                                                    {
+                                                        selected = Some(acao);
+                                                        ui.close();
+                                                    }
+                                                }
+                                            });
                                         },
                                     );
                                     if target.as_ref() == Some(note) {
