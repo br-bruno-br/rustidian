@@ -6197,9 +6197,17 @@ impl NotesApp {
                         self.dialog_selected.min(matches.len().saturating_sub(1));
                     ScrollArea::vertical().max_height(420.0).show(ui, |ui| {
                         for (index, command) in matches.iter().enumerate() {
+                            // O atalho em cinza, mas na linha escolhida na cor do texto: o
+                            // cinza sobre o fundo de destaque ficava ilegível (2,6:1).
+                            let escolhido = index == self.dialog_selected;
+                            let atalho = RichText::new(command.shortcut).color(if escolhido {
+                                ui.visuals().text_color()
+                            } else {
+                                ui.visuals().weak_text_color()
+                            });
                             let row = ui.add(
                                 egui::Button::new(rustidian::commands::label(command.name))
-                                    .shortcut_text(command.shortcut)
+                                    .right_text(atalho)
                                     .selected(index == self.dialog_selected)
                                     .frame_when_inactive(index == self.dialog_selected)
                                     .min_size(egui::vec2(ui.available_width(), theme::space::CONTROL)),
