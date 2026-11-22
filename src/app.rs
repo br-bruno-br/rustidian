@@ -3254,6 +3254,13 @@ impl NotesApp {
         }
         if let Some(action) = selected {
             match action {
+                // Ctrl+Alt+clique no explorador ou na busca abre no outro painel, como num link.
+                FileAction::Open(path)
+                    if self.split_gesture
+                        || ui.ctx().input(|i| i.modifiers.command && i.modifiers.alt) =>
+                {
+                    self.open_note_in_other_pane(&path, rustidian::panes::Orientation::Side);
+                }
                 FileAction::Open(path) => self.open_sidebar_note(
                     &path,
                     self.new_tab_gesture || ui.ctx().input(|i| i.modifiers.command),
