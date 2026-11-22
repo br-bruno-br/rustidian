@@ -8191,7 +8191,13 @@ impl NotesApp {
                                 RichText::new(format!(
                                     "{}   {}",
                                     rustidian::i18n::contagem(
-                                        document.text.split_whitespace().count(),
+                                        // Marcas de Markdown sozinhas ("-", "#", "[ ]")
+                                        // não são palavras.
+                                        document
+                                            .text
+                                            .split_whitespace()
+                                            .filter(|word| word.chars().any(char::is_alphanumeric))
+                                            .count(),
                                         "palavra",
                                         "palavras"
                                     ),
