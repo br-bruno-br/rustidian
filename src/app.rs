@@ -3619,14 +3619,46 @@ impl NotesApp {
                         }
                         ui.add_space(theme::space::M);
                         let title = if self.unlinked_open {
-                            format!("▾ {} menções sem link", unlinked.len())
+                            rustidian::i18n::contagem(
+                                unlinked.len(),
+                                "menção sem link",
+                                "menções sem link",
+                            )
                         } else {
-                            "▸ Menções sem link".to_owned()
+                            "Menções sem link".to_owned()
                         };
-                        let header = ui.add(
-                            egui::Button::new(RichText::new(title).size(12.0).weak())
-                                .frame_when_inactive(false),
-                        );
+                        // Sem recuo próprio, na margem do título de cima; a seta é desenhada (os
+                        // símbolos ▾/▸ faltam em algumas fontes e viravam um quadrado).
+                        let header = ui
+                            .scope(|ui| {
+                                ui.spacing_mut().button_padding.x = 0.0;
+                                ui.add(
+                                    egui::Button::new(
+                                        RichText::new(format!("     {title}")).size(12.0).weak(),
+                                    )
+                                    .frame_when_inactive(false),
+                                )
+                            })
+                            .inner;
+                        let seta = egui::pos2(header.rect.left() + 5.0, header.rect.center().y);
+                        let pontos = if self.unlinked_open {
+                            vec![
+                                seta + egui::vec2(-4.0, -2.0),
+                                seta + egui::vec2(4.0, -2.0),
+                                seta + egui::vec2(0.0, 3.0),
+                            ]
+                        } else {
+                            vec![
+                                seta + egui::vec2(-2.0, -4.0),
+                                seta + egui::vec2(3.0, 0.0),
+                                seta + egui::vec2(-2.0, 4.0),
+                            ]
+                        };
+                        ui.painter().add(egui::Shape::convex_polygon(
+                            pontos,
+                            ui.visuals().weak_text_color(),
+                            Stroke::NONE,
+                        ));
                         crate::ui_probe::record(
                             ui.ctx(),
                             "unlinked-toggle".to_owned(),
@@ -3676,7 +3708,7 @@ impl NotesApp {
                                         .add(egui::Button::new(job).frame_when_inactive(false))
                                         .on_hover_text(mention.path.display().to_string());
                                     let link = ui
-                                        .small_button("Link")
+                                        .small_button("Criar link")
                                         .on_hover_text("Transformar esta menção em [[link]]");
                                     crate::ui_probe::record(
                                         ui.ctx(),

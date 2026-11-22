@@ -103,7 +103,7 @@ pub fn t(english: &str) -> &str {
         "Strikethrough" => "Tachado",
         "Highlight" => "Destaque",
         "Code" => "Código",
-        "Link" => "Link",
+        "Link" => "Inserir link",
         "Heading 1" => "Título 1",
         "Heading 2" => "Título 2",
         "Heading 3" => "Título 3",
