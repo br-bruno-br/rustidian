@@ -229,15 +229,14 @@ fn palavra_sublinhada(session: &mut Session, palavra: &str) -> egui::Rect {
     for _ in 0..600 {
         session.harness.step();
         let app = session.app();
-        if let Some(tab) = app.tabs.get(app.active) {
-            if let Some((_, rect)) = app
+        if let Some(tab) = app.tabs.get(app.active)
+            && let Some((_, rect)) = app
                 .editor
                 .spell_rects()
                 .iter()
                 .find(|(bytes, _)| tab.document.text.get(bytes.clone()) == Some(palavra))
-            {
-                return *rect;
-            }
+        {
+            return *rect;
         }
         std::thread::sleep(Duration::from_millis(10));
     }
