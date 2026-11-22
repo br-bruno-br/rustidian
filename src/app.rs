@@ -3744,7 +3744,7 @@ impl NotesApp {
                                     ..Default::default()
                                 };
                                 let mut job = egui::text::LayoutJob::default();
-                                job.wrap.max_width = (ui.available_width() - 96.0).max(24.0);
+                                job.wrap.max_width = (ui.available_width() - 12.0).max(24.0);
                                 // "linha 4 ·" em cinza: só "4:" não dizia o que era.
                                 job.append(
                                     &format!("linha {} · ", mention.line),
@@ -3769,55 +3769,42 @@ impl NotesApp {
                                     },
                                 );
                                 job.append(&mention.after, 0.0, format);
-                                ui.horizontal_top(|ui| {
-                                    // O trecho quebra na largura que sobra ao lado do botão: numa
-                                    // linha horizontal o egui estica o texto, que passava por baixo
-                                    // de "Criar link".
-                                    let largura = (ui.available_width() - 96.0).max(24.0);
-                                    let row = ui
-                                        .allocate_ui(egui::vec2(largura, 0.0), |ui| {
+                                // O trecho na largura toda e "Criar link" embaixo, à direita: ao
+                                // lado, o botão espremia o trecho numa coluna de 70 px (ou, numa
+                                // linha horizontal, o texto passava por baixo dele).
+                                let row = ui
+                                    .add(egui::Button::new(job).wrap().frame_when_inactive(false))
+                                    .on_hover_text(mention.path.display().to_string());
+                                let link = ui
+                                    .with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Min),
+                                        |ui| {
+                                            ui.add_space(theme::space::S);
+                                            // Com borda: sem ela parecia texto solto.
                                             ui.add(
-                                                egui::Button::new(job)
-                                                    .wrap()
-                                                    .frame_when_inactive(false),
+                                                egui::Button::new(
+                                                    RichText::new("Criar link").small(),
+                                                )
+                                                .stroke((1.0, ui.visuals().weak_text_color())),
                                             )
-                                        })
-                                        .inner
-                                        .on_hover_text(mention.path.display().to_string());
-                                    // Com borda: sem ela parecia texto solto. Encostado à
-                                    // direita, numa coluna só, com um respiro da borda.
-                                    let link = ui
-                                        .with_layout(
-                                            egui::Layout::right_to_left(egui::Align::Min),
-                                            |ui| {
-                                                ui.add_space(theme::space::S);
-                                                ui.add(
-                                                    egui::Button::new(
-                                                        RichText::new("Criar link").small(),
-                                                    )
-                                                    .stroke((1.0, ui.visuals().weak_text_color())),
-                                                )
-                                                .on_hover_text(
-                                                    "Transformar esta menção em [[link]]",
-                                                )
-                                            },
-                                        )
-                                        .inner;
-                                    crate::ui_probe::record(
-                                        ui.ctx(),
-                                        format!(
-                                            "unlinked:{}:{}",
-                                            mention.path.display(),
-                                            mention.range.start
-                                        ),
-                                        link.rect,
-                                    );
-                                    if link.clicked() {
-                                        link_unlinked = Some(mention.clone());
-                                    } else if theme::link_clicked(&row) {
-                                        selected_backlink = Some(mention);
-                                    }
-                                });
+                                            .on_hover_text("Transformar esta menção em [[link]]")
+                                        },
+                                    )
+                                    .inner;
+                                crate::ui_probe::record(
+                                    ui.ctx(),
+                                    format!(
+                                        "unlinked:{}:{}",
+                                        mention.path.display(),
+                                        mention.range.start
+                                    ),
+                                    link.rect,
+                                );
+                                if link.clicked() {
+                                    link_unlinked = Some(mention.clone());
+                                } else if theme::link_clicked(&row) {
+                                    selected_backlink = Some(mention);
+                                }
                                 ui.add_space(theme::space::XS);
                             }
                         }
