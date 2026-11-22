@@ -403,10 +403,13 @@ pub fn snippet(text: &str, query: &str) -> Option<(String, Vec<std::ops::Range<u
     const LARGURA: usize = 60;
     let termos = terms(query);
     for linha in text.lines() {
-        let limpa = linha
-            .trim_start_matches(['#', '>', '-', '*', ' ', '\t'])
-            .replace("[[", "")
-            .replace("]]", "");
+        let sem_marca = linha.trim_start_matches(['#', '>', '-', '*', ' ', '\t']);
+        // A caixa da tarefa ("[ ]", "[x]") também é marcação, não texto.
+        let sem_marca = ["[ ] ", "[x] ", "[X] "]
+            .iter()
+            .find_map(|caixa| sem_marca.strip_prefix(caixa))
+            .unwrap_or(sem_marca);
+        let limpa = sem_marca.replace("[[", "").replace("]]", "");
         let dobrada = limpa.to_lowercase();
         // O minúsculo pode mudar o tamanho em bytes; só se usa a posição quando ele não muda.
         if dobrada.len() != limpa.len() {
@@ -489,5 +492,7 @@ mod snippet_tests {
         assert_eq!(trecho, "Vitrine nova, vitrine antiga e Vitrine de natal");
         let achados: Vec<&str> = marcas.iter().map(|m| &trecho[m.clone()]).collect();
         assert_eq!(achados, ["Vitrine", "vitrine", "Vitrine"]);
+        let (trecho, _) = snippet("- [ ] Conferir os preços", "preços").unwrap();
+        assert_eq!(trecho, "Conferir os preços");
     }
 }
