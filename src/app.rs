@@ -3062,12 +3062,15 @@ impl NotesApp {
                                             let strong = text.visuals().strong_text_color();
                                             let font = egui::FontId::proportional(12.0);
                                             let mut job = egui::text::LayoutJob::default();
+                                            let marca_fundo = text.visuals().selection.bg_fill;
                                             let mut push = |part: &str, color: Color32| {
-                                                job.append(
-                                                    part,
-                                                    0.0,
-                                                    egui::TextFormat::simple(font.clone(), color),
-                                                );
+                                                let mut format =
+                                                    egui::TextFormat::simple(font.clone(), color);
+                                                // O termo achado ganha fundo, como um realce.
+                                                if color == strong {
+                                                    format.background = marca_fundo;
+                                                }
+                                                job.append(part, 0.0, format);
                                             };
                                             if let Some(pasta) = &pasta {
                                                 push(pasta, weak);

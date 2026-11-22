@@ -48,6 +48,17 @@ impl Cache {
         match vault.query(query) {
             Ok(notes) => {
                 self.paths = notes.iter().map(|note| note.path.clone()).collect();
+                // Quem tem os termos no nome vem antes (ordem estável: o resto segue como veio).
+                let termos = terms(query);
+                if !termos.is_empty() {
+                    self.paths.sort_by_key(|path| {
+                        let nome = path
+                            .file_stem()
+                            .map(|stem| stem.to_string_lossy().to_lowercase())
+                            .unwrap_or_default();
+                        !termos.iter().all(|termo| nome.contains(termo.as_str()))
+                    });
+                }
                 self.error = None;
             }
             Err(error) => {
@@ -374,17 +385,22 @@ fn tokenize(source: &str) -> Result<Vec<Token>, String> {
     Ok(tokens)
 }
 
+/// As palavras procuradas, em minúsculas: sem operadores (`tag:`, `path:`...) nem termos negados.
+fn terms(query: &str) -> Vec<String> {
+    query
+        .split_whitespace()
+        .filter(|termo| !termo.starts_with('-') && !termo.contains(':'))
+        .map(|termo| termo.trim_matches('"').to_lowercase())
+        .filter(|termo| !termo.is_empty())
+        .collect()
+}
+
 /// O trecho de uma nota que explica por que ela apareceu na busca: a primeira linha com um termo
 /// da consulta, cortada em volta dele, e onde o termo está (bytes do trecho) para destacá-lo.
 /// Operadores (`tag:`, `path:`...) e termos negados não contam.
 pub fn snippet(text: &str, query: &str) -> Option<(String, std::ops::Range<usize>)> {
     const LARGURA: usize = 60;
-    let termos: Vec<String> = query
-        .split_whitespace()
-        .filter(|termo| !termo.starts_with('-') && !termo.contains(':'))
-        .map(|termo| termo.trim_matches('"').to_lowercase())
-        .filter(|termo| !termo.is_empty())
-        .collect();
+    let termos = terms(query);
     for linha in text.lines() {
         let dobrada = linha.to_lowercase();
         // O minúsculo pode mudar o tamanho em bytes; só se usa a posição quando ele não muda.
