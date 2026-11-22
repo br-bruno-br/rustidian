@@ -373,3 +373,78 @@ fn tokenize(source: &str) -> Result<Vec<Token>, String> {
     }
     Ok(tokens)
 }
+
+/// O trecho de uma nota que explica por que ela apareceu na busca: a primeira linha com um termo
+/// da consulta, cortada em volta dele, e onde o termo está (bytes do trecho) para destacá-lo.
+/// Operadores (`tag:`, `path:`...) e termos negados não contam.
+pub fn snippet(text: &str, query: &str) -> Option<(String, std::ops::Range<usize>)> {
+    const LARGURA: usize = 60;
+    let termos: Vec<String> = query
+        .split_whitespace()
+        .filter(|termo| !termo.starts_with('-') && !termo.contains(':'))
+        .map(|termo| termo.trim_matches('"').to_lowercase())
+        .filter(|termo| !termo.is_empty())
+        .collect();
+    for linha in text.lines() {
+        let dobrada = linha.to_lowercase();
+        // O minúsculo pode mudar o tamanho em bytes; só se usa a posição quando ele não muda.
+        if dobrada.len() != linha.len() {
+            continue;
+        }
+        let Some((inicio, termo)) = termos
+            .iter()
+            .filter_map(|termo| dobrada.find(termo.as_str()).map(|at| (at, termo)))
+            .min_by_key(|(at, _)| *at)
+        else {
+            continue;
+        };
+        let linha_limpa = linha.trim_start_matches(['#', '>', '-', '*', ' ', '\t']);
+        let recuo = linha.len() - linha_limpa.len();
+        let (inicio, fim) = (inicio.max(recuo), inicio + termo.len());
+        if fim <= recuo {
+            continue;
+        }
+        let antes: Vec<(usize, char)> = linha[..inicio].char_indices().collect();
+        let corte = if antes.len() > LARGURA / 3 {
+            antes[antes.len() - LARGURA / 3].0
+        } else {
+            recuo
+        };
+        let fim_trecho = linha[fim..]
+            .char_indices()
+            .nth(LARGURA)
+            .map_or(linha.len(), |(at, _)| fim + at);
+        let mut trecho = String::new();
+        if corte > recuo {
+            trecho.push('…');
+        }
+        let deslocamento = trecho.len() as isize - corte as isize;
+        trecho.push_str(&linha[corte..fim_trecho]);
+        if fim_trecho < linha.len() {
+            trecho.push('…');
+        }
+        let destaque =
+            (inicio as isize + deslocamento) as usize..(fim as isize + deslocamento) as usize;
+        return Some((trecho, destaque));
+    }
+    None
+}
+
+#[cfg(test)]
+mod snippet_tests {
+    use super::snippet;
+
+    #[test]
+    fn o_trecho_mostra_a_linha_do_termo_e_marca_onde_ele_esta() {
+        let (trecho, destaque) =
+            snippet("# Título\n\n- comprar Vitrine nova\n", "vitrine").unwrap();
+        assert_eq!(trecho, "comprar Vitrine nova");
+        assert_eq!(&trecho[destaque], "Vitrine");
+        assert_eq!(snippet("nada aqui", "vitrine"), None);
+        assert_eq!(snippet("tag aqui", "tag:x"), None);
+        let longa = format!("{} achei {}", "a ".repeat(60), "b ".repeat(60));
+        let (trecho, destaque) = snippet(&longa, "achei").unwrap();
+        assert!(trecho.starts_with('…') && trecho.ends_with('…'));
+        assert_eq!(&trecho[destaque], "achei");
+    }
+}

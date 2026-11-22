@@ -2883,7 +2883,7 @@ impl NotesApp {
                         );
                     },
                 );
-                if !self.show_bookmarks {
+                if !self.show_bookmarks && !self.searching {
                     ui.allocate_ui_with_layout(
                         egui::vec2(ui.available_width(), 40.0),
                         Layout::left_to_right(Align::Center),
@@ -3049,14 +3049,39 @@ impl NotesApp {
                                                 .selectable(false)
                                                 .truncate(),
                                             );
+                                            // Embaixo do nome: a pasta (com /, sem .md) e o
+                                            // trecho que fez a nota aparecer, com o termo marcado.
+                                            let pasta = note
+                                                .parent()
+                                                .filter(|parent| !parent.as_os_str().is_empty())
+                                                .map(rustidian::paths::display_path);
+                                            let trecho = vault.note(note).and_then(|found| {
+                                                rustidian::query::snippet(&found.text, &self.search)
+                                            });
+                                            let weak = text.visuals().weak_text_color();
+                                            let strong = text.visuals().strong_text_color();
+                                            let font = egui::FontId::proportional(12.0);
+                                            let mut job = egui::text::LayoutJob::default();
+                                            let mut push = |part: &str, color: Color32| {
+                                                job.append(
+                                                    part,
+                                                    0.0,
+                                                    egui::TextFormat::simple(font.clone(), color),
+                                                );
+                                            };
+                                            if let Some(pasta) = &pasta {
+                                                push(pasta, weak);
+                                                if trecho.is_some() {
+                                                    push(" · ", weak);
+                                                }
+                                            }
+                                            if let Some((trecho, marca)) = &trecho {
+                                                push(&trecho[..marca.start], weak);
+                                                push(&trecho[marca.clone()], strong);
+                                                push(&trecho[marca.end..], weak);
+                                            }
                                             let path = text.add(
-                                                egui::Label::new(
-                                                    RichText::new(note.display().to_string())
-                                                        .size(11.0)
-                                                        .weak(),
-                                                )
-                                                .selectable(false)
-                                                .truncate(),
+                                                egui::Label::new(job).selectable(false).truncate(),
                                             );
                                             crate::ui_probe::record(
                                                 ui.ctx(),
