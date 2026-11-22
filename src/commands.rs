@@ -699,7 +699,7 @@ pub fn label(name: &str) -> &str {
         "Show bookmarks" => "Mostrar favoritos",
         "Toggle left sidebar" => "Alternar painel lateral esquerdo",
         "Toggle right sidebar" => "Alternar painel lateral direito",
-        "Switch appearance" => "Alternar aparência",
+        "Switch appearance" => "Alternar tema claro/escuro",
         "Refresh vault" => "Atualizar cofre",
         "Open settings" => "Abrir configurações",
         other => other,
