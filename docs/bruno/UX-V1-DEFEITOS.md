@@ -221,6 +221,36 @@ Nenhum grave. Notas: criar nota 9, link 8, busca e outro painel 7 (era 6), corre
 | R6U7 | menor | "botão direito: outro painel" sugere que o clique direito já abre | corrigido (rodada 7) | R6V6 |
 | R6U4, R6U6, R6U8–R6U11 | menor | "caxo rro", bytes, seletor no painel, "tema" ainda lista "Modelos" (agora depois), "Abrir um arquivo", barra de rolagem | aberto / em parte | Sugestões partidas são de propósito ("derepente" → "de repente", teste do corretor). Barra: R6V12 |
 
+## Rodada 7: crítico visual (nota 7/10)
+
+Nenhum grave. O contraste foi medido de novo: "Não salvo" ficou em 5,0:1 no claro e 6,2:1 no escuro.
+
+| # | Grav. | Defeito | Estado | Como / por quê |
+|---|---|---|---|---|
+| R7V1 | médio | Leitura × edição; pouco espaço depois dos títulos na edição | aberto | R3V3: são dois desenhistas diferentes, pede frente própria |
+| R7V2 | médio | Menu do corretor sobre a linha; "Sugestões" desalinhado | corrigido em parte (rodada 8) | "Sugestões" alinhado com os itens e com respiro em cima. A posição do menu é do egui (V4 da rodada 2) |
+| R7V3 | médio | Abas do painel direito em duas linhas; título repete a aba | corrigido (rodada 8) | Abas curtas ("Sumário", "Entrada", "Saída"), com o nome inteiro na dica e no título abaixo, que agora completa a aba em vez de repetir |
+| R7V4 | médio | Configurações com cinzas neutros, fora da paleta | corrigido (rodada 8) | A coluna da esquerda usa o tom da barra lateral do app e os blocos ficam no meio-termo entre ele e o fundo, então acompanham a paleta escolhida |
+| R7V5 | médio | Tarefa longa quebra a linha sem recuo | aberto | R5V8 |
+| R7V6–R7V13 | menor | H2 sem cor no escuro, peso do histórico, recuo das listas numeradas, árvore, rodapé, nomes das paletas, aviso de erro discreto, "---" cru | aberto / recusado | Nomes das paletas: R3V10. O "---" é o fim do front matter da nota de exemplo |
+
+## Rodada 7: crítico de uso
+
+Nenhum grave. Notas: criar nota 9, link 8, busca e outro painel 7, corretor 7 (era 6), desfazer e histórico 6, tema 8.
+
+| # | Grav. | Defeito | Estado | Como / por quê |
+|---|---|---|---|---|
+| R7U1 | médio | Quatro comandos de histórico | recusado em parte | R4U2 |
+| R7U2 | médio | Depois de "Restaurar", a janela continua aberta e cobre a nota | corrigido (rodada 8) | A janela fecha (como no Obsidian), o editor volta ao foco e a barra de status diz "Nota restaurada. A versão de antes continua no histórico." O teste de tela passou a conferir isso |
+| R7U3 | médio | "cafe" | recusado | R3U4 |
+| R7U4 | médio | Seletor Nota/Quadro/Lista em toda nota | aberto | Decisão do dono (H2b) |
+| R7U5 | menor | Ctrl+Z devolve tudo selecionado | recusado | U2 da rodada 1 |
+| R7U6 | menor | Tamanhos em bytes no histórico | recusado | A versão guarda só o tamanho em bytes. Em "caracteres" o número ficaria errado (acento ocupa 2 bytes), e contar de verdade exigiria abrir o texto de cada versão |
+| R7U7 | menor | A dica fala de "outro painel" quando só há um | corrigido (rodada 8) | "Ctrl+Alt+clique abre ao lado" |
+| R7U8 | menor | "caxo rro"; "Sugestões" espremido | em parte (rodada 8) | Sugestões partidas: R6U4 |
+| R7U9 | menor | "tema" lista "Modelos" | aberto | Os comandos de modelo vêm depois dos de tema |
+| R6U10 | menor | "Abrir um arquivo" | recusado | A janela lista todos os arquivos do cofre, anexos inclusive: "arquivo" é o termo certo |
+
 ## Desempenho
 
 Medido com `ux_medir` (`src/app/gui_tests/ux.rs`), sem janela, em 1280×800, 3 rodadas.
