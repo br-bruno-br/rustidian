@@ -457,3 +457,19 @@ fn real_pt_br_dictionary() {
     assert!(!incomplete);
     assert!(flagged.is_empty(), "{:?}", found(&text, &flagged));
 }
+
+#[test]
+fn a_text_in_another_language_is_not_underlined() {
+    let mut checker = checker();
+    // Vinte palavras fora do dicionário: provável outra língua, nada é marcado.
+    let foreign = "zzzz ".repeat(20);
+    let all = words(&foreign);
+    let (flagged, _) = checker.flagged(&foreign, &all, 0..usize::MAX, usize::MAX);
+    assert!(flagged.is_empty());
+    // O mesmo número de palavras, com poucos erros: os erros continuam marcados.
+    let mut mostly_right = "casa ".repeat(18);
+    mostly_right.push_str("zzzz yyyy");
+    let all = words(&mostly_right);
+    let (flagged, _) = checker.flagged(&mostly_right, &all, 0..usize::MAX, usize::MAX);
+    assert_eq!(found(&mostly_right, &flagged), ["zzzz", "yyyy"]);
+}

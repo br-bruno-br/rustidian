@@ -509,6 +509,11 @@ impl Personal {
 // Verificador
 // ---------------------------------------------------------------------------------------------
 
+/// Mínimo de palavras conferidas para julgar que o trecho está em outra língua.
+pub const OUTRA_LINGUA_MINIMO: usize = 20;
+/// Parte das palavras fora do dicionário a partir da qual o trecho é tido como de outra língua.
+pub const OUTRA_LINGUA_PARTE: f32 = 0.4;
+
 /// Motor + lista pessoal + palavras ignoradas na sessão + cache de veredito por palavra.
 #[derive(Default)]
 pub struct Checker {
@@ -579,6 +584,10 @@ impl Checker {
     /// As palavras erradas entre as de `words` que tocam `visible` (em caracteres).
     /// No máximo `budget` consultas novas ao motor por chamada; o segundo valor diz que parou
     /// no teto e que uma próxima chamada acha mais.
+    ///
+    /// Um trecho em outra língua não é sublinhado: com [`OUTRA_LINGUA_MINIMO`] palavras ou mais
+    /// e [`OUTRA_LINGUA_PARTE`] delas fora do dicionário, nenhuma é marcada (uma nota em
+    /// português nunca chega perto disso; uma em inglês ficava toda vermelha).
     pub fn flagged(
         &mut self,
         text: &str,
@@ -586,9 +595,25 @@ impl Checker {
         visible: Range<usize>,
         budget: usize,
     ) -> (Vec<Word>, bool) {
+        let (out, incomplete, checked) = self.flagged_counting(text, words, visible, budget);
+        if checked >= OUTRA_LINGUA_MINIMO && out.len() as f32 >= checked as f32 * OUTRA_LINGUA_PARTE
+        {
+            return (Vec::new(), incomplete);
+        }
+        (out, incomplete)
+    }
+
+    fn flagged_counting(
+        &mut self,
+        text: &str,
+        words: &[Word],
+        visible: Range<usize>,
+        budget: usize,
+    ) -> (Vec<Word>, bool, usize) {
         let first = words.partition_point(|word| word.chars.end <= visible.start);
         let before = self.lookups;
         let mut out = Vec::new();
+        let mut checked = 0;
         for word in &words[first..] {
             if word.chars.start >= visible.end {
                 break;
@@ -596,13 +621,14 @@ impl Checker {
             if self.lookups - before >= budget
                 && !self.verdicts.contains_key(&text[word.bytes.clone()])
             {
-                return (out, true);
+                return (out, true, checked);
             }
+            checked += 1;
             if !self.is_ok(&text[word.bytes.clone()]) {
                 out.push(word.clone());
             }
         }
-        (out, false)
+        (out, false, checked)
     }
 }
 
