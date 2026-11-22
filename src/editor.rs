@@ -350,7 +350,9 @@ impl Markdown {
                         let end = text[range.end..]
                             .find('\n')
                             .map_or(text.len(), |offset| range.end + offset);
-                        styles.patch(range.end..end, |style| style.task_checked = true);
+                        // O risco começa na primeira letra, não no espaço depois do `[x]`.
+                        let first = end - text[range.end..end].trim_start().len();
+                        styles.patch(first..end, |style| style.task_checked = true);
                     }
                     while task_positions
                         .peek()
