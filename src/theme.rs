@@ -337,6 +337,18 @@ fn apply_style(ctx: &egui::Context, dark: bool) {
     };
     visuals.selection.bg_fill = Color32::from_rgba_unmultiplied(23, 127, 131, 110);
     visuals.selection.stroke = Stroke::new(1.0, visuals.hyperlink_color);
+    // Erro e aviso com contraste de texto (≥ 4,5:1 no fundo da página): o vermelho puro do egui
+    // ficava em 3,3:1 no tema claro.
+    visuals.error_fg_color = if dark {
+        Color32::from_rgb(240, 110, 105)
+    } else {
+        Color32::from_rgb(185, 40, 40)
+    };
+    visuals.warn_fg_color = if dark {
+        Color32::from_rgb(240, 160, 70)
+    } else {
+        Color32::from_rgb(160, 82, 0)
+    };
     let border = if dark {
         Color32::from_rgb(44, 52, 55)
     } else {
