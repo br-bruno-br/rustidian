@@ -161,6 +161,37 @@ Nenhum grave. Notas de fluidez: criar nota 9, link 8 (era 6), busca e outro pain
 | R4U11 | — | Sugestão: dica no autocompletar do [[ | feito (rodada 5) | Linha "Enter ou Tab: inserir · Esc: fechar · depois, Alt+Enter segue o link" embaixo das sugestões |
 | R4U6, R4U8–R4U10 | menor | Janela do histórico aberta depois de restaurar, menu do corretor, caminho cortado, "tema" traz "Inserir data atual" | aberto | A busca da paleta casa letras soltas do nome em inglês ("TEMplAtes"); mudar a regra mexe na ordem que os testes usam |
 
+## Rodada 5: crítico visual (nota 6/10)
+
+| # | Grav. | Defeito | Estado | Como / por quê |
+|---|---|---|---|---|
+| R5V1 | grave | "Criar link" por cima do trecho da menção | corrigido (rodada 6) | **Regressão da rodada 5**: ao encostar o botão à direita, o trecho deixou de quebrar (numa linha horizontal o egui estica o texto). Agora o trecho quebra na largura que sobra ao lado do botão. Teste de tela novo: o trecho e o botão não se cruzam |
+| R5V2 | médio | Título do histórico encosta em "Dar nome à versão"; divisor solto; barra em três linhas | corrigido (rodada 6) | O título reserva espaço para o botão mais longo; o divisor saiu (sobrava quando a linha quebrava) |
+| R5V3 | médio | Dica da busca quebrada e cortada pelo divisor do rodapé | corrigido (rodada 6) | A dica foi para baixo da contagem de resultados, mais curta: "Ctrl+Alt+clique ou botão direito: outro painel" |
+| R5V4, R5V5 | médio | Leitura × edição; quebra da tarefa | aberto | R3V3, R3V5 |
+| R5V6 | médio | Cores de código no tema claro entre 2,3:1 e 3,8:1 | corrigido (rodada 6) | Os mesmos tons mais escuros: 4,3:1 (comentário) a 5,9:1 |
+| R5V7 | médio | Barra de rolagem grossa e sempre visível | aberto | Trocar para a barra flutuante do egui muda a largura útil de todos os painéis; fica para uma rodada própria |
+| R5V8 | médio | Texto secundário do tema claro em 4,2–4,3:1; ícones da faixa em 2,76:1 | corrigido (rodada 6) | O cinza secundário do claro escureceu: 5,2:1 no painel e 5,8:1 na página. Os ícones usam o mesmo cinza |
+| R5V9 | menor | Item selecionado das Configurações quase invisível no escuro; estilos de seleção diferentes | aberto | |
+| R5V10 | menor | Listas das Configurações desalinhadas | corrigido (rodada 6) | Todas as listas com 180 px; o 4º cartão de paleta ganhou folga da barra de rolagem |
+| R5V11–R5V16 | menor | Aviso de erro (cores), 3º cursor, rodapé, nomes da paleta de comandos, seções dos backlinks, seletor na tela dividida | aberto / em parte | "Visão de grafo: Abrir visão de grafo" virou "Visão de grafo: Abrir grafo geral" e "Mover arquivo para..." ganhou reticência de verdade |
+
+## Rodada 5: crítico de uso
+
+Nenhum grave. Notas: criar nota 9, link 8, busca e outro painel 6, corretor 8, desfazer e histórico 7 (era 6), tema 8.
+
+| # | Grav. | Defeito | Estado | Como / por quê |
+|---|---|---|---|---|
+| R5U1 | médio | Dica do outro painel longe dos resultados e cortada | corrigido (rodada 6) | R5V3 |
+| R5U2 | médio | Seletor Nota/Quadro/Lista em toda nota | aberto | Recurso da H2b; esconder ou mover é decisão do dono (UX-SUGESTOES) |
+| R5U3 | médio | "cafe" | recusado | R3U4 |
+| R5U4 | menor | "Histórico deste trecho" no menu, "Versões deste trecho" na paleta | corrigido (rodada 6) | Um nome só: "Versões deste trecho" no menu e no título da tela |
+| R5U5 | menor | Nada indica qual versão é a de agora | corrigido (rodada 6) | A mais nova leva "mais recente ·" no detalhe |
+| R5U6–R5U10 | menor | Campo da nota no histórico, "Apagar" na barra, Ctrl+Z, "•" com autosave, menu do corretor | aberto / recusado | Ctrl+Z: U2. O "•" some quando o autosave grava (o roteiro captura antes) |
+| R5U11 | menor | Dica do [[ quebra e deixa "link" sozinho | corrigido (rodada 6) | Mais curta: "Enter: inserir · Esc: fechar · Alt+Enter: seguir o link" |
+| R5U12 | menor | "[ ]" cru no trecho da busca | corrigido (rodada 6) | A caixa da tarefa sai do trecho |
+| — | — | Paleta: "tema" trazia "Modelos: Inserir data atual" (R4U10) | corrigido (rodada 6) | Comandos que só casam por letras soltas do nome em inglês vêm depois dos que casam com o nome mostrado |
+
 ## Desempenho
 
 Medido com `ux_medir` (`src/app/gui_tests/ux.rs`), sem janela, em 1280×800, 3 rodadas.
