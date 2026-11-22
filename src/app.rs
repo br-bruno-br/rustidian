@@ -2988,9 +2988,7 @@ impl NotesApp {
                             ui.horizontal(|ui| {
                                 ui.add_space(theme::space::S);
                                 ui.label(
-                                    RichText::new("Ctrl+Alt+clique abre no outro painel")
-                                        .small()
-                                        .weak(),
+                                    RichText::new("Ctrl+Alt+clique abre ao lado").small().weak(),
                                 );
                             });
                         }
