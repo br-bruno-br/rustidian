@@ -409,6 +409,9 @@ impl NotesApp {
                                             let response = egui::ComboBox::from_id_salt(
                                                 "settings-color-scheme",
                                             )
+                                            // A mesma largura das listas de fonte: os valores
+                                            // ficam numa coluna só.
+                                            .width(180.0)
                                             .icon(theme::combo_chevron)
                                             .selected_text(rustidian::i18n::t(self.appearance.label()))
                                             .show_ui(ui, |ui| {
@@ -1088,6 +1091,7 @@ fn choice(
     row(ui, title, description, |ui| {
         let before = *value;
         let response = egui::ComboBox::from_id_salt(id)
+            .width(180.0)
             .icon(theme::combo_chevron)
             .selected_text(rustidian::i18n::t(labels[usize::from(*value)]))
             .show_ui(ui, |ui| {
