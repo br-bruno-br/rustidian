@@ -3149,6 +3149,20 @@ impl NotesApp {
                                 }
                             });
                         crate::ui_probe::record(ui.ctx(), "search-viewport", scroll.inner_rect);
+                        // Os outros jeitos de abrir, à vista (a dica do mouse não aparece para
+                        // quem não para em cima do resultado).
+                        ui.add_space(theme::space::XS);
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(
+                                    "Ctrl+clique: nova aba · Ctrl+Alt+clique: outro painel · \
+                                     botão direito: mais",
+                                )
+                                .size(11.0)
+                                .weak(),
+                            )
+                            .wrap(),
+                        );
                     }
                 } else {
                     // The vault name and the tree outside every folder take a drop into
