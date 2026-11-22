@@ -5072,6 +5072,16 @@ impl NotesApp {
                                                     },
                                                 );
                                             }
+                                            // Com a tela dividida, a aba que recebe o teclado ganha
+                                            // um traço de destaque em cima: dá para ver qual painel
+                                            // está ativo.
+                                            if active && focused_pane && self.panes.is_split() {
+                                                let top = rect.shrink2(egui::vec2(6.0, 0.0));
+                                                ui.painter().line_segment(
+                                                    [top.left_top(), top.right_top()],
+                                                    Stroke::new(2.0, theme::accent(ui)),
+                                                );
+                                            }
                                             let label = format!(
                                                 "{}{}",
                                                 tab.title(),
