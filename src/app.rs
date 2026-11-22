@@ -3713,8 +3713,12 @@ impl NotesApp {
                                     let row = ui
                                         .add(egui::Button::new(job).frame_when_inactive(false))
                                         .on_hover_text(mention.path.display().to_string());
+                                    // Com borda: sem ela parecia texto solto.
                                     let link = ui
-                                        .small_button("Criar link")
+                                        .add(
+                                            egui::Button::new(RichText::new("Criar link").small())
+                                                .stroke((1.0, ui.visuals().weak_text_color())),
+                                        )
                                         .on_hover_text("Transformar esta menção em [[link]]");
                                     crate::ui_probe::record(
                                         ui.ctx(),
@@ -8254,7 +8258,7 @@ impl NotesApp {
                                 {
                                     let copy = ui.add(
                                         egui::Button::new("Salvar uma cópia…")
-                                            .frame_when_inactive(true),
+                                            .stroke((1.0, ui.visuals().weak_text_color())),
                                     );
                                     crate::ui_probe::record(ui.ctx(), "error-save-copy", copy.rect);
                                     if copy.clicked() {
