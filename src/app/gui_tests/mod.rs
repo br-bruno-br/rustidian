@@ -12,6 +12,7 @@ use std::time::Duration;
 mod canvas;
 mod dividir;
 mod edicao;
+mod editor_ux;
 mod historico;
 mod historico_config;
 mod historico_h3h4;

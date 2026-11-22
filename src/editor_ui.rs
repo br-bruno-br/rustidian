@@ -292,6 +292,14 @@ pub enum MenuArea {
     Native,
 }
 
+/// Edições de linha inteira (UX v1): mover, duplicar e marcar a tarefa.
+#[derive(Clone, Copy)]
+enum LineEdit {
+    Move { up: bool },
+    Duplicate { down: bool },
+    Checklist,
+}
+
 #[derive(Clone)]
 struct MenuTarget {
     rect: egui::Rect,
@@ -2226,6 +2234,62 @@ impl Editor {
                     state.set_undoer(undoer);
                     state.store(ui.ctx(), id);
                     tab.edited();
+                }
+            }
+            // UX v1: Alt+↑/↓ move a linha, Shift+Alt+↑/↓ duplica e Ctrl+L marca a tarefa, como
+            // no Obsidian e no VS Code. Com vários cursores (R17) ficam de fora.
+            let line_edit = (!self.multi.is_active(id))
+                .then(|| {
+                    ui.input_mut(|input| {
+                        let shift_alt = egui::Modifiers::SHIFT | egui::Modifiers::ALT;
+                        if input.consume_key(shift_alt, Key::ArrowUp) {
+                            Some(LineEdit::Duplicate { down: false })
+                        } else if input.consume_key(shift_alt, Key::ArrowDown) {
+                            Some(LineEdit::Duplicate { down: true })
+                        } else if input.consume_key(egui::Modifiers::ALT, Key::ArrowUp) {
+                            Some(LineEdit::Move { up: true })
+                        } else if input.consume_key(egui::Modifiers::ALT, Key::ArrowDown) {
+                            Some(LineEdit::Move { up: false })
+                        } else if !tab.document.is_plain_text()
+                            && input.consume_key(egui::Modifiers::COMMAND, Key::L)
+                        {
+                            Some(LineEdit::Checklist)
+                        } else {
+                            None
+                        }
+                    })
+                })
+                .flatten();
+            if let Some(edit) = line_edit {
+                let mut state = TextEditState::load(ui.ctx(), id).unwrap_or_default();
+                if let Some(selection) = state.cursor.char_range() {
+                    let sorted = selection.as_sorted_char_range();
+                    let characters = sorted.start.0..sorted.end.0;
+                    let before = tab.document.text.clone();
+                    let result = match edit {
+                        LineEdit::Move { up } => {
+                            rustidian::editor::move_lines(&mut tab.document.text, characters, up)
+                        }
+                        LineEdit::Duplicate { down } => rustidian::editor::duplicate_lines(
+                            &mut tab.document.text,
+                            characters,
+                            down,
+                        ),
+                        LineEdit::Checklist => {
+                            rustidian::editor::toggle_checklist(&mut tab.document.text, characters)
+                        }
+                    };
+                    if let Some(range) = result {
+                        let mut undoer = state.undoer();
+                        undoer.add_undo(&(selection, before));
+                        let cursor =
+                            CCursorRange::two(CCursor::new(range.start), CCursor::new(range.end));
+                        state.cursor.set_char_range(Some(cursor));
+                        undoer.add_undo(&(cursor, tab.document.text.clone()));
+                        state.set_undoer(undoer);
+                        state.store(ui.ctx(), id);
+                        tab.edited();
+                    }
                 }
             }
             let shortcut = [

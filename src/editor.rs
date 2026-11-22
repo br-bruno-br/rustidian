@@ -1053,6 +1053,191 @@ pub fn find_matches(text: &str, needle: &str) -> Vec<Range<usize>> {
     matches
 }
 
+/// Se a nota abre (depois das propriedades e de linhas em branco) com um título `# <nome>` igual
+/// ao nome do arquivo, sem contar maiúsculas e espaços: o app então não repete o nome em cima.
+pub fn opens_with_title(text: &str, title: &str) -> bool {
+    let body = crate::metadata::frontmatter(text)
+        .ok()
+        .flatten()
+        .map_or(0, |properties| properties.range.end);
+    let Some(first) = text[body..].lines().find(|line| !line.trim().is_empty()) else {
+        return false;
+    };
+    let Some(heading) = first.strip_prefix("# ") else {
+        return false;
+    };
+    let normalize = |text: &str| {
+        text.split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .to_lowercase()
+    };
+    !title.trim().is_empty() && normalize(heading.trim_end_matches('#')) == normalize(title)
+}
+
+/// O byte de cada índice de caractere (o fim do texto conta).
+fn char_byte(text: &str, character: usize) -> Option<usize> {
+    text.char_indices()
+        .map(|(index, _)| index)
+        .chain([text.len()])
+        .nth(character)
+}
+
+/// As linhas que a seleção toca, em bytes: do começo da primeira ao fim da última, sem a quebra.
+/// Uma seleção que termina no começo de uma linha não inclui essa linha.
+fn touched_lines(text: &str, start: usize, end: usize) -> (usize, usize) {
+    let first = text[..start].rfind('\n').map_or(0, |index| index + 1);
+    let end = if end > start && text.as_bytes()[end - 1] == b'\n' {
+        end - 1
+    } else {
+        end
+    };
+    let last = text[end..]
+        .find('\n')
+        .map_or(text.len(), |index| end + index);
+    (first, last)
+}
+
+/// Alt+↑/↓: troca as linhas que a seleção toca com a linha de cima ou de baixo, e a seleção vai
+/// junto. Nada muda (e volta `None`) na primeira linha para cima ou na última para baixo.
+/// Seleções em caracteres, como no editor.
+pub fn move_lines(text: &mut String, selection: Range<usize>, up: bool) -> Option<Range<usize>> {
+    let (start, end) = (
+        char_byte(text, selection.start)?,
+        char_byte(text, selection.end)?,
+    );
+    if start > end {
+        return None;
+    }
+    let (first, last) = touched_lines(text, start, end);
+    let block = text[first..last].to_owned();
+    if up {
+        if first == 0 {
+            return None;
+        }
+        let above = text[..first - 1].rfind('\n').map_or(0, |index| index + 1);
+        let previous = text[above..first - 1].to_owned();
+        text.replace_range(above..last, &format!("{block}\n{previous}"));
+        let shift = previous.chars().count() + 1;
+        Some(selection.start - shift..selection.end - shift)
+    } else {
+        // A linha vazia depois da quebra final não conta: mover para ela tiraria o fim de linha
+        // do arquivo.
+        if last == text.len() || last + 1 == text.len() {
+            return None;
+        }
+        let below = text[last + 1..]
+            .find('\n')
+            .map_or(text.len(), |index| last + 1 + index);
+        let next = text[last + 1..below].to_owned();
+        text.replace_range(first..below, &format!("{next}\n{block}"));
+        let shift = next.chars().count() + 1;
+        Some(selection.start + shift..selection.end + shift)
+    }
+}
+
+/// Shift+Alt+↑/↓: copia as linhas que a seleção toca logo abaixo delas. Para baixo a seleção vai
+/// para a cópia; para cima fica na de cima (que passa a ser a cópia), como no VS Code.
+pub fn duplicate_lines(
+    text: &mut String,
+    selection: Range<usize>,
+    down: bool,
+) -> Option<Range<usize>> {
+    let (start, end) = (
+        char_byte(text, selection.start)?,
+        char_byte(text, selection.end)?,
+    );
+    if start > end {
+        return None;
+    }
+    let (first, last) = touched_lines(text, start, end);
+    let block = text[first..last].to_owned();
+    text.insert_str(last, &format!("\n{block}"));
+    if down {
+        let shift = block.chars().count() + 1;
+        Some(selection.start + shift..selection.end + shift)
+    } else {
+        Some(selection)
+    }
+}
+
+/// Ctrl+L, como no Obsidian: em cada linha que a seleção toca, texto comum vira tarefa
+/// (`- [ ] `), item de lista vira tarefa, tarefa aberta é marcada e tarefa marcada volta a
+/// aberta. O recuo e a citação (`> `) do começo da linha ficam como estão.
+pub fn toggle_checklist(text: &mut String, selection: Range<usize>) -> Option<Range<usize>> {
+    let (start, end) = (
+        char_byte(text, selection.start)?,
+        char_byte(text, selection.end)?,
+    );
+    if start > end {
+        return None;
+    }
+    let (first, last) = touched_lines(text, start, end);
+    // (byte, texto inserido, byte trocado): da última linha para a primeira.
+    let mut edits: Vec<(usize, &str, bool)> = Vec::new();
+    let mut line_start = first;
+    for line in text[first..last].split('\n') {
+        let prefix = line
+            .char_indices()
+            .find(|(_, c)| !matches!(c, ' ' | '\t' | '>'))
+            .map_or(line.len(), |(index, _)| index);
+        let rest = &line[prefix..];
+        let marker = list_marker(rest);
+        match marker {
+            Some(marker) => {
+                let after = &rest[marker..];
+                let at = line_start + prefix + marker;
+                if after.starts_with("[ ]") {
+                    edits.push((at + 1, "x", true));
+                } else if after.starts_with("[x]") || after.starts_with("[X]") {
+                    edits.push((at + 1, " ", true));
+                } else {
+                    edits.push((at, "[ ] ", false));
+                }
+            }
+            None => edits.push((line_start + prefix, "- [ ] ", false)),
+        }
+        line_start += line.len() + 1;
+    }
+    let caret = selection.is_empty();
+    let mut result = selection;
+    for (position, inserted, replace) in edits.into_iter().rev() {
+        if replace {
+            text.replace_range(position..position + 1, inserted);
+            continue;
+        }
+        let character = text[..position].chars().count();
+        let length = inserted.chars().count();
+        // O cursor no começo da linha passa para depois do marcador; uma seleção que começa ali
+        // continua pegando a linha inteira.
+        if result.start > character || (caret && result.start == character) {
+            result.start += length;
+        }
+        if result.end >= character {
+            result.end += length;
+        }
+        text.insert_str(position, inserted);
+    }
+    Some(result)
+}
+
+/// O tamanho do marcador de lista no começo do texto (`- `, `* `, `+ `, `1. `, `1) `), espaço
+/// incluído.
+fn list_marker(text: &str) -> Option<usize> {
+    let bytes = text.as_bytes();
+    if matches!(bytes.first(), Some(b'-' | b'*' | b'+')) && bytes.get(1) == Some(&b' ') {
+        return Some(2);
+    }
+    let digits = bytes.iter().take_while(|b| b.is_ascii_digit()).count();
+    if (1..=9).contains(&digits)
+        && matches!(bytes.get(digits), Some(b'.' | b')'))
+        && bytes.get(digits + 1) == Some(&b' ')
+    {
+        return Some(digits + 2);
+    }
+    None
+}
+
 #[cfg(test)]
 mod span_tests {
     use super::*;
@@ -1174,5 +1359,120 @@ mod math_decoration_tests {
             assert!(WRAP_ON_TYPE.contains(&marker));
         }
         assert!(!WRAP_ON_TYPE.contains(&'a') && !WRAP_ON_TYPE.contains(&'['));
+    }
+}
+
+#[cfg(test)]
+mod line_tests {
+    use super::*;
+
+    fn run(
+        text: &str,
+        selection: Range<usize>,
+        edit: impl Fn(&mut String, Range<usize>) -> Option<Range<usize>>,
+    ) -> (String, Option<Range<usize>>) {
+        let mut text = text.to_owned();
+        let result = edit(&mut text, selection);
+        (text, result)
+    }
+
+    #[test]
+    fn mover_linha_troca_com_a_vizinha_e_leva_a_selecao() {
+        let up = |t: &mut String, s| move_lines(t, s, true);
+        let down = |t: &mut String, s| move_lines(t, s, false);
+        assert_eq!(run("a\nbé\nc", 3..3, up), ("bé\na\nc".into(), Some(1..1)));
+        assert_eq!(run("a\nbé\nc", 3..3, down), ("a\nc\nbé".into(), Some(5..5)));
+        // Duas linhas selecionadas andam juntas; a seleção que termina no começo de uma linha
+        // não a leva.
+        assert_eq!(
+            run("1\n2\n3\n4", 2..6, down),
+            ("1\n4\n2\n3".into(), Some(4..8))
+        );
+        assert_eq!(
+            run("1\n2\n3\n", 0..4, down),
+            ("3\n1\n2\n".into(), Some(2..6))
+        );
+        // Nas pontas nada muda.
+        assert_eq!(run("a\nb", 0..0, up), ("a\nb".into(), None));
+        assert_eq!(run("a\nb", 2..3, down), ("a\nb".into(), None));
+        // A linha vazia depois da quebra final não é vizinha: o arquivo continua terminando nela.
+        assert_eq!(run("a\nb\n", 2..2, down), ("a\nb\n".into(), None));
+        // Ida e volta devolve o texto.
+        let mut text = String::from("x\ny\nz\n");
+        let s = move_lines(&mut text, 2..3, true).unwrap();
+        move_lines(&mut text, s, false).unwrap();
+        assert_eq!(text, "x\ny\nz\n");
+    }
+
+    #[test]
+    fn duplicar_linha_copia_abaixo() {
+        let down = |t: &mut String, s| duplicate_lines(t, s, true);
+        let up = |t: &mut String, s| duplicate_lines(t, s, false);
+        assert_eq!(
+            run("a\nbé\nc", 3..4, down),
+            ("a\nbé\nbé\nc".into(), Some(6..7))
+        );
+        assert_eq!(
+            run("a\nbé\nc", 3..4, up),
+            ("a\nbé\nbé\nc".into(), Some(3..4))
+        );
+        assert_eq!(run("só", 0..2, down), ("só\nsó".into(), Some(3..5)));
+        assert_eq!(
+            run("1\n2\n", 0..3, down),
+            ("1\n2\n1\n2\n".into(), Some(4..7))
+        );
+    }
+
+    #[test]
+    fn ctrl_l_cria_marca_e_desmarca_tarefas() {
+        let toggle = |t: &mut String, s| toggle_checklist(t, s);
+        assert_eq!(
+            run("comprar pão", 3..3, toggle),
+            ("- [ ] comprar pão".into(), Some(9..9))
+        );
+        assert_eq!(
+            run("- [ ] pão", 7..7, toggle),
+            ("- [x] pão".into(), Some(7..7))
+        );
+        assert_eq!(
+            run("- [x] pão", 7..7, toggle),
+            ("- [ ] pão".into(), Some(7..7))
+        );
+        assert_eq!(run("- pão", 3..3, toggle), ("- [ ] pão".into(), Some(7..7)));
+        assert_eq!(
+            run("1. pão", 3..3, toggle),
+            ("1. [ ] pão".into(), Some(7..7))
+        );
+        assert_eq!(
+            run("\t- [X] pão", 0..0, toggle),
+            ("\t- [ ] pão".into(), Some(0..0))
+        );
+        assert_eq!(
+            run("> nota", 2..2, toggle),
+            ("> - [ ] nota".into(), Some(8..8))
+        );
+        assert_eq!(run("", 0..0, toggle), ("- [ ] ".into(), Some(6..6)));
+        // Várias linhas de uma vez, cada uma no seu passo.
+        assert_eq!(
+            run("pão\n- [ ] leite\n- [x] café", 0..21, toggle),
+            ("- [ ] pão\n- [x] leite\n- [ ] café".into(), Some(0..27))
+        );
+    }
+
+    #[test]
+    fn o_titulo_repetido_e_o_primeiro_h1_igual_ao_nome() {
+        assert!(opens_with_title(
+            "# Plano da vitrine\n\ntexto",
+            "Plano da vitrine"
+        ));
+        assert!(opens_with_title(
+            "\n\n#  plano  da Vitrine \n",
+            "Plano da vitrine"
+        ));
+        assert!(opens_with_title("---\ntags: [a]\n---\n# Nota\n", "Nota"));
+        assert!(!opens_with_title("texto\n# Nota\n", "Nota"));
+        assert!(!opens_with_title("## Nota\n", "Nota"));
+        assert!(!opens_with_title("# Outra\n", "Nota"));
+        assert!(!opens_with_title("", "Nota"));
     }
 }
