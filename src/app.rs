@@ -5103,25 +5103,19 @@ impl NotesApp {
                                                     rect,
                                                 );
                                             }
-                                            if active || response.hovered() {
+                                            // Com a tela dividida, só a aba do painel que recebe o
+                                            // teclado fica "levantada" (fundo da página, texto
+                                            // cheio); a do outro painel fica rasa e esmaecida.
+                                            let raised = active && focused_pane;
+                                            if raised || response.hovered() {
                                                 ui.painter().rect_filled(
                                                     rect,
                                                     6,
-                                                    if active {
+                                                    if raised {
                                                         ui.visuals().window_fill
                                                     } else {
                                                         ui.visuals().widgets.hovered.weak_bg_fill
                                                     },
-                                                );
-                                            }
-                                            // Com a tela dividida, a aba que recebe o teclado ganha
-                                            // um traço de destaque em cima: dá para ver qual painel
-                                            // está ativo.
-                                            if active && focused_pane && self.panes.is_split() {
-                                                let top = rect.shrink2(egui::vec2(6.0, 0.0));
-                                                ui.painter().line_segment(
-                                                    [top.left_top(), top.right_top()],
-                                                    Stroke::new(2.0, theme::accent(ui)),
                                                 );
                                             }
                                             let label = format!(
@@ -5145,7 +5139,11 @@ impl NotesApp {
                                                     rect.center().y - galley.size().y / 2.0,
                                                 ),
                                                 galley,
-                                                ui.visuals().text_color(),
+                                                if active && !focused_pane {
+                                                    ui.visuals().weak_text_color()
+                                                } else {
+                                                    ui.visuals().text_color()
+                                                },
                                             );
                                             let cross = egui::Rect::from_center_size(
                                                 rect.right_center() - egui::vec2(16.0, 0.0),
