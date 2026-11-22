@@ -408,7 +408,9 @@ fn apply_style(ctx: &egui::Context, dark: bool) {
             dormant_background_opacity: 0.04,
             active_background_opacity: 0.07,
             interact_background_opacity: 0.10,
-            dormant_handle_opacity: if dark { 0.42 } else { 0.62 },
+            // Em repouso, discreta (a alça cheia pesava e parecia dizer que havia mais texto);
+            // ao passar o mouse ou rolar, volta ao tom cheio.
+            dormant_handle_opacity: if dark { 0.22 } else { 0.28 },
             active_handle_opacity: if dark { 0.44 } else { 0.66 },
             interact_handle_opacity: if dark { 0.40 } else { 0.58 },
             ..egui::style::ScrollStyle::thin()
