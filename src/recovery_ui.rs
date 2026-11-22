@@ -903,7 +903,8 @@ impl Manager {
                                 .map(|name| name.to_string_lossy())
                                 .unwrap_or_default();
                             ui.add_sized(
-                                egui::vec2((ui.available_width() - 360.0).max(20.0), 24.0),
+                                // Espaço para Fechar, Restaurar, Copiar e "Dar nome à versão".
+                                egui::vec2((ui.available_width() - 440.0).max(20.0), 24.0),
                                 egui::Label::new(RichText::new("Histórico de versões").strong())
                                     .truncate(),
                             )
@@ -1024,9 +1025,8 @@ impl Manager {
                                 self.compare_current = !self.compare_current;
                                 compare_changed = true;
                             }
-                            // A ação que apaga fica separada das opções de ver.
-                            ui.add_space(theme::space::L);
-                            ui.separator();
+                            // A ação que apaga fica afastada das opções de ver (um divisor
+                            // sobrava solto quando a linha quebrava).
                             ui.add_space(theme::space::L);
                             let apagar = ui.add_enabled(
                                 !busy && self.path.is_some() && !self.choosing_file,
