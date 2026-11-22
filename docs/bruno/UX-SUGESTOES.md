@@ -68,3 +68,13 @@ Cada rodada da UX v1 tem dois críticos, cada um um subagente novo. O crítico v
 - **Contador de palavras:** não contar `-` e `#`.
 - **Mensagens:** tirar "· 0 notas atualizadas".
 - **Tema:** um atalho para alternar, ou um botão na barra.
+
+## Rodada 3 (críticos visual e de uso)
+
+- **Corretor e nota em outra língua:** não sublinhar uma nota em que quase toda palavra é desconhecida (provável outra língua), ou ler `lang:` das propriedades. Resolveria a tela inicial em inglês sem mexer no fixture do `gui_smoke.py`.
+- **"Galhos do desfazer":** um subtítulo que explique ("versões que o desfazer deixou para trás"), mantendo o nome da H3.
+- **Cabeçalho da nota:** levar Nota/Quadro/Lista para um menu ou ícone e dar ao título o espaço.
+- **Menu do corretor:** sugestões em negrito, com título "Sugestões"; formatação num submenu.
+- **Histórico:** abrir em "Comparar com o texto atual" ao escolher uma versão antiga; "Desfazer" junto do aviso de restaurada; trocar bytes por linhas.
+- **Paleta:** mostrar o atalho de cada comando; abrir mais alta e mais perto do topo em telas grandes.
+- **Busca:** ícone de lupa e botão de limpar no campo; marcar a nota aberta entre os resultados.

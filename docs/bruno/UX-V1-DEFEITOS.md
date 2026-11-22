@@ -93,6 +93,46 @@ Nenhum grave. As 6 tarefas se completam (a 6 falhava na linha de base).
 | U6–U15 | menor | Sugestão do [[ sem destaque, link abre em aba nova, ordem dos resultados, painel ativo, "cafe", menu longo, versões "agora há pouco", "Apagar" perto da navegação, modal depois de restaurar, comparação letra a letra | aberto | Registrados; vários repetem itens visuais |
 | U16–U25 | mínimo | Contador de palavras conta "-" e "#", "0 notas atualizadas", título muda de lugar, etc. | aberto | |
 
+## Rodada 3: correções dos abertos da rodada 2
+
+Corrigidos (um commit cada): painel ativo (V3: a aba do outro painel fica rasa e cinza), botão "Nota" verde sobre verde (V6, 34), seleção da nota na cor de link, que destoava dos vários cursores (V5), tachado começando no espaço, comandos de histórico (U4: "Histórico: Versões da nota (restaurar)" vem primeiro ao buscar "histórico" ou "restaurar"), sugestão do [[ sem destaque (U6), ordem da busca (U8: nome que casa vem antes), termo da busca com fundo, menções com "linha 4 ·" e menção sem link sem cara de link, contador de palavras sem "-" e "#", "· 0 notas atualizadas".
+
+## Rodada 3: crítico visual (nota 6,5/10)
+
+| # | Grav. | Defeito | Estado | Como / por quê |
+|---|---|---|---|---|
+| R3V1 | grave | Tela inicial em inglês, toda sublinhada pelo corretor | recusado | Mesmo motivo do 14 da rodada 1: o cofre de exemplo é o fixture do `tests/gui_smoke.py`, que só roda no Linux. Saída possível (corretor detectar nota em outra língua) fica em UX-SUGESTOES |
+| R3V2 | médio | Botão principal ilegível no tema escuro | recusado | Medido na captura: texto (25,30,32) sobre (101,183,182), contraste de cerca de 7:1. O seletor deixou de usar a cor de destaque de qualquer jeito (R3V6) |
+| R3V3 | médio | A nota muda de lugar entre edição e leitura | aberto | Dois desenhistas (`preview.rs` e `editor_ui.rs`); igualar é uma frente própria |
+| R3V4 | médio | Sublinhado do link solto, longe do texto | corrigido (rodada 4) | O traço fica logo abaixo da linha de base (metade da descida da fonte), como nos navegadores. Patch do `vendor/epaint` atualizado |
+| R3V5 | médio | Quebra da tarefa volta para a margem | aberto | Recuo pendurado no editor ao vivo: mexe no layout de linha do editor |
+| R3V6 | médio | Seletor Nota/Quadro/Lista pesado, espreme o título | corrigido (rodada 4) | Selecionado com fundo neutro e texto cheio, os outros em cinza; segmentos de 64 para 56 px |
+| R3V7 | médio | Na tela dividida não dá para saber o painel ativo | corrigido (rodada 4) | Além da aba rasa da rodada 3, o seletor do painel sem foco fica todo cinza |
+| R3V8 | médio | "Comparar com o texto atual" parece texto; "Apagar…" em destaque | corrigido (rodada 4) | As duas opções ganharam borda; "Apagar do histórico…" fica separado por um divisor |
+| R3V9 | médio | Erro de gravação não diz qual nota nem o que houve com o texto | corrigido (rodada 4) | "Não deu para salvar “Plano da vitrine”; suas alterações continuam abertas aqui. Motivo: Acesso negado." |
+| R3V10 | médio | Nomes de paleta em inglês ("Love Space", "Elpis Gold", "Signature") | recusado | Nomes próprios das paletas, escolhidos pelo dono; só "Original teal" era descritivo e já virou "Verde-azulado" |
+| R3V11 | médio | Ícone de recolher pastas parece "fechar" | aberto | O ícone vem da linha de arte registrada em `assets/icons/manifest.json`; trocar pede arte nova. A dica ao passar o mouse diz "Recolher todas as pastas" |
+| R3V12 | menor | Parágrafos borrados | aberto | Texto em meia posição de pixel depois da rolagem, no renderizador |
+| R3V13 | menor | Espaço em volta dos títulos na edição | aberto | Mesmo caso de R3V3 |
+| R3V14 | menor | Menu do corretor comprido | aberto | Sugestão em UX-SUGESTOES ("cafe" está no dicionário pt_BR) |
+| R3V15 | menor | Busca marca só a 1ª ocorrência; `[[ ]]` crus no trecho | corrigido (rodada 4) | Todas as ocorrências marcadas; os colchetes do link saem do trecho |
+| R3V16–R3V23 | menor | "Criar link" desalinhado, três estilos de seleção, nomes da paleta de comandos, detalhes do histórico (bytes), configurações cortadas, 3º cursor, rodapé "Nota", seleção fraca no escuro | aberto | Registrados para as próximas rodadas |
+
+## Rodada 3: crítico de uso
+
+Notas de fluidez: criar nota 9, link 6, busca e outro painel 6, corretor 8, desfazer e histórico 6, tema 9.
+
+| # | Grav. | Defeito | Estado | Como / por quê |
+|---|---|---|---|---|
+| R3U1 | médio | Seguir o link abre aba nova e o "voltar" não funciona | corrigido (rodada 4) | O roteiro usava Ctrl+Enter, que abre em aba nova (como no Obsidian). Faltava o Alt+Enter do Obsidian, que segue na mesma aba: agora existe (estava livre) e Alt+← volta. Teste novo |
+| R3U2 | médio | Abrir no outro painel exige gesto escondido | corrigido (rodada 4) | Botão direito num resultado da busca: "Abrir em nova aba" e "Abrir no outro painel". A árvore de arquivos ganhou o mesmo item |
+| R3U3 | médio | Depois de "Restaurar", a janela mostra o texto todo riscado | corrigido (rodada 4) | A versão restaurada aparece como texto, e o aviso em destaque diz "Nota restaurada. A versão de antes continua no histórico." |
+| R3U4 | médio | "cafe" sem acento não é sublinhado | recusado | "cafe" está no dicionário pt_BR do corretor |
+| R3U5 | menor | Ctrl+Z pula para o fim com tudo selecionado | recusado | Mesmo caso de U2 da rodada 2 |
+| R3U6 | menor | "Galhos do desfazer" é jargão | recusado | É o nome da frente H3, escolhido pelo dono. Fica em UX-SUGESTOES |
+| R3U7–R3U9 | menor | Bytes no histórico, diferença emendada, caminho cortado na tela dividida | aberto | Bytes e diferença: no histórico. Caminho cortado melhorou com o seletor mais estreito |
+| R3U10 | menor | "Não salvo" laranja durante a digitação, num app que salva sozinho | corrigido (rodada 4) | Com o salvamento automático em dia, o rodapé diz "Salvando…", discreto. "Não salvo" em destaque fica para quando é preciso agir |
+
 ## Desempenho
 
 Medido com `ux_medir` (`src/app/gui_tests/ux.rs`), sem janela, em 1280×800, 3 rodadas.
