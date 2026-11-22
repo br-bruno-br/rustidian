@@ -1390,7 +1390,10 @@ fn tessellate_row(
         add_row_hline(point_scale, row, &mut mesh, |glyph| {
             let format = &job.sections[glyph.section_index as usize].format;
             let stroke = format.underline;
-            let y = glyph.logical_rect().bottom();
+            // Rustidian: na base da fonte, não da linha: com `line_height` maior que a fonte o traço
+            // ficava solto, longe do texto.
+            let y = (glyph.pos.y - glyph.font_ascent + glyph.font_height)
+                .min(glyph.logical_rect().bottom());
             (stroke, y)
         });
     }

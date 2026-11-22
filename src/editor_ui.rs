@@ -4471,7 +4471,7 @@ fn layout(
                     0.0
                 },
                 strikethrough: if style.html.strike.unwrap_or(style.strike)
-                    || (live && style.task_checked)
+                    || (live && style.task_checked && !style.marker && !hidden)
                 {
                     Stroke::new(1.0, color)
                 } else {
