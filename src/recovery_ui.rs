@@ -900,11 +900,8 @@ impl Manager {
                                 .unwrap_or_default();
                             ui.add_sized(
                                 egui::vec2((ui.available_width() - 360.0).max(20.0), 24.0),
-                                egui::Label::new(
-                                    RichText::new(format!("Histórico de versões · {name}"))
-                                        .strong(),
-                                )
-                                .truncate(),
+                                egui::Label::new(RichText::new("Histórico de versões").strong())
+                                    .truncate(),
                             )
                             .on_hover_text(name.as_ref());
                             if busy {
