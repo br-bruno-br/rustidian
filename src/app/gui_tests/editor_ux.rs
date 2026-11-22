@@ -134,3 +134,32 @@ fn o_nome_da_nota_nao_se_repete_quando_ela_abre_com_o_mesmo_titulo() {
         "a nota nova se chama Sem título"
     );
 }
+
+#[test]
+fn alt_enter_segue_o_link_na_mesma_aba_e_alt_seta_volta() {
+    for mode in MODES {
+        let mut session = Session::open_with(&[
+            ("Origem.md", b"Ver o [[Destino]]"),
+            (
+                "Destino.md",
+                b"# Destino
+
+Texto.
+",
+            ),
+        ]);
+        session.edit("Origem", mode);
+        session.key(CTRL, egui::Key::End);
+        let abas = session.app().tabs.len();
+        session.key(ALT, egui::Key::Enter);
+        session.wait_for(|app| app.tabs[app.active].document.path == Path::new("Destino.md"));
+        assert_eq!(session.app().tabs.len(), abas, "{mode}: na mesma aba");
+        session.key(ALT, egui::Key::ArrowLeft);
+        session.wait_for(|app| app.tabs[app.active].document.path == Path::new("Origem.md"));
+        assert_eq!(
+            std::fs::read(session.path("Origem.md")).unwrap(),
+            b"Ver o [[Destino]]",
+            "{mode}: o Enter não entrou no texto"
+        );
+    }
+}

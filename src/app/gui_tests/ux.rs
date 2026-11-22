@@ -653,7 +653,8 @@ fn tarefa_link(size: egui::Vec2) -> String {
     r.quadro("sugestoes-do-link");
     r.tecla(NONE, egui::Key::Tab);
     r.quadro("link-completo");
-    r.tecla(CTRL, egui::Key::Enter);
+    // Alt+Enter segue o link na mesma aba (como no Obsidian): Alt+← volta.
+    r.tecla(ALT, egui::Key::Enter);
     esperar(&mut r.session, 20);
     r.quadro("fim");
     let app = r.session.app();

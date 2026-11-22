@@ -2057,8 +2057,10 @@ impl Editor {
                     self.completion_selected = 0;
                     self.completion_dismissed = false;
                 }
-                // Ctrl+Enter segue o link; Ctrl+Alt+Enter também (o app o abre no outro painel).
+                // Ctrl+Enter segue o link numa aba nova; Ctrl+Alt+Enter, no outro painel; Alt+Enter,
+                // na mesma aba (como no Obsidian), e Alt+← volta.
                 if consume_action(ui, egui::Modifiers::COMMAND, &[Key::Enter])
+                    || consume_action(ui, egui::Modifiers::ALT, &[Key::Enter])
                     || consume_action(
                         ui,
                         egui::Modifiers::COMMAND | egui::Modifiers::ALT,
