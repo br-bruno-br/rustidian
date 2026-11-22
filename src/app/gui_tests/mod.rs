@@ -24,6 +24,7 @@ mod prints;
 mod quadro_h2h3;
 mod quadro_vivo;
 mod tabela;
+mod ux;
 
 /// Ctrl no Windows/Linux: o egui precisa dos dois marcadores para casar `COMMAND` e `CTRL`.
 pub(super) const CTRL: egui::Modifiers = egui::Modifiers {

@@ -223,6 +223,10 @@ pub struct Editor {
     pub spelling: rustidian::spell::SpellService,
     /// As palavras sublinhadas no ultimo quadro, para achar a do clique direito.
     spell_words: Vec<rustidian::spell::Word>,
+    /// Onde cada palavra sublinhada ficou na tela (bytes no texto e retângulo), para os testes de
+    /// tela acharem a palavra sem coordenada fixa.
+    #[cfg(test)]
+    spell_rects: Vec<(Range<usize>, egui::Rect)>,
     /// A palavra errada sob o ultimo clique direito, para o menu da nota.
     spell_target: Option<SpellTarget>,
     /// Quando o texto mudou pela ultima vez: a palavra sendo digitada nao e marcada.
@@ -249,6 +253,12 @@ impl Editor {
     #[cfg(test)]
     pub fn multi_cursor_count(&self) -> usize {
         self.multi.count()
+    }
+
+    /// Os retângulos das palavras sublinhadas no último quadro (só os testes de tela olham).
+    #[cfg(test)]
+    pub fn spell_rects(&self) -> &[(Range<usize>, egui::Rect)] {
+        &self.spell_rects
     }
 
     /// Troca o que o editor guarda do texto pelo jogo dado (chamar de novo desfaz a troca).
@@ -1466,6 +1476,8 @@ impl Editor {
         live: bool,
     ) {
         self.spell_words.clear();
+        #[cfg(test)]
+        self.spell_rects.clear();
         if !self.spelling.active() || tab.document.is_plain_text() || tab.document.is_image() {
             return;
         }
@@ -1518,6 +1530,8 @@ impl Editor {
             for rect in word_rects(positioned, &word.chars) {
                 if rect.height() > 2.0 && rect.intersects(clip) {
                     squiggle(&painter, rect, color);
+                    #[cfg(test)]
+                    self.spell_rects.push((word.bytes.clone(), rect));
                 }
             }
             self.spell_words.push(word);
