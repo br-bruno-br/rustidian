@@ -54,13 +54,15 @@ fn palette(dark: bool, reading: bool) -> Theme {
             Color32::from_rgb(83, 223, 221),
         )
     } else {
+        // Os mesmos tons, mais escuros: no fundo claro do código os originais ficavam entre
+        // 2,3:1 e 3,8:1. Agora entre 4,3:1 (comentário) e 5,9:1.
         (
-            Color32::from_rgb(171, 171, 171),
-            Color32::from_rgb(213, 57, 132),
-            Color32::from_rgb(8, 185, 78),
-            Color32::from_rgb(120, 82, 238),
-            Color32::from_rgb(233, 49, 71),
-            Color32::from_rgb(0, 191, 188),
+            Color32::from_rgb(112, 112, 112),
+            Color32::from_rgb(180, 36, 108),
+            Color32::from_rgb(0, 122, 52),
+            Color32::from_rgb(98, 58, 214),
+            Color32::from_rgb(192, 28, 52),
+            Color32::from_rgb(0, 118, 116),
         )
     };
     let mut scopes: Vec<_> = [
@@ -504,7 +506,7 @@ mod tests {
                             if dark {
                                 Color32::from_rgb(250, 153, 205)
                             } else {
-                                Color32::from_rgb(213, 57, 132)
+                                Color32::from_rgb(180, 36, 108)
                             }
                         } else {
                             normal
@@ -534,17 +536,17 @@ mod tests {
                 let keyword = if dark {
                     Color32::from_rgb(250, 153, 205)
                 } else {
-                    Color32::from_rgb(213, 57, 132)
+                    Color32::from_rgb(180, 36, 108)
                 };
                 let string = if dark {
                     Color32::from_rgb(68, 207, 110)
                 } else {
-                    Color32::from_rgb(8, 185, 78)
+                    Color32::from_rgb(0, 122, 52)
                 };
                 let comment = if dark {
                     crate::theme::DARK_FAINT
                 } else {
-                    Color32::from_rgb(171, 171, 171)
+                    Color32::from_rgb(112, 112, 112)
                 };
                 assert_eq!(at("fn main"), keyword);
                 assert_eq!(at("let live"), keyword);
@@ -556,7 +558,7 @@ mod tests {
                     if dark {
                         Color32::from_rgb(83, 223, 221)
                     } else {
-                        Color32::from_rgb(0, 191, 188)
+                        Color32::from_rgb(0, 118, 116)
                     }
                 );
                 assert!(!tokens.iter().any(|token| token.range.contains(&0)));
@@ -618,12 +620,12 @@ mod tests {
                 let string_color = if dark {
                     Color32::from_rgb(68, 207, 110)
                 } else {
-                    Color32::from_rgb(8, 185, 78)
+                    Color32::from_rgb(0, 122, 52)
                 };
                 let comment_color = if dark {
                     crate::theme::DARK_FAINT
                 } else {
-                    Color32::from_rgb(171, 171, 171)
+                    Color32::from_rgb(112, 112, 112)
                 };
                 for &(aliases, body, comment) in cases {
                     for &alias in aliases {
