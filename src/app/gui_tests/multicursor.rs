@@ -16,7 +16,7 @@ impl Session {
         let (galley, origin): (Arc<egui::Galley>, egui::Pos2) = self
             .harness
             .ctx
-            .data(|data| data.get_temp(egui::Id::new("multicursor-probe")))
+            .data(|data| data.get_temp(egui::Id::unique("multicursor-probe")))
             .expect("o editor ainda não desenhou um quadro");
         let caret = galley.pos_from_cursor(egui::text::CCursor::new(index));
         origin + caret.center().to_vec2() + egui::vec2(0.5, 0.0)
@@ -72,7 +72,11 @@ fn alt_clique_em_tres_linhas_e_digitar_muda_as_tres() {
         session.key(NONE, egui::Key::Home);
         session.alt_click(0);
         session.alt_click(4);
-        assert_eq!(session.cursors(), 3, "{mode}: o principal e dois Alt+cliques");
+        assert_eq!(
+            session.cursors(),
+            3,
+            "{mode}: o principal e dois Alt+cliques"
+        );
         session.type_text("✅ ");
         assert_eq!(
             session.active_text(),
@@ -85,7 +89,11 @@ fn alt_clique_em_tres_linhas_e_digitar_muda_as_tres() {
             "✅ - a\n✅ - b\n✅ - c".as_bytes(),
             &format!("{mode}: salvou"),
         );
-        assert_eq!(session.cursors(), 3, "{mode}: os cursores seguem depois de digitar");
+        assert_eq!(
+            session.cursors(),
+            3,
+            "{mode}: os cursores seguem depois de digitar"
+        );
     }
 }
 
@@ -132,8 +140,20 @@ fn backspace_em_tres_cursores_apaga_um_caractere_em_cada() {
     assert_eq!(session.active_text(), "axy z\ncxy z\nexy z");
     session.key(CTRL, egui::Key::Backspace);
     assert_eq!(session.active_text(), "axy \ncxy \nexy ");
+}
+
+#[test]
+fn delete_apaga_o_caractere_seguinte_em_cada_cursor() {
+    let mut session = Session::multi_note("Multi", "abc\nabc", "Source editing");
+    session.key(CTRL, egui::Key::Home);
+    session.alt_click(4);
+    assert_eq!(session.cursors(), 2);
     session.key(NONE, egui::Key::Delete);
-    assert_eq!(session.active_text(), "axy \ncxy \nexy ", "Delete no fim de cada linha");
+    assert_eq!(session.active_text(), "bc\nbc");
+    // Delete no fim das linhas junta a quebra de linha, em cada cursor.
+    session.key(NONE, egui::Key::End);
+    session.key(NONE, egui::Key::Delete);
+    assert_eq!(session.active_text(), "bcbc");
 }
 
 #[test]
@@ -145,7 +165,11 @@ fn ctrl_z_desfaz_a_edicao_multipla_inteira_e_ctrl_y_refaz() {
     session.type_text("✅ ");
     assert_eq!(session.active_text(), "✅ - a\n✅ - b\n✅ - c");
     session.key(CTRL, egui::Key::Z);
-    assert_eq!(session.active_text(), LINHAS, "um Ctrl+Z desfaz as três linhas");
+    assert_eq!(
+        session.active_text(),
+        LINHAS,
+        "um Ctrl+Z desfaz as três linhas"
+    );
     assert_eq!(session.cursors(), 1, "o desfazer volta a um cursor só");
     session.key(CTRL, egui::Key::Y);
     assert_eq!(session.active_text(), "✅ - a\n✅ - b\n✅ - c");
@@ -251,7 +275,11 @@ fn ime_e_acento_composto_saem_certos_em_todos_os_cursores() {
             active_range_chars: None,
         }));
     session.settle();
-    assert_eq!(session.active_text(), LINHAS, "a pré-edição não escreve no texto");
+    assert_eq!(
+        session.active_text(),
+        LINHAS,
+        "a pré-edição não escreve no texto"
+    );
     session
         .harness
         .event(egui::Event::Ime(egui::ImeEvent::Commit("á".into())));

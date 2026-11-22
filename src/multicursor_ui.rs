@@ -59,7 +59,9 @@ enum Act {
     Delete(bool),
     Move(Motion, bool),
     NextOccurrence,
-    AddCursor { up: bool },
+    AddCursor {
+        up: bool,
+    },
     Collapse,
     Copy,
     Cut,
@@ -157,8 +159,6 @@ fn classify(event: &egui::Event, multi: bool) -> Act {
                 | Key::Backspace
                 | Key::ArrowUp
                 | Key::ArrowDown
-                | Key::ArrowLeft
-                | Key::ArrowRight
                 | Key::Escape
                 | Key::Enter
                 | Key::Tab => Act::Drop,
@@ -223,13 +223,17 @@ impl Work {
 impl MultiCursor {
     /// Dois ou mais cursores neste editor.
     pub fn is_active(&self, id: egui::Id) -> bool {
-        self.active.as_ref().is_some_and(|active| active.widget == id)
+        self.active
+            .as_ref()
+            .is_some_and(|active| active.widget == id)
     }
 
     /// Quantos cursores há (o principal mais os extras).
     #[cfg(test)]
     pub fn count(&self) -> usize {
-        self.active.as_ref().map_or(1, |active| active.extras.len() + 1)
+        self.active
+            .as_ref()
+            .map_or(1, |active| active.extras.len() + 1)
     }
 
     /// Os cursores além do principal, para o editor pintar.
@@ -243,13 +247,7 @@ impl MultiCursor {
     /// Antes do `TextEdit`: aplica o teclado a todos os cursores (e a Ctrl+D e Ctrl+Alt+↑/↓ a
     /// um só), e vê se o quadro traz um Alt+clique. `header_end` é o fim, em bytes, das
     /// propriedades do topo, que não se editam.
-    pub fn before_show(
-        &mut self,
-        ui: &egui::Ui,
-        tab: &mut Tab,
-        id: egui::Id,
-        header_end: usize,
-    ) {
+    pub fn before_show(&mut self, ui: &egui::Ui, tab: &mut Tab, id: egui::Id, header_end: usize) {
         self.click = None;
         if !ui.memory(|memory| memory.has_focus(id)) {
             return;
@@ -431,7 +429,7 @@ impl MultiCursor {
         #[cfg(test)]
         ui.ctx().data_mut(|data| {
             data.insert_temp(
-                egui::Id::new("multicursor-probe"),
+                egui::Id::unique("multicursor-probe"),
                 (output.galley.clone(), output.galley_pos),
             );
         });
@@ -453,9 +451,7 @@ impl MultiCursor {
         let set = click.before.toggle_cursor(at, len);
         let ctx = ui.ctx();
         let mut state = TextEditState::load(ctx, id).unwrap_or_default();
-        state
-            .cursor
-            .set_char_range(Some(range_of(set.primary())));
+        state.cursor.set_char_range(Some(range_of(set.primary())));
         state.store(ctx, id);
         self.active = set.is_multi().then(|| Active {
             widget: id,
