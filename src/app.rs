@@ -6823,11 +6823,17 @@ impl NotesApp {
             match result {
                 Ok(Some(outcome)) => {
                     self.relocate_tabs(&source, &outcome.path);
-                    self.status = format!(
-                        "Renomeado para {} · {} notas atualizadas",
-                        outcome.path.display(),
-                        outcome.updated_notes
-                    );
+                    // "· 0 notas atualizadas" não dizia nada: a contagem só aparece com links
+                    // de fato atualizados, e com o plural certo.
+                    let nome = rustidian::paths::display_path(&outcome.path);
+                    self.status = if outcome.updated_notes == 0 {
+                        format!("Renomeado para {nome}")
+                    } else {
+                        format!(
+                            "Renomeado para {nome} · {} com links atualizados",
+                            rustidian::i18n::contagem(outcome.updated_notes, "nota", "notas")
+                        )
+                    };
                     self.reveal_folder = self
                         .vault
                         .as_ref()
