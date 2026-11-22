@@ -2786,6 +2786,11 @@ impl Editor {
                     ui.visuals_mut().selection.bg_fill = Color32::TRANSPARENT;
                     ui.visuals_mut().text_cursor.stroke.color = Color32::TRANSPARENT;
                 }
+                // O egui pinta o texto selecionado com a cor do traço da seleção (a dos links):
+                // a seleção parecia um link e destoava dos cursores extras (R17), cujo texto
+                // fica na cor normal. Na nota, o texto selecionado fica na cor do texto.
+                let text_color = ui.visuals().text_color();
+                ui.visuals_mut().selection.stroke.color = text_color;
                 TextEdit::multiline(&mut tab.document.text)
                     .id(id)
                     .auto_pair(!plain_text)
