@@ -53,7 +53,7 @@ enum BoardMode {
 }
 
 /// A largura de cada segmento do seletor Nota | Quadro | Lista do cabeçalho.
-const SEGMENT_WIDTH: f32 = 64.0;
+const SEGMENT_WIDTH: f32 = 56.0;
 const MODE_SELECTOR_WIDTH: f32 = 3.0 * SEGMENT_WIDTH;
 
 impl BoardMode {
@@ -4477,7 +4477,8 @@ impl NotesApp {
                                     },
                                 );
                                 // Nota | Quadro | Lista: o mesmo assunto em três jeitos de ver.
-                                if let Some(target) = self.mode_selector(ui) {
+                                let focused = !self.panes.is_split() || pane == self.panes.focus();
+                                if let Some(target) = self.mode_selector(ui, focused) {
                                     self.go_to_mode(target);
                                 }
                                 if self.tabs[self.active].document.is_image() {
@@ -7400,7 +7401,7 @@ impl NotesApp {
     /// O seletor segmentado "Nota | Quadro | Lista" do cabeçalho: marca o modo atual e devolve o
     /// modo em que o usuário tocou (outro que o atual). Cada segmento tem a altura de um controle
     /// (32 px), para o toque.
-    fn mode_selector(&self, ui: &mut egui::Ui) -> Option<BoardMode> {
+    fn mode_selector(&self, ui: &mut egui::Ui, focused: bool) -> Option<BoardMode> {
         let current = self.board_mode()?;
         let mut picked = None;
         let modes = [BoardMode::Note, BoardMode::Board, BoardMode::List];
@@ -7414,15 +7415,24 @@ impl NotesApp {
                 se: if index == modes.len() - 1 { radius } else { 0 },
             };
             let selected = mode == current;
+            // O modo atual com fundo neutro e texto cheio; os outros em cinza. Sem a cor de
+            // destaque: o seletor aparece em toda nota e não deve ser o que mais chama a atenção.
+            // No painel sem foco (tela dividida) nada fica cheio, para o painel ativo se destacar.
             let mut text = RichText::new(mode.label()).size(13.0);
-            // O modo atual em fundo cheio de destaque, como o botão principal: verde sobre verde
-            // claro tinha pouco contraste.
-            if selected {
-                text = text.strong().color(theme::on_accent(ui));
-            }
+            text = if selected && focused {
+                text.strong().color(ui.visuals().strong_text_color())
+            } else if selected {
+                text.color(ui.visuals().text_color())
+            } else {
+                text.color(ui.visuals().weak_text_color())
+            };
             let mut button = egui::Button::new(text);
             if selected {
-                button = button.fill(theme::accent(ui));
+                button = button.fill(if focused {
+                    ui.visuals().widgets.hovered.weak_bg_fill
+                } else {
+                    ui.visuals().faint_bg_color
+                });
             }
             let response = ui
                 .add(
