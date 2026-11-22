@@ -7399,12 +7399,18 @@ impl NotesApp {
             };
             let selected = mode == current;
             let mut text = RichText::new(mode.label()).size(13.0);
+            // O modo atual em fundo cheio de destaque, como o botão principal: verde sobre verde
+            // claro tinha pouco contraste.
             if selected {
-                text = text.strong().color(theme::accent(ui));
+                text = text.strong().color(theme::on_accent(ui));
+            }
+            let mut button = egui::Button::new(text);
+            if selected {
+                button = button.fill(theme::accent(ui));
             }
             let response = ui
                 .add(
-                    egui::Button::new(text)
+                    button
                         .frame(true)
                         .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
                         .selected(selected)
