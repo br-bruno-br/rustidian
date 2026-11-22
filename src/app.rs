@@ -2982,6 +2982,18 @@ impl NotesApp {
                                 .weak(),
                             );
                         });
+                        // Como abrir ao lado, junto dos resultados e à vista (a dica do mouse só
+                        // aparece para quem para em cima de um resultado).
+                        if !results.is_empty() {
+                            ui.horizontal(|ui| {
+                                ui.add_space(theme::space::S);
+                                ui.label(
+                                    RichText::new("Ctrl+Alt+clique ou botão direito: outro painel")
+                                        .small()
+                                        .weak(),
+                                );
+                            });
+                        }
                         let target = crate::file_tree::pending_reveal(ui.ctx());
                         let mut search_scroll = theme::sidebar_scroll().id_salt("search-results");
                         if let Some(index) = target
@@ -3149,20 +3161,6 @@ impl NotesApp {
                                 }
                             });
                         crate::ui_probe::record(ui.ctx(), "search-viewport", scroll.inner_rect);
-                        // Os outros jeitos de abrir, à vista (a dica do mouse não aparece para
-                        // quem não para em cima do resultado).
-                        ui.add_space(theme::space::XS);
-                        ui.add(
-                            egui::Label::new(
-                                RichText::new(
-                                    "Ctrl+clique: nova aba · Ctrl+Alt+clique: outro painel · \
-                                     botão direito: mais",
-                                )
-                                .size(11.0)
-                                .weak(),
-                            )
-                            .wrap(),
-                        );
                     }
                 } else {
                     // The vault name and the tree outside every folder take a drop into
