@@ -1386,9 +1386,19 @@ impl PendingSave {
                     .into(),
             );
         }
-        temporary
-            .persist(&self.absolute)
-            .map_err(|e| format!("Não foi possível concluir o salvamento: {}", e.error))?;
+        temporary.persist(&self.absolute).map_err(|e| {
+            // Qual nota e o que houve com o texto vêm antes do motivo cru do sistema.
+            let nome = self
+                .absolute
+                .file_stem()
+                .map(|stem| stem.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            format!(
+                "Não deu para salvar “{nome}”; suas alterações continuam abertas aqui. \
+                     Motivo: {}",
+                e.error
+            )
+        })?;
         Ok(())
     }
 }
