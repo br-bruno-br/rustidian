@@ -24,6 +24,11 @@ impl Title {
         };
     }
 
+    /// Se o título desta nota está sendo editado agora (nota nova, clique para renomear).
+    pub fn editing_for(&self, path: &Path) -> bool {
+        self.editing && self.owner == path
+    }
+
     pub fn take_body_focus(&mut self) -> bool {
         std::mem::take(&mut self.focus_body)
     }

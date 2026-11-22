@@ -4693,7 +4693,15 @@ impl NotesApp {
                         |ui| {
                             ui.set_width(content_width);
                             ui.add_space(32.0); // obsidian metric: document top
-                            if self.editor_preferences.inline_title
+                            // A nota que já abre com `# <nome>` não repete o nome em cima
+                            // (fora enquanto o nome está sendo editado).
+                            let inline_title = self.editor_preferences.inline_title
+                                && (self.title.editing_for(&tab.document.path)
+                                    || !rustidian::editor::opens_with_title(
+                                        &tab.document.text,
+                                        &title,
+                                    ));
+                            if inline_title
                                 && let Some(name) = self.title.show(ui, &tab.document.path, &title)
                             {
                                 renamed_title = Some((tab.document.path.clone(), name));
@@ -4701,7 +4709,7 @@ impl NotesApp {
                             if self.title.take_body_focus() {
                                 self.editor.focus = true;
                             }
-                            if self.editor_preferences.inline_title {
+                            if inline_title {
                                 ui.add_space(16.218); // obsidian metric: inline title gap
                             }
                             if matches!(view, View::Live | View::Read) {
