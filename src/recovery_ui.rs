@@ -99,10 +99,14 @@ fn barra_do_tempo(ui: &mut egui::Ui, valor: &mut usize, ultimo: usize) -> egui::
 /// O texto de uma linha da lista, sempre em duas linhas (a altura é a mesma para `show_rows`).
 /// Sem nome: a hora, e embaixo "origem · mudança". Com nome: o nome em destaque, e embaixo
 /// "hora · origem · mudança".
+///
+/// A mais nova leva "mais recente ·" na frente do detalhe: com duas versões do mesmo minuto não
+/// se sabia qual era o estado de agora.
 fn texto_da_linha(
     ui: &egui::Ui,
     agora: chrono::DateTime<chrono::Local>,
     linha: &Linha,
+    mais_recente: bool,
 ) -> egui::WidgetText {
     let info = &linha.info;
     let relativo = rotulo_relativo(agora, info.quando);
@@ -113,7 +117,8 @@ fn texto_da_linha(
         .unwrap_or(&relativo)
         .to_owned();
     let detalhe = format!(
-        "{} · {}",
+        "{}{} · {}",
+        if mais_recente { "mais recente · " } else { "" },
         rotulo_origem(info.origem),
         rotulo_mudanca(linha.delta)
     );
@@ -805,7 +810,7 @@ impl Manager {
                                             !busy,
                                             egui::Button::selectable(
                                                 self.selected == Some(version.id.0),
-                                                texto_da_linha(ui, now, linha),
+                                                texto_da_linha(ui, now, linha, i == 0),
                                             )
                                             .min_size(egui::vec2(ui.available_width(), LINHA))
                                             .wrap(),
