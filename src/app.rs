@@ -3549,11 +3549,16 @@ impl NotesApp {
                             let label = mention.label().replace(['\r', '\n'], " ");
                             let mut job = egui::text::LayoutJob::default();
                             job.wrap.max_width = (ui.available_width() - 12.0).max(24.0);
+                            // "linha 4 ·" em cinza: só "4:" não dizia o que era.
                             job.append(
-                                &format!("{}: {}", mention.line, mention.before),
+                                &format!("linha {} · ", mention.line),
                                 0.0,
-                                format.clone(),
+                                egui::TextFormat {
+                                    color: ui.visuals().weak_text_color(),
+                                    ..format.clone()
+                                },
                             );
+                            job.append(&mention.before, 0.0, format.clone());
                             job.append(
                                 &label,
                                 0.0,
@@ -3695,16 +3700,26 @@ impl NotesApp {
                                 };
                                 let mut job = egui::text::LayoutJob::default();
                                 job.wrap.max_width = (ui.available_width() - 56.0).max(24.0);
+                                // "linha 4 ·" em cinza: só "4:" não dizia o que era.
                                 job.append(
-                                    &format!("{}: {}", mention.line, mention.before),
+                                    &format!("linha {} · ", mention.line),
                                     0.0,
-                                    format.clone(),
+                                    egui::TextFormat {
+                                        color: ui.visuals().weak_text_color(),
+                                        ..format.clone()
+                                    },
                                 );
+                                job.append(&mention.before, 0.0, format.clone());
                                 job.append(
                                     &mention.link,
                                     0.0,
+                                    // Fundo leve, não sublinhado de link: ainda não é um link.
                                     egui::TextFormat {
-                                        underline: egui::Stroke::new(1.0, theme::accent(ui)),
+                                        background: ui
+                                            .visuals()
+                                            .selection
+                                            .bg_fill
+                                            .gamma_multiply(0.5),
                                         ..format.clone()
                                     },
                                 );
