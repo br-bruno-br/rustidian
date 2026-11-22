@@ -706,6 +706,8 @@ pub fn label(name: &str) -> &str {
     }
 }
 
+const TRASH_FILE: &str = "Move file to system Trash";
+
 pub fn ranked(query: &str, scope: Scope) -> Vec<&'static Command> {
     let query = query.trim();
     let pattern = Pattern::new(
@@ -724,9 +726,15 @@ pub fn ranked(query: &str, scope: Scope) -> Vec<&'static Command> {
         Normalization::Smart,
         AtomKind::Substring,
     );
+    // Um comando que apaga não entra por letras soltas: "tema" casava com "Move file to
+    // sysTEM trAsh" e punha a lixeira ao lado do tema. Ele ainda entra pelos pedaços inteiros.
     let mut scored: Vec<(&'static Command, u32)> = pattern
         .match_list(available(), &mut matcher)
         .into_iter()
+        .filter(|(command, _)| {
+            command.name != TRASH_FILE
+                || command.name.to_lowercase().contains(&query.to_lowercase())
+        })
         .collect();
     for (shown, score) in shown_pattern.match_list(available().map(Shown), &mut matcher) {
         match scored
@@ -943,6 +951,20 @@ mod tests {
             BOARD_ALIGN_LEFT
         );
         assert_eq!(ranked("grade", Scope::Document)[0].name, BOARD_ARRANGE_GRID);
+    }
+
+    #[test]
+    fn a_lixeira_nao_aparece_por_letras_soltas() {
+        let names = |query| -> Vec<&str> {
+            ranked(query, Scope::File)
+                .iter()
+                .map(|command| command.name)
+                .collect()
+        };
+        assert!(names("tema").contains(&"Switch appearance"));
+        assert!(!names("tema").contains(&TRASH_FILE), "{:?}", names("tema"));
+        assert!(names("lixeira").contains(&TRASH_FILE));
+        assert!(names("trash").contains(&TRASH_FILE));
     }
 
     #[test]
