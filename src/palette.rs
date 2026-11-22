@@ -239,7 +239,7 @@ fn sync_launcher_icon(palette: Palette) -> std::io::Result<()> {
 
 pub fn picker(ui: &mut egui::Ui, selected: &mut Palette, dark: bool) -> bool {
     let before = *selected;
-    ui.strong("Palette");
+    ui.strong("Paleta de cores");
     ui.add_space(crate::theme::space::S);
     egui::ScrollArea::horizontal()
         .id_salt("theme-cards")
@@ -287,7 +287,7 @@ pub fn picker(ui: &mut egui::Ui, selected: &mut Palette, dark: bool) -> bool {
                     ui.painter().text(
                         egui::pos2(rect.center().x, rect.top() + 65.0),
                         egui::Align2::CENTER_TOP,
-                        palette.name(),
+                        rustidian::i18n::t(palette.name()),
                         FontId::proportional(13.0),
                         foreground,
                     );

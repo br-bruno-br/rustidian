@@ -56,6 +56,7 @@ pub fn t(english: &str) -> &str {
         "Bookmark…" => "Favoritar…",
         "Rename…" => "Renomear…",
         // Seletores de modo
+        "Original teal" => "Verde-azulado",
         "Reading" => "Leitura",
         "Canvas" => "Desenho",
         "Board list" => "Lista",
