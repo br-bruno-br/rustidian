@@ -279,11 +279,12 @@ impl NotesApp {
     ) {
         theme::dialog_style(ui);
         ui.style_mut().spacing.slider_width = 120.0;
-        ui.style_mut().visuals.faint_bg_color = if self.dark {
-            Color32::from_rgb(35, 35, 35)
-        } else {
-            Color32::from_rgb(249, 249, 249)
-        };
+        // Cores da paleta, não cinzas fixos: com cinza puro a tela parecia de outro aplicativo. A
+        // coluna da esquerda tem o tom da barra lateral do app; os blocos, o meio-termo entre ele
+        // e o fundo.
+        let side = ui.visuals().panel_fill;
+        let blocks = ui.visuals().window_fill.lerp_to_gamma(side, 0.5);
+        ui.style_mut().visuals.faint_bg_color = blocks;
         let width = (ctx.content_rect().width() - 48.0).clamp(360.0, 900.0);
         let height = (ctx.content_rect().height() - 100.0).clamp(260.0, 672.0);
         ui.set_width(width);
@@ -304,11 +305,7 @@ impl NotesApp {
         let mut changed = false;
         ui.horizontal_top(|ui| {
             egui::Frame::new()
-                .fill(if self.dark {
-                    Color32::from_rgb(38, 38, 38)
-                } else {
-                    Color32::from_rgb(246, 246, 246)
-                })
+                .fill(side)
                 .inner_margin(crate::theme::space::margin(crate::theme::space::M, crate::theme::space::M))
                 .show(ui, |ui| {
                     ui.vertical(|ui| {
