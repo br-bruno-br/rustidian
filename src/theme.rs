@@ -48,7 +48,9 @@ pub const DARK_BG: Color32 = Color32::from_rgb(23, 27, 29);
 pub const DARK_SIDE: Color32 = Color32::from_rgb(17, 21, 23);
 pub const DARK_TEXT: Color32 = Color32::from_rgb(233, 229, 220);
 pub const DARK_MUTED: Color32 = Color32::from_rgb(155, 165, 165);
-pub const LIGHT_MUTED: Color32 = Color32::from_rgb(101, 112, 113);
+/// Texto secundário do tema claro: 5,2:1 no painel lateral e 5,8:1 na página (o tom anterior,
+/// 101/112/113, ficava em 4,3:1 no painel, abaixo do mínimo para texto pequeno).
+pub const LIGHT_MUTED: Color32 = Color32::from_rgb(88, 98, 99);
 pub const DARK_FAINT: Color32 = Color32::from_rgb(104, 115, 117);
 pub const DEFAULT_DOCUMENT_FONT_SIZE: u8 = 18;
 
