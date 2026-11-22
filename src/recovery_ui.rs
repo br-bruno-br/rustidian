@@ -352,9 +352,11 @@ impl Manager {
     pub fn restored(&mut self, document: Document, ctx: &egui::Context) {
         self.expected = Some(document);
         self.error = None;
-        self.notice = Some("Versão restaurada".into());
-        // A versão nova (origem "restaurada") entra no topo da lista e fica escolhida.
+        self.notice = Some("Nota restaurada. A versão de antes continua no histórico.".into());
+        // A versão nova (origem "restaurada") entra no topo da lista e fica escolhida, mostrada
+        // como texto: a diferença contra a anterior aparecia toda riscada e parecia uma perda.
         self.selected = None;
+        self.show_changes = false;
         self.reload(ctx, true);
     }
 
@@ -995,7 +997,10 @@ impl Manager {
                             let ready = !busy && self.text.is_some();
                             let changes = ui.add_enabled(
                                 ready,
+                                // As duas opções com borda: sem ela, a desligada parecia texto.
                                 egui::Button::selectable(self.show_changes, "Mostrar alterações")
+                                    .frame_when_inactive(true)
+                                    .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
                                     .min_size(touch),
                             );
                             ui_probe::record(ctx, "recovery-changes", changes.rect);
@@ -1008,6 +1013,8 @@ impl Manager {
                                     self.compare_current,
                                     "Comparar com o texto atual",
                                 )
+                                .frame_when_inactive(true)
+                                .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
                                 .min_size(touch),
                             );
                             ui_probe::record(ctx, "recovery-compare", current.rect);
@@ -1015,6 +1022,10 @@ impl Manager {
                                 self.compare_current = !self.compare_current;
                                 compare_changed = true;
                             }
+                            // A ação que apaga fica separada das opções de ver.
+                            ui.add_space(theme::space::L);
+                            ui.separator();
+                            ui.add_space(theme::space::L);
                             let apagar = ui.add_enabled(
                                 !busy && self.path.is_some() && !self.choosing_file,
                                 egui::Button::new(
@@ -1201,7 +1212,7 @@ impl Manager {
                                 response.rect.intersect(ui.clip_rect()),
                             );
                         } else if let Some(notice) = &self.notice {
-                            ui.label(notice);
+                            ui.label(RichText::new(notice).strong().color(theme::accent(ui)));
                         }
                     });
             });
