@@ -758,6 +758,21 @@ pub fn wrap(
         return selection;
     };
     let size = opening.chars().count();
+    if wrapped_at(text.as_str(), start, end, opening, closing) {
+        text.replace_range(end..end + closing.len(), "");
+        text.replace_range(start - opening.len()..start, "");
+        selection.start - size..selection.end - size
+    } else {
+        text.insert_str(end, closing);
+        text.insert_str(start, opening);
+        selection.start + size..selection.end + size
+    }
+}
+
+/// A regra que `wrap` usa para desenrolar: `start..end` (bytes) já está entre `opening` e
+/// `closing`. Itálico (`*` sozinho) só conta com número ímpar de `*` coladas de cada lado, para
+/// não confundir com o negrito.
+fn wrapped_at(text: &str, start: usize, end: usize, opening: &str, closing: &str) -> bool {
     // A bold delimiter also starts and ends with `*`. Italic needs an odd
     // number of adjacent stars, so toggling it preserves any bold wrapper.
     let italic = opening == "*" && closing == "*";
@@ -770,15 +785,7 @@ pub fn wrap(
             % 2
             == 1
             && text[end..].bytes().take_while(|b| *b == b'*').count() % 2 == 1);
-    if text[..start].ends_with(opening) && text[end..].starts_with(closing) && italic_present {
-        text.replace_range(end..end + closing.len(), "");
-        text.replace_range(start - opening.len()..start, "");
-        selection.start - size..selection.end - size
-    } else {
-        text.insert_str(end, closing);
-        text.insert_str(start, opening);
-        selection.start + size..selection.end + size
-    }
+    text[..start].ends_with(opening) && text[end..].starts_with(closing) && italic_present
 }
 
 /// Characters that wrap a selection when typed over it, as in Obsidian: `*` and `_` for
@@ -1240,6 +1247,464 @@ fn list_marker(text: &str) -> Option<usize> {
     None
 }
 
+/// Tipo de bloco de uma linha, para a barra de formatação (Transformar em).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BlockKind {
+    Paragraph,
+    Heading(u8),
+    Bullet,
+    Numbered,
+    Task,
+    Quote,
+    CodeBlock,
+}
+
+/// O tipo de bloco da linha que contém `character` (índice de caractere). Linha dentro de cerca
+/// de código (cercas incluídas) é `CodeBlock`; linha do front matter é `Paragraph`.
+pub fn block_kind_at(text: &str, character: usize) -> BlockKind {
+    let byte = char_byte(text, character).unwrap_or(text.len());
+    let line_start = text[..byte].rfind('\n').map_or(0, |index| index + 1);
+    let front = front_matter_end(text);
+    if line_start < front {
+        return BlockKind::Paragraph;
+    }
+    let line_end = text[byte..]
+        .find('\n')
+        .map_or(text.len(), |index| byte + index);
+    let in_code = code_blocks(text, front)
+        .iter()
+        .any(|&(open, close)| open <= line_start && line_start < close);
+    if in_code {
+        return BlockKind::CodeBlock;
+    }
+    line_parts(&text[line_start..line_end])
+        .kind
+        .unwrap_or(BlockKind::Paragraph)
+}
+
+/// Transforma cada linha tocada pela seleção em `kind`. Devolve a seleção nova (do início da
+/// primeira linha tocada ao fim da última, no texto novo). `None` se nada mudou, se a seleção
+/// está no front matter, ou se toca código cercado (exceto para alternar a cerca inteira).
+pub fn set_block_kind(
+    text: &mut String,
+    selection: Range<usize>,
+    kind: BlockKind,
+) -> Option<Range<usize>> {
+    let (start, end) = (
+        char_byte(text, selection.start)?,
+        char_byte(text, selection.end)?,
+    );
+    if start > end {
+        return None;
+    }
+    let (first, last) = touched_lines(text, start, end);
+    let front = front_matter_end(text);
+    if first < front {
+        return None;
+    }
+    let blocks = code_blocks(text, front);
+    let in_code = blocks
+        .iter()
+        .any(|&(open, close)| open <= last && close > first);
+    if kind == BlockKind::CodeBlock {
+        if let Some((open, close)) = fence_around(text, first, last, &blocks) {
+            let block = text[first..last].to_owned();
+            let kept = text[..open].chars().count();
+            let length = block.chars().count();
+            text.replace_range(open..close, &block);
+            return Some(kept..kept + length);
+        }
+        if in_code {
+            return None;
+        }
+        let block = text[first..last].to_owned();
+        // "```\n" tem quatro caracteres: o conteúdo começa depois dele.
+        let kept = text[..first].chars().count() + 4;
+        let length = block.chars().count();
+        text.replace_range(first..last, &format!("```\n{block}\n```"));
+        return Some(kept..kept + length);
+    }
+    if in_code {
+        return None;
+    }
+    let mut number = 0;
+    let rendered = text[first..last]
+        .split('\n')
+        .map(|line| render_line(line, kind, &mut number))
+        .collect::<Vec<_>>()
+        .join("\n");
+    if rendered == text[first..last] {
+        return None;
+    }
+    let kept = text[..first].chars().count();
+    let length = rendered.chars().count();
+    text.replace_range(first..last, &rendered);
+    Some(kept..kept + length)
+}
+
+/// Link Markdown externo: `[seleção]()` com o cursor (faixa vazia) entre os parênteses. Se a
+/// seleção já parece um endereço (começa com http:// ou https://, sem espaço), vira `[](endereço)`
+/// com o cursor entre os colchetes.
+pub fn external_link(text: &mut String, selection: Range<usize>) -> Range<usize> {
+    let (Some(start), Some(end)) = (
+        char_byte(text, selection.start),
+        char_byte(text, selection.end),
+    ) else {
+        return selection;
+    };
+    if start > end {
+        return selection;
+    }
+    let selected = text[start..end].to_owned();
+    let looks_like_address = (selected.starts_with("http://") || selected.starts_with("https://"))
+        && !selected.contains(char::is_whitespace);
+    let caret = if looks_like_address {
+        text.replace_range(start..end, &format!("[]({selected})"));
+        selection.start + 1
+    } else {
+        text.replace_range(start..end, &format!("[{selected}]()"));
+        selection.start + selected.chars().count() + 3
+    };
+    caret..caret
+}
+
+/// Tira a formatação inline dentro da seleção e a que a envolve logo por fora. Devolve a seleção
+/// do mesmo texto, já sem marcas.
+pub fn clear_inline_formatting(text: &mut String, selection: Range<usize>) -> Range<usize> {
+    let (Some(mut start), Some(mut end)) = (
+        char_byte(text, selection.start),
+        char_byte(text, selection.end),
+    ) else {
+        return selection;
+    };
+    if start > end {
+        return selection;
+    }
+    while let Some((opening, closing)) = outer_pair(text.as_str(), start, end) {
+        text.replace_range(end..end + closing, "");
+        text.replace_range(start - opening..start, "");
+        start -= opening;
+        end -= opening;
+    }
+    let cleaned = strip_inner(text.as_str(), start, end);
+    let kept = text[..start].chars().count();
+    let length = cleaned.chars().count();
+    text.replace_range(start..end, &cleaned);
+    kept..kept + length
+}
+
+/// Fim do front matter YAML (depois da linha `---` de fechamento), ou `0` sem front matter.
+fn front_matter_end(text: &str) -> usize {
+    let Some(body) = text
+        .strip_prefix("---\n")
+        .or_else(|| text.strip_prefix("---\r\n"))
+    else {
+        return 0;
+    };
+    let mut end = text.len() - body.len();
+    for line in body.split_inclusive('\n') {
+        end += line.len();
+        if line.trim_end() == "---" {
+            return end;
+        }
+    }
+    0
+}
+
+/// Blocos de código cercados a partir de `from`: (início da linha de abertura, fim da linha de
+/// fechamento sem a quebra). Bloco sem fechamento vai até o fim do texto.
+fn code_blocks(text: &str, from: usize) -> Vec<(usize, usize)> {
+    let mut blocks = Vec::new();
+    let mut open = None;
+    let mut line_start = from;
+    for line in text[from..].split_inclusive('\n') {
+        let trimmed = line.trim();
+        match open {
+            None if trimmed.starts_with("```") => open = Some(line_start),
+            Some(opening) if trimmed.len() >= 3 && trimmed.bytes().all(|b| b == b'`') => {
+                blocks.push((
+                    opening,
+                    line_start + line.trim_end_matches(['\r', '\n']).len(),
+                ));
+                open = None;
+            }
+            _ => {}
+        }
+        line_start += line.len();
+    }
+    if let Some(opening) = open {
+        blocks.push((opening, text.len()));
+    }
+    blocks
+}
+
+/// Se as linhas `first..last` estão exatamente entre uma cerca de abertura (linha antes) e uma de
+/// fechamento (linha depois), devolve (início da linha de antes, fim da linha de depois).
+fn fence_around(
+    text: &str,
+    first: usize,
+    last: usize,
+    blocks: &[(usize, usize)],
+) -> Option<(usize, usize)> {
+    if first == 0 || last >= text.len() {
+        return None;
+    }
+    let before = text[..first - 1].rfind('\n').map_or(0, |index| index + 1);
+    let after = text[last + 1..]
+        .find('\n')
+        .map_or(text.len(), |index| last + 1 + index);
+    let opens = text[before..first - 1].trim_start().starts_with("```");
+    let closes = text[last + 1..after].trim_end() == "```";
+    (opens && closes && blocks.contains(&(before, after))).then_some((before, after))
+}
+
+/// Partes de uma linha: recuo, prefixo mais externo (o tipo), se há marcador de tarefa e o texto.
+struct LineParts<'a> {
+    indent: &'a str,
+    kind: Option<BlockKind>,
+    task: bool,
+    content: &'a str,
+}
+
+fn line_parts(line: &str) -> LineParts<'_> {
+    let indent_len = line.len() - line.trim_start_matches([' ', '\t']).len();
+    let mut rest = &line[indent_len..];
+    let mut kind = None;
+    let mut task = false;
+    while let Some((found, is_task, after)) = take_prefix(rest) {
+        if kind.is_none() {
+            kind = Some(found);
+        }
+        task |= is_task;
+        rest = after;
+    }
+    LineParts {
+        indent: &line[..indent_len],
+        kind,
+        task,
+        content: rest,
+    }
+}
+
+/// Um prefixo de bloco no começo de `rest`: o tipo, se é tarefa, e o que sobra.
+fn take_prefix(rest: &str) -> Option<(BlockKind, bool, &str)> {
+    if let Some((level, after)) = heading_prefix(rest) {
+        Some((BlockKind::Heading(level), false, after))
+    } else if let Some(after) = quote_prefix(rest) {
+        Some((BlockKind::Quote, false, after))
+    } else if let Some(after) = task_prefix(rest) {
+        Some((BlockKind::Task, true, after))
+    } else if let Some(after) = bullet_prefix(rest) {
+        Some((BlockKind::Bullet, false, after))
+    } else {
+        numbered_prefix(rest).map(|after| (BlockKind::Numbered, false, after))
+    }
+}
+
+/// `#`×1 a 6 e espaço.
+fn heading_prefix(rest: &str) -> Option<(u8, &str)> {
+    let hashes = rest.bytes().take_while(|b| *b == b'#').count();
+    let after = rest[hashes..].strip_prefix(' ')?;
+    (1..=6).contains(&hashes).then_some((hashes as u8, after))
+}
+
+/// `>` seguido de um espaço opcional (`>` sozinho também vale).
+fn quote_prefix(rest: &str) -> Option<&str> {
+    let after = rest.strip_prefix('>')?;
+    Some(after.strip_prefix(' ').unwrap_or(after))
+}
+
+/// `- [ ] `, `- [x] ` ou `- [X] ` com `-`, `*` ou `+`; o marcador pode acabar a linha.
+fn task_prefix(rest: &str) -> Option<&str> {
+    let bytes = rest.as_bytes();
+    let marker = bytes.len() >= 5
+        && matches!(bytes[0], b'-' | b'*' | b'+')
+        && bytes[1] == b' '
+        && bytes[2] == b'['
+        && matches!(bytes[3], b' ' | b'x' | b'X')
+        && bytes[4] == b']';
+    if !marker {
+        return None;
+    }
+    match bytes.get(5) {
+        None => Some(""),
+        Some(b' ') => Some(&rest[6..]),
+        Some(_) => None,
+    }
+}
+
+/// `- `, `* ` ou `+ `.
+fn bullet_prefix(rest: &str) -> Option<&str> {
+    let bytes = rest.as_bytes();
+    if matches!(bytes.first(), Some(b'-' | b'*' | b'+')) && bytes.get(1) == Some(&b' ') {
+        Some(&rest[2..])
+    } else {
+        None
+    }
+}
+
+/// `1. ` ou `1) ` com até nove dígitos.
+fn numbered_prefix(rest: &str) -> Option<&str> {
+    let digits = rest.bytes().take_while(|b| b.is_ascii_digit()).count();
+    if !(1..=9).contains(&digits) {
+        return None;
+    }
+    let bytes = rest.as_bytes();
+    if matches!(bytes.get(digits), Some(b'.' | b')')) && bytes.get(digits + 1) == Some(&b' ') {
+        Some(&rest[digits + 2..])
+    } else {
+        None
+    }
+}
+
+/// A linha nova para `kind`. Título sai sem recuo; linha em branco fica como está, exceto na
+/// citação, que vira `>`. `number` conta as linhas numeradas (sequência por linha tocada).
+fn render_line(line: &str, kind: BlockKind, number: &mut usize) -> String {
+    let parts = line_parts(line);
+    if line.trim().is_empty() {
+        return if kind == BlockKind::Quote {
+            format!("{}>{}", parts.indent, &line[parts.indent.len()..])
+        } else {
+            line.to_owned()
+        };
+    }
+    let (indent, content) = (parts.indent, parts.content);
+    match kind {
+        BlockKind::Paragraph => format!("{indent}{content}"),
+        BlockKind::Heading(level) => {
+            format!("{} {content}", "#".repeat(usize::from(level.clamp(1, 6))))
+        }
+        BlockKind::Bullet => format!("{indent}- {content}"),
+        BlockKind::Numbered => {
+            *number += 1;
+            format!("{indent}{}. {content}", *number)
+        }
+        BlockKind::Task if parts.task => line.to_owned(),
+        BlockKind::Task => format!("{indent}- [ ] {content}"),
+        BlockKind::Quote => format!("{indent}> {content}"),
+        BlockKind::CodeBlock => line.to_owned(),
+    }
+}
+
+/// O par que envolve `start..end` logo por fora (bytes): tamanho da abertura antes e do
+/// fechamento depois. A ordem diz qual vence quando mais de um serve.
+fn outer_pair(text: &str, start: usize, end: usize) -> Option<(usize, usize)> {
+    let before = &text[..start];
+    let after = &text[end..];
+    if let Some(at) = mark_open_start(before)
+        && after.starts_with("</mark>")
+    {
+        return Some((start - at, "</mark>".len()));
+    }
+    for color in crate::highlight::NativeColor::ALL {
+        let opening = color.opening();
+        if before.ends_with(opening) && after.starts_with("==") {
+            return Some((opening.len(), 2));
+        }
+    }
+    for pair in ["==", "**", "__", "~~", "`", "$", "*", "_"] {
+        if !(before.ends_with(pair) && after.starts_with(pair)) {
+            continue;
+        }
+        // `_` só delimita fora de palavra: não estraga `nome_de_arquivo`.
+        let inside_word = pair.starts_with('_')
+            && (before[..before.len() - pair.len()]
+                .chars()
+                .next_back()
+                .is_some_and(char::is_alphanumeric)
+                || after[pair.len()..]
+                    .chars()
+                    .next()
+                    .is_some_and(char::is_alphanumeric));
+        if !inside_word {
+            return Some((pair.len(), pair.len()));
+        }
+    }
+    None
+}
+
+/// Onde começa o `<mark ...>` que termina `before` (com atributos ou sem).
+fn mark_open_start(before: &str) -> Option<usize> {
+    let body = before.strip_suffix('>')?;
+    let at = body.rfind("<mark")?;
+    let attributes = &body[at + "<mark".len()..];
+    let plain = attributes.is_empty() || attributes.starts_with(char::is_whitespace);
+    (plain && !attributes.contains(['<', '>'])).then_some(at)
+}
+
+/// Tamanho de uma tag `<mark ...>` ou `</mark>` no começo de `rest`.
+fn mark_tag_len(rest: &str) -> Option<usize> {
+    if rest.starts_with("</mark>") {
+        return Some("</mark>".len());
+    }
+    let tag = rest.strip_prefix("<mark")?;
+    let close = tag.find('>')?;
+    let attributes = &tag[..close];
+    let plain = attributes.is_empty() || attributes.starts_with(char::is_whitespace);
+    (plain && !attributes.contains('<')).then_some("<mark".len() + close + 1)
+}
+
+/// `true` se o caractere no byte `index` tem letra ou dígito dos dois lados.
+fn word_around(text: &str, index: usize) -> bool {
+    text[..index]
+        .chars()
+        .next_back()
+        .is_some_and(char::is_alphanumeric)
+        && text[index + 1..]
+            .chars()
+            .next()
+            .is_some_and(char::is_alphanumeric)
+}
+
+/// O miolo de `start..end` sem as marcas: `**`, `__`, `~~`, `==` (com a cor logo depois), crases,
+/// `$`, `*`, tags `<mark>`, e `_` só fora de palavra.
+fn strip_inner(text: &str, start: usize, end: usize) -> String {
+    let inner = &text[start..end];
+    let mut out = String::with_capacity(inner.len());
+    let mut at = 0;
+    while let Some(character) = inner[at..].chars().next() {
+        let rest = &inner[at..];
+        let skip = if let Some(color) = crate::highlight::NativeColor::ALL
+            .into_iter()
+            .find(|color| rest.starts_with(color.opening()))
+        {
+            color.opening().len()
+        } else if let Some(len) = mark_tag_len(rest) {
+            len
+        } else if ["**", "__", "~~", "=="]
+            .iter()
+            .any(|pair| rest.starts_with(*pair))
+        {
+            2
+        } else if rest.starts_with(['`', '$', '*'])
+            || (character == '_' && !word_around(text, start + at))
+        {
+            1
+        } else {
+            0
+        };
+        if skip == 0 {
+            out.push(character);
+            at += character.len_utf8();
+        } else {
+            at += skip;
+        }
+    }
+    out
+}
+
+/// `true` se a seleção está envolvida por `opening`/`closing` do mesmo jeito que `wrap` usa para
+/// decidir desenrolar (inclusive a regra do itálico com número ímpar de `*`).
+pub fn is_wrapped(text: &str, selection: Range<usize>, opening: &str, closing: &str) -> bool {
+    let (Some(start), Some(end)) = (
+        char_byte(text, selection.start),
+        char_byte(text, selection.end),
+    ) else {
+        return false;
+    };
+    start <= end && wrapped_at(text, start, end, opening, closing)
+}
+
 #[cfg(test)]
 mod span_tests {
     use super::*;
@@ -1476,5 +1941,298 @@ mod line_tests {
         assert!(!opens_with_title("## Nota\n", "Nota"));
         assert!(!opens_with_title("# Outra\n", "Nota"));
         assert!(!opens_with_title("", "Nota"));
+    }
+}
+
+#[cfg(test)]
+mod format_tests {
+    use super::*;
+
+    /// Faixa em caracteres da primeira ocorrência de `needle` em `text`.
+    fn sel(text: &str, needle: &str) -> Range<usize> {
+        let byte = text.find(needle).unwrap();
+        let start = text[..byte].chars().count();
+        start..start + needle.chars().count()
+    }
+
+    fn set(text: &str, selection: Range<usize>, kind: BlockKind) -> (String, Option<Range<usize>>) {
+        let mut text = text.to_owned();
+        let result = set_block_kind(&mut text, selection, kind);
+        (text, result)
+    }
+
+    fn clear(text: &str, selection: Range<usize>) -> (String, Range<usize>) {
+        let mut text = text.to_owned();
+        let result = clear_inline_formatting(&mut text, selection);
+        (text, result)
+    }
+
+    #[test]
+    fn barra_bloco_envolve_varias_linhas_e_guarda_o_recuo() {
+        assert_eq!(
+            set("a\nb\nc", 0..5, BlockKind::Bullet),
+            ("- a\n- b\n- c".into(), Some(0..11))
+        );
+        assert_eq!(
+            set("  a\n\tb", 0..6, BlockKind::Bullet),
+            ("  - a\n\t- b".into(), Some(0..10))
+        );
+        // Seleção que termina no começo de uma linha não leva essa linha.
+        assert_eq!(
+            set("a\nb\nc", 0..2, BlockKind::Bullet),
+            ("- a\nb\nc".into(), Some(0..3))
+        );
+    }
+
+    #[test]
+    fn barra_bloco_numerada_segue_a_sequencia_e_pula_linhas_em_branco() {
+        assert_eq!(
+            set("3) x\n9. y", 0..9, BlockKind::Numbered),
+            ("1. x\n2. y".into(), Some(0..9))
+        );
+        assert_eq!(
+            set("a\n\nb", 0..4, BlockKind::Numbered),
+            ("1. a\n\n2. b".into(), Some(0..10))
+        );
+    }
+
+    #[test]
+    fn barra_bloco_citacao_com_linha_em_branco_continua_o_bloco() {
+        assert_eq!(
+            set("a\n\nb", 0..4, BlockKind::Quote),
+            ("> a\n>\n> b".into(), Some(0..9))
+        );
+        assert_eq!(
+            set("> a\n> b", 0..7, BlockKind::Quote),
+            ("> a\n> b".into(), None)
+        );
+    }
+
+    #[test]
+    fn barra_bloco_titulo_tira_recuo_e_paragrafo_tira_prefixos() {
+        assert_eq!(
+            set("  - a\n- b", 0..9, BlockKind::Heading(2)),
+            ("## a\n## b".into(), Some(0..9))
+        );
+        assert_eq!(
+            set("## Oi\n- x", 0..9, BlockKind::Paragraph),
+            ("Oi\nx".into(), Some(0..4))
+        );
+        assert_eq!(
+            set("# a", 0..3, BlockKind::Heading(2)),
+            ("## a".into(), Some(0..4))
+        );
+        assert_eq!(
+            set("# a", 0..3, BlockKind::Heading(1)),
+            ("# a".into(), None)
+        );
+    }
+
+    #[test]
+    fn barra_bloco_tarefa_marcada_fica_como_esta() {
+        assert_eq!(
+            set("a\n- [x] b\n* c", 0..13, BlockKind::Task),
+            ("- [ ] a\n- [x] b\n- [ ] c".into(), Some(0..23))
+        );
+        assert_eq!(
+            set("- [ ] a\n- [X] b", 0..15, BlockKind::Task),
+            ("- [ ] a\n- [X] b".into(), None)
+        );
+        assert_eq!(
+            set("1. a", 0..4, BlockKind::Task),
+            ("- [ ] a".into(), Some(0..7))
+        );
+    }
+
+    #[test]
+    fn barra_bloco_mesmo_tipo_nao_muda_nada() {
+        assert_eq!(
+            set("- a\n- b", 0..7, BlockKind::Bullet),
+            ("- a\n- b".into(), None)
+        );
+        assert_eq!(set("a", 0..1, BlockKind::Paragraph), ("a".into(), None));
+        assert_eq!(set("", 0..0, BlockKind::Paragraph), ("".into(), None));
+        // Seleção além do fim do texto não faz nada.
+        assert_eq!(set("a", 0..5, BlockKind::Bullet), ("a".into(), None));
+    }
+
+    #[test]
+    fn barra_bloco_acentos_e_emoji_contam_caracteres() {
+        assert_eq!(
+            set("é 🦀\nbé", 0..3, BlockKind::Bullet),
+            ("- é 🦀\nbé".into(), Some(0..5))
+        );
+        // Cursor em "bé" (caractere 5): a linha inteira vira título, a faixa conta caracteres.
+        assert_eq!(
+            set("é 🦀\nbé", 5..5, BlockKind::Heading(1)),
+            ("é 🦀\n# bé".into(), Some(4..8))
+        );
+    }
+
+    #[test]
+    fn barra_bloco_alterna_cerca_de_codigo_e_recusa_pedaco_dentro_dela() {
+        assert_eq!(
+            set("a\nb", 0..3, BlockKind::CodeBlock),
+            ("```\na\nb\n```".into(), Some(4..7))
+        );
+        assert_eq!(
+            set("x\ny", 2..3, BlockKind::CodeBlock),
+            ("x\n```\ny\n```".into(), Some(6..7))
+        );
+        assert_eq!(
+            set("```\na\nb\n```", 4..7, BlockKind::CodeBlock),
+            ("a\nb".into(), Some(0..3))
+        );
+        // Só uma linha de dentro da cerca: nem alterna, nem põe cerca dentro de cerca.
+        assert_eq!(
+            set("```\na\nb\n```", 4..5, BlockKind::CodeBlock),
+            ("```\na\nb\n```".into(), None)
+        );
+        assert_eq!(
+            set("```\na\nb\n```", 4..5, BlockKind::Paragraph),
+            ("```\na\nb\n```".into(), None)
+        );
+    }
+
+    #[test]
+    fn barra_bloco_nao_mexe_no_front_matter() {
+        let note = "---\ntitle: x\n---\n# a";
+        assert_eq!(set(note, 4..5, BlockKind::Bullet), (note.into(), None));
+        // A linha de fechamento `---` também fica de fora.
+        assert_eq!(set(note, 13..14, BlockKind::Bullet), (note.into(), None));
+        assert_eq!(
+            set(note, 17..18, BlockKind::Paragraph),
+            ("---\ntitle: x\n---\na".into(), Some(17..18))
+        );
+    }
+
+    #[test]
+    fn barra_block_kind_le_o_tipo_da_linha() {
+        assert_eq!(block_kind_at("## Oi", 4), BlockKind::Heading(2));
+        assert_eq!(block_kind_at("a\n- [ ] b", 2), BlockKind::Task);
+        assert_eq!(block_kind_at("a\n- b", 4), BlockKind::Bullet);
+        assert_eq!(block_kind_at("1. x", 0), BlockKind::Numbered);
+        assert_eq!(block_kind_at("> x", 2), BlockKind::Quote);
+        assert_eq!(block_kind_at("x", 0), BlockKind::Paragraph);
+        assert_eq!(block_kind_at("x\n```\ncode\n```", 0), BlockKind::Paragraph);
+        assert_eq!(block_kind_at("x\n```\ncode\n```", 7), BlockKind::CodeBlock);
+        assert_eq!(block_kind_at("é\n## 🦀", 5), BlockKind::Heading(2));
+        assert_eq!(
+            block_kind_at("---\ntitle: x\n---\n# a", 5),
+            BlockKind::Paragraph
+        );
+        assert_eq!(
+            block_kind_at("---\ntitle: x\n---\n# a", 17),
+            BlockKind::Heading(1)
+        );
+        assert_eq!(block_kind_at("a", 99), BlockKind::Paragraph);
+    }
+
+    #[test]
+    fn barra_is_wrapped_distingue_negrito_de_italico() {
+        assert!(is_wrapped("**x**", 2..3, "**", "**"));
+        assert!(!is_wrapped("**x**", 2..3, "*", "*"));
+        assert!(is_wrapped("*x*", 1..2, "*", "*"));
+        assert!(!is_wrapped("*x*", 1..2, "**", "**"));
+        assert!(is_wrapped("***x***", 3..4, "*", "*"));
+        assert!(!is_wrapped("x", 0..1, "**", "**"));
+        // A decisão de desenrolar de `is_wrapped` bate com a que `wrap` executa.
+        for (text, selection, opening, closing) in [
+            ("**x**", 2..3, "**", "**"),
+            ("**x**", 2..3, "*", "*"),
+            ("*x*", 1..2, "*", "*"),
+            ("***x***", 3..4, "*", "*"),
+            ("a *b* c", 3..4, "*", "*"),
+        ] {
+            let mut edited = text.to_owned();
+            wrap(&mut edited, selection.clone(), opening, closing);
+            assert_eq!(
+                is_wrapped(text, selection, opening, closing),
+                edited.len() < text.len(),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn barra_link_externo_com_texto_e_com_endereco() {
+        let mut text = "veja aqui".to_owned();
+        assert_eq!(external_link(&mut text, 5..9), 12..12);
+        assert_eq!(text, "veja [aqui]()");
+        let mut text = "veja https://x.com".to_owned();
+        assert_eq!(external_link(&mut text, 5..18), 6..6);
+        assert_eq!(text, "veja [](https://x.com)");
+        let mut text = "🦀 é".to_owned();
+        assert_eq!(external_link(&mut text, 0..1), 4..4);
+        assert_eq!(text, "[🦀]() é");
+        // Endereço com espaço não é endereço: vira texto do link.
+        let mut text = "http://a b".to_owned();
+        assert_eq!(external_link(&mut text, 0..10), 13..13);
+        assert_eq!(text, "[http://a b]()");
+    }
+
+    #[test]
+    fn barra_limpar_formatacao_por_dentro_e_por_fora() {
+        let source = "**negrito** fim";
+        assert_eq!(
+            clear(source, sel(source, "negrito")),
+            ("negrito fim".into(), 0..7)
+        );
+        assert_eq!(clear(source, 0..11), ("negrito fim".into(), 0..7));
+        assert_eq!(clear("***x***", sel("***x***", "x")), ("x".into(), 0..1));
+        assert_eq!(clear("a `b` $c$", 0..9), ("a b c".into(), 0..5));
+        assert_eq!(clear("~~x~~ ==y==", 0..11), ("x y".into(), 0..3));
+        assert_eq!(clear("*a*", 0..3), ("a".into(), 0..1));
+    }
+
+    #[test]
+    fn barra_limpar_formatacao_mark_e_cor_nativa() {
+        let source = "<mark style=\"background: #ff0000;\">oi</mark> ok";
+        assert_eq!(
+            clear(source, sel(source, "oi")),
+            ("oi ok".into(), sel("oi ok", "oi"))
+        );
+        let source = "x <mark data-highlight=\"red\">y</mark> z";
+        assert_eq!(
+            clear(source, sel(source, "<mark data-highlight=\"red\">y</mark>")),
+            ("x y z".into(), sel("x y z", "y"))
+        );
+        let source = "==🔵oi== ok";
+        assert_eq!(
+            clear(source, sel(source, "oi")),
+            ("oi ok".into(), sel("oi ok", "oi"))
+        );
+        let source = "==🔵oi==";
+        assert_eq!(
+            clear(source, 0..source.chars().count()),
+            ("oi".into(), 0..2)
+        );
+    }
+
+    #[test]
+    fn barra_limpar_formatacao_preserva_nome_de_arquivo_e_links() {
+        let source = "use nome_de_arquivo ok";
+        assert_eq!(
+            clear(source, sel(source, "nome_de_arquivo")),
+            (source.into(), sel(source, "nome_de_arquivo"))
+        );
+        let source = "_italico_ ok";
+        assert_eq!(
+            clear(source, sel(source, "italico")),
+            ("italico ok".into(), sel("italico ok", "italico"))
+        );
+        let source = "[[Nota]] e **[x](https://a.com/p_q)**";
+        let target = "[x](https://a.com/p_q)";
+        let expected = "[[Nota]] e [x](https://a.com/p_q)";
+        assert_eq!(
+            clear(source, sel(source, target)),
+            (expected.into(), sel(expected, target))
+        );
+        let target = "[x](https://a.com)";
+        let source = format!("**{target}**");
+        assert_eq!(
+            clear(&source, sel(&source, target)),
+            (target.into(), sel(target, target))
+        );
     }
 }
