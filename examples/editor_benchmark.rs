@@ -17,6 +17,10 @@ mod diagrams;
 mod editor_ui;
 #[cfg(not(test))]
 #[allow(dead_code, unused_imports)]
+#[path = "../src/format_bar_ui.rs"]
+mod format_bar_ui;
+#[cfg(not(test))]
+#[allow(dead_code, unused_imports)]
 #[path = "../src/math_inline.rs"]
 mod math_inline;
 #[cfg(not(test))]

@@ -1451,10 +1451,23 @@ impl Editor {
             let range = range.as_sorted_char_range();
             range.start.0..range.end.0
         };
+        // Um clique na barra tirou o foco do editor e o `TextEdit` encolheu a seleção para o
+        // cursor; ao recuperar o foco, ela volta como estava.
+        let restored = if focused {
+            self.format_bar.take_restore(ui.ctx(), tab.id())
+        } else {
+            None
+        };
+        if let Some(range) = &restored {
+            let both = CCursorRange::two(CCursor::new(range.start), CCursor::new(range.end));
+            set_cursor_range(ui.ctx(), id, both);
+            self.selection = Some((tab.id(), both));
+        }
         let cursor = output
             .cursor_range
             .filter(|range| focused && range.primary.index != range.secondary.index)
-            .map(sorted);
+            .map(sorted)
+            .or_else(|| restored.clone());
         let stored = self
             .selection
             .filter(|(owner, range)| {

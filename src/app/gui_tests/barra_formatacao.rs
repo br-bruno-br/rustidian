@@ -350,7 +350,7 @@ fn mais_recorta_e_busca_a_selecao() {
 }
 
 #[test]
-fn fica_dentro_do_editor_sem_cobrir_a_selecao_e_vai_para_baixo_no_topo() {
+fn fica_dentro_do_editor_sem_cobrir_a_selecao_e_vai_para_baixo_rente_ao_topo() {
     let mut linhas = String::from("# Topo da nota\n\n");
     for n in 1..=30 {
         linhas.push_str(&format!(
@@ -359,15 +359,9 @@ fn fica_dentro_do_editor_sem_cobrir_a_selecao_e_vai_para_baixo_no_topo() {
     }
     linhas.push_str(&format!("{}\n", "abcdefghij ".repeat(14)));
     let mut session = Session::bar_note("Posicao", &linhas, "Source editing");
-    // Perto do topo: não há espaço acima do título, a barra vai para baixo.
+    // Na primeira linha da nota ainda há margem acima do texto: a barra cabe ali.
     session.select_chars(0, 2, 4);
-    assert_geometry(&session, "no topo");
-    let bar = session.bar_rect("format-bar").unwrap();
-    let selection = session.bar_rect("selection:0").unwrap();
-    assert!(
-        bar.top() >= selection.bottom(),
-        "no topo a barra {bar:?} fica abaixo da seleção {selection:?}"
-    );
+    assert_geometry(&session, "na primeira linha");
     // No meio da nota há espaço: a barra vai para cima, começando no x do início da seleção.
     session.select_chars(8, 6, 5);
     assert_geometry(&session, "no meio");
@@ -380,6 +374,27 @@ fn fica_dentro_do_editor_sem_cobrir_a_selecao_e_vai_para_baixo_no_topo() {
     assert!(
         (bar.left() - selection.left()).abs() < 1.0,
         "a barra {bar:?} começa no x da seleção {selection:?}"
+    );
+    // Rolada até a linha ficar rente à borda de cima da área: não há espaço acima, a barra vai
+    // para baixo da seleção sem sair da área.
+    session.key(CTRL, egui::Key::End);
+    for _ in 0..40 {
+        session.key(NONE, egui::Key::ArrowUp);
+    }
+    for _ in 0..4 {
+        session.key(SHIFT, egui::Key::ArrowRight);
+    }
+    assert!(session.bar_visible());
+    assert_geometry(&session, "rente ao topo");
+    let rects = session.bar_rects();
+    let (area, bar, selection) = (rects["area"], rects["format-bar"], rects["selection:0"]);
+    assert!(
+        selection.top() - area.top() < bar.height() + 6.0,
+        "o teste precisa da linha rente ao topo: área {area:?}, seleção {selection:?}"
+    );
+    assert!(
+        bar.top() >= selection.bottom(),
+        "sem espaço acima, a barra {bar:?} fica abaixo da seleção {selection:?}"
     );
 }
 

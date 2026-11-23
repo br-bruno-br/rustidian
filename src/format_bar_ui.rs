@@ -96,6 +96,13 @@ pub struct FormatBar {
     owner: Option<u64>,
     /// O número do quadro em que a barra foi desenhada pela última vez.
     drawn: Option<u64>,
+    /// O quadro em que um clique já foi tratado: um quadro pode rodar em mais de uma passada (a
+    /// primeira vez que um popup aparece mede o tamanho e repete o quadro), e o mesmo clique
+    /// abriria e fecharia o popup, ou aplicaria a ação duas vezes.
+    handled: Option<u64>,
+    /// A seleção a devolver ao editor depois de um clique na barra: sem foco, o `TextEdit` encolhe a
+    /// seleção para o cursor, e ela só volta se o editor a repuser quando recuperar o foco.
+    restore: Option<(u64, u64, Range<usize>)>,
     bar: Option<Rect>,
     popup: Option<Popup>,
     popup_rect: Option<Rect>,
@@ -110,6 +117,18 @@ impl FormatBar {
         self.bar = None;
         self.popup = None;
         self.popup_rect = None;
+    }
+
+    /// A seleção que o editor deve repor agora (o clique na barra a encolheu); vale por poucos
+    /// quadros e só para a nota que a guardou.
+    pub fn take_restore(&mut self, ctx: &egui::Context, tab: u64) -> Option<Range<usize>> {
+        let frame = ctx.cumulative_frame_nr();
+        match self.restore.take() {
+            Some((owner, at, range)) if owner == tab && frame.saturating_sub(at) <= 30 => {
+                Some(range)
+            }
+            _ => None,
+        }
     }
 
     fn covers(&self, point: Pos2) -> bool {
@@ -246,7 +265,9 @@ impl FormatBar {
             self.bar = Some(inner.response.rect);
         }
         self.drawn = Some(frame);
-        if let Some(clicked) = toggle {
+        let repeated = self.handled == Some(frame);
+        if let Some(clicked) = toggle.filter(|_| !repeated) {
+            self.handled = Some(frame);
             self.popup = if self.popup == Some(clicked) {
                 None
             } else {
@@ -263,6 +284,11 @@ impl FormatBar {
         } else {
             self.popup = None;
         }
+        if repeated {
+            action = None;
+        } else if action.is_some() {
+            self.handled = Some(frame);
+        }
         if let Some(Action::Color(color)) = action {
             self.last_color = Some(color);
         }
@@ -271,6 +297,9 @@ impl FormatBar {
         }
         let released = ui.input(|input| input.pointer.primary_released());
         let inside = pointer.is_some_and(|point| self.covers(point));
+        if released && (action.is_none() && inside) {
+            self.restore = Some((input.tab, frame, selection.clone()));
+        }
         Outcome {
             refocus: released && (action.is_some() || inside),
             action,
@@ -891,7 +920,8 @@ fn test_record(ctx: &egui::Context, name: String, rect: Rect) {
 /// Os retângulos registrados no último quadro (só os testes de tela olham).
 #[cfg(test)]
 pub fn test_rects(ctx: &egui::Context) -> std::collections::HashMap<String, Rect> {
-    let frame = ctx.cumulative_frame_nr();
+    // O contador de quadros sobe ao fim de cada quadro: o último quadro desenhado é o anterior.
+    let frame = ctx.cumulative_frame_nr().saturating_sub(1);
     ctx.data(|data| {
         data.get_temp::<Registry>(registry_id())
             .unwrap_or_default()
