@@ -275,6 +275,28 @@ Nenhum grave. Notas: criar nota 9, link 8, busca e outro painel 8 (era 7), corre
 | R8U4–R8U6, R8U8 | menor | Ctrl+Z deixa tudo selecionado; caixa da nota no histórico; "caxo rro"; "tema" lista "Modelos" | recusado / aberto | U2 da rodada 1, R6U4 |
 | R8U7 | menor | Barra de status mostra ".md" ("Receita de bolo.md salvo"), e o resto do app esconde a extensão | corrigido (rodada 9) | Os avisos de salvo e de criado usam o nome como a árvore o mostra (sem `.md`; outros tipos de arquivo mantêm a extensão) |
 
+## Rodada 9: crítico visual (nota 7/10)
+
+Nenhum grave. Texto secundário entre 5,1:1 e 7,3:1; realces acima de 6,9:1.
+
+| # | Grav. | Defeito | Estado | Como / por quê |
+|---|---|---|---|---|
+| R9V2 | médio | No escuro, "Mostrar alterações" ligado quase não aparece (1,06:1) | corrigido (rodada 10) | **Efeito de duas correções da rodada 9 juntas**: o fundo neutro da opção ligada e a janela um tom acima no escuro. Também vi na minha conferência das capturas, antes do crítico. A opção ligada ganhou borda na cor de acento |
+| R9V1 | médio | Menu do corretor sobre a linha | recusado em parte | A posição é do egui (V4 da rodada 2) |
+| R9V3–R9V5 | médio | Leitura × edição; tarefa sem recuo; cabeçalho apertado na tela dividida | aberto | R3V3, R5V8, H2b |
+| R9V6 | médio | Estilos diferentes para "ativo" | aberto | R3V9: pede frente própria (um padrão para abas, listas e seleção) |
+| R9V7–R9V12 | menor | Hierarquia do histórico, Configurações, rodapé, realce no título da busca, triângulo das menções, lista numerada | aberto / recusado | Bytes: R7U6. Paletas: R3V10 |
+
+## Rodada 9: crítico de uso
+
+Nenhum grave. Notas: criar nota 9, link 8, busca e outro painel 8, corretor 7, desfazer e histórico 5 (era 6), tema 7 (era 9). Roteiro e contagem são iguais aos da rodada 8; a diferença é do crítico, que pesou mais o histórico e a falta de comandos recentes.
+
+| # | Grav. | Defeito | Estado | Como / por quê |
+|---|---|---|---|---|
+| R9U1–R9U5 | médio | Quatro comandos de histórico; janela do histórico com muitos controles; bytes; Ctrl+Z deixa tudo selecionado; "cafe" | recusado / aberto | R4U2, R7U6, U2 da rodada 1, R3U4. Enxugar a janela do histórico pede frente própria |
+| R9U8 | menor | A paleta não traz o último comando no topo: voltar o tema pedia digitar "tema" de novo | corrigido (rodada 10) | Com a busca vazia, os comandos usados nesta sessão vêm primeiro (o mais recente no topo), como no Obsidian: repetir é Ctrl+P, Enter. Teste novo `a_paleta_vazia_traz_primeiro_o_ultimo_comando_usado` |
+| R9U6, R9U7, R9U9 | menor | Alt+Enter só aparece nas sugestões; barra repetida em cada painel; "N notas" some | aberto | |
+
 ## Desempenho
 
 Medido com `ux_medir` (`src/app/gui_tests/ux.rs`), sem janela, em 1280×800, 3 rodadas.
