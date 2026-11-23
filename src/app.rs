@@ -530,7 +530,10 @@ impl NotesApp {
                     return false;
                 };
                 tab.set_view(View::Live);
-                self.status = format!("{} criado a partir de HTML", path.display());
+                self.status = format!(
+                    "{} criado a partir de HTML",
+                    rustidian::paths::display_path(&path)
+                );
                 true
             }
             Err(error) => {
@@ -1679,7 +1682,10 @@ impl NotesApp {
     /// What follows a note's bytes reaching the disk.
     fn saved(&mut self, index: usize) {
         let tab = &mut self.tabs[index];
-        self.status = format!("{} salvo", tab.document.path.display());
+        self.status = format!(
+            "{} salvo",
+            rustidian::paths::display_path(&tab.document.path)
+        );
         // Text typed while an autosave was writing still needs its own save.
         if !tab.document.dirty() {
             tab.edited_at = None;
@@ -1727,7 +1733,10 @@ impl NotesApp {
     /// What follows a canvas card's note reaching the disk.
     fn card_saved(&mut self, index: usize) {
         let tab = &mut self.card_tabs[index];
-        self.status = format!("{} salvo", tab.document.path.display());
+        self.status = format!(
+            "{} salvo",
+            rustidian::paths::display_path(&tab.document.path)
+        );
         if !tab.document.dirty() {
             tab.edited_at = None;
         }
@@ -7024,7 +7033,7 @@ impl NotesApp {
                 self.files = rustidian::search::FileMatcher::from_vault(vault);
                 self.search_cache.invalidate();
                 self.error = None;
-                self.status = format!("{} criado", document.path.display());
+                self.status = format!("{} criado", rustidian::paths::display_path(&document.path));
                 self.tabs.push(Tab::new(document));
                 self.active = self.tabs.len() - 1;
                 self.set_view(View::Live);
@@ -7403,7 +7412,7 @@ impl NotesApp {
         self.error = None;
         self.open_note_at(&path, new_tab);
         self.set_view(View::Live);
-        self.status = format!("{} criado", path.display());
+        self.status = format!("{} criado", rustidian::paths::display_path(&path));
         true
     }
 
@@ -7423,7 +7432,7 @@ impl NotesApp {
                 self.refresh_file_views();
                 self.dialog = None;
                 self.error = None;
-                self.status = format!("{} criado", path.display());
+                self.status = format!("{} criado", rustidian::paths::display_path(&path));
                 if self
                     .tabs
                     .get(self.active)
@@ -7914,7 +7923,7 @@ impl NotesApp {
         self.refresh_file_views();
         self.dialog = None;
         self.error = None;
-        self.status = format!("{} criado", path.display());
+        self.status = format!("{} criado", rustidian::paths::display_path(&path));
         if self
             .tabs
             .get(self.active)
