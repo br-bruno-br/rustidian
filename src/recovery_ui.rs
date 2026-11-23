@@ -1006,8 +1006,8 @@ impl Manager {
                         ui.horizontal_wrapped(|ui| {
                             let ready = !busy && self.text.is_some();
                             // As duas opções com borda (sem ela, a desligada parecia texto) e, ligadas,
-                            // com fundo neutro e texto cheio, como o seletor de modo: no verde da
-                            // seleção competiam com "Restaurar", a ação principal.
+                            // com fundo neutro, texto cheio e borda no acento: cheias no verde da
+                            // seleção, competiam com "Restaurar", a ação principal.
                             let option = |ui: &egui::Ui, on: bool, label: &str| {
                                 let visuals = ui.visuals();
                                 let text = if on {
@@ -1020,7 +1020,11 @@ impl Manager {
                                     .stroke(visuals.widgets.noninteractive.bg_stroke)
                                     .min_size(touch);
                                 if on {
-                                    button = button.fill(visuals.widgets.hovered.weak_bg_fill);
+                                    // Borda no acento: só o fundo neutro sumia no escuro, onde a
+                                    // janela é um tom acima do editor (rodada 9).
+                                    button = button
+                                        .fill(visuals.widgets.hovered.weak_bg_fill)
+                                        .stroke((1.5, theme::accent(ui)));
                                 }
                                 button
                             };
