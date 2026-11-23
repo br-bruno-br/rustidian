@@ -988,9 +988,22 @@ pub fn dialog_style(ui: &mut egui::Ui) {
 }
 
 pub fn dialog_frame(ctx: &egui::Context) -> egui::Frame {
-    egui::Frame::popup(&ctx.global_style())
+    let style = ctx.global_style();
+    let frame = egui::Frame::popup(&style)
         .inner_margin(space::margin(space::XL, space::XL))
-        .corner_radius(10)
+        .corner_radius(10);
+    // No escuro, a janela um tom acima do editor: com o mesmo fundo, só a borda de 1 px a separava
+    // da tela escurecida atrás (no claro o escurecimento já basta).
+    if style.visuals.dark_mode {
+        frame.fill(
+            style
+                .visuals
+                .window_fill
+                .lerp_to_gamma(Color32::WHITE, 0.04),
+        )
+    } else {
+        frame
+    }
 }
 
 /// A small floating card, like Obsidian's notices.
