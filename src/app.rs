@@ -3491,8 +3491,11 @@ impl NotesApp {
             .show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
                 ui.horizontal_wrapped(|ui| {
-                    // Rótulos curtos, para caber numa linha na largura padrão do painel ("Links de
-                    // saída" caía sozinho embaixo). O nome inteiro fica na dica e no título abaixo.
+                    // Rótulos curtos e folga menor, para caber numa linha na largura padrão do
+                    // painel ("Links de saída" caía sozinho embaixo). O nome inteiro fica na dica
+                    // e no título abaixo.
+                    ui.spacing_mut().button_padding.x = theme::space::S;
+                    ui.spacing_mut().item_spacing.x = theme::space::XS;
                     for (tab, title, full, key) in [
                         (0, "Sumário", "Sumário", "outline"),
                         (1, "Entrada", "Links de entrada", "backlinks"),
