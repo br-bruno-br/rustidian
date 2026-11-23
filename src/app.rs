@@ -122,6 +122,9 @@ pub struct NotesApp {
     tree: Tree,
     pub(crate) tabs: Vec<Tab>,
     closed_tabs: Vec<ClosedTab>,
+    /// Os comandos que a paleta rodou nesta sessão, o mais recente primeiro: com a busca vazia,
+    /// vêm no topo (como no Obsidian), e repetir um comando vira Ctrl+P, Enter.
+    pub(crate) recent_commands: Vec<&'static str>,
     /// Índice da aba ativa NO PAINEL COM O FOCO: tudo (paleta, busca, atalhos) age nela.
     pub(crate) active: usize,
     /// Quais abas cada painel mostra e qual está ativa em cada um (R15). As abas ficam todas em
@@ -281,6 +284,7 @@ impl NotesApp {
             tree: Tree::default(),
             tabs: Vec::new(),
             closed_tabs: Vec::new(),
+            recent_commands: Vec::new(),
             active: 0,
             panes: rustidian::panes::Panes::new(),
             pane_caches: Default::default(),
@@ -6220,6 +6224,16 @@ impl NotesApp {
                         matches
                             .retain(|command| command.name != rustidian::commands::UNDO_CLOSE_TAB);
                     }
+                    if self.dialog_input.trim().is_empty() {
+                        // A ordenação é estável: os recentes sobem, na ordem em que foram usados,
+                        // e o resto fica como estava.
+                        matches.sort_by_key(|command| {
+                            self.recent_commands
+                                .iter()
+                                .position(|name| *name == command.name)
+                                .unwrap_or(usize::MAX)
+                        });
+                    }
                     if input.changed() {
                         self.dialog_selected = 0;
                     }
@@ -6362,6 +6376,9 @@ impl NotesApp {
             }
         }
         if let Some(command) = run_command {
+            self.recent_commands.retain(|name| *name != command);
+            self.recent_commands.insert(0, command);
+            self.recent_commands.truncate(8);
             self.dialog = None;
             self.command(command, ctx);
             return;

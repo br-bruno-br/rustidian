@@ -217,3 +217,23 @@ fn criar_link_nao_cobre_o_trecho_da_mencao() {
         "o trecho {trecho:?} passa por baixo do botão {botao:?}"
     );
 }
+
+#[test]
+fn a_paleta_vazia_traz_primeiro_o_ultimo_comando_usado() {
+    let mut session = Session::open_with(&[("Plano.md", "# Plano\n".as_bytes())]);
+    session.open_note("Plano");
+    let antes = session.app().dark;
+    session.command("tema");
+    session.settle();
+    assert_ne!(session.app().dark, antes, "a paleta trocou o tema");
+    // Repetir o último comando: Ctrl+P e Enter, sem digitar nada.
+    session.key(CTRL, egui::Key::P);
+    session.settle();
+    session.key(egui::Modifiers::NONE, egui::Key::Enter);
+    session.settle();
+    assert_eq!(
+        session.app().dark,
+        antes,
+        "Ctrl+P, Enter repetiu a troca de tema"
+    );
+}
