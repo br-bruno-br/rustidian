@@ -297,6 +297,28 @@ Nenhum grave. Notas: criar nota 9, link 8, busca e outro painel 8, corretor 7, d
 | R9U8 | menor | A paleta não traz o último comando no topo: voltar o tema pedia digitar "tema" de novo | corrigido (rodada 10) | Com a busca vazia, os comandos usados nesta sessão vêm primeiro (o mais recente no topo), como no Obsidian: repetir é Ctrl+P, Enter. Teste novo `a_paleta_vazia_traz_primeiro_o_ultimo_comando_usado` |
 | R9U6, R9U7, R9U9 | menor | Alt+Enter só aparece nas sugestões; barra repetida em cada painel; "N notas" some | aberto | |
 
+## Rodada 10: crítico visual (nota 7/10), a última
+
+Nenhum grave. O contraste foi medido de novo: "Restaurar" ficou em 5,45:1 no claro e 7,4:1 no escuro. Nenhuma falha de contraste em texto ativo. A opção ligada do histórico, que estava ruim no escuro na rodada 9, não foi mais apontada.
+
+| # | Grav. | Defeito | Estado | Como / por quê |
+|---|---|---|---|---|
+| R10V1, R10V2 | médio | Leitura × edição; espaço dos títulos na edição | aberto | R3V3: dois desenhistas, pede frente própria |
+| R10V3, R10V4 | médio | Cabeçalho apertado na tela dividida; tarefa sem recuo | aberto | H2b (decisão do dono sobre o seletor), R5V8 |
+| R10V5 | médio | Menu do corretor sem folga abaixo da linha | recusado em parte | A posição é do egui (V4 da rodada 2) |
+| R10V6 | médio | Sem padrão único para "selecionado" | aberto | R3V9 |
+| R10V7 | médio | Histórico: título pequeno, ações em três linhas | aberto | Enxugar a janela do histórico pede frente própria (R9U2) |
+| R10V8–R10V13 | menor | Listas suspensas sem caixa, recuo das listas numeradas, rodapé, bloco de código discreto, setas das menções, nomes das paletas | aberto / recusado | Paletas: R3V10 |
+
+## Rodada 10: crítico de uso, o último
+
+Nenhum grave. Notas: criar nota 9, link 8, busca e outro painel 8, corretor 7, desfazer e histórico 6, tema 9. O crítico sugeriu os comandos recentes no topo da paleta, que entraram nesta rodada. Ele não tinha como ver, porque o roteiro digita "tema" nas duas vezes.
+
+| # | Grav. | Defeito | Estado | Como / por quê |
+|---|---|---|---|---|
+| R10U1, R10U2 | médio | "cafe"; quatro comandos de histórico | recusado / em parte | R3U4, R4U2 |
+| R10U3–R10U10 | menor | Ctrl+Z deixa tudo selecionado; aviso de restauração só na barra de status; janela do histórico; Alt+Enter só nas sugestões; "•" junto de "Salvando…"; "Modelos" em "tema"; "Sem título criado"; seletor na tela dividida | aberto / recusado | U2 da rodada 1. O "•" marca a nota que ainda não foi gravada, como num editor comum |
+
 ## Desempenho
 
 Medido com `ux_medir` (`src/app/gui_tests/ux.rs`), sem janela, em 1280×800, 3 rodadas.
