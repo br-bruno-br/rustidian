@@ -352,16 +352,80 @@ O objetivo era escrever nota sem atrito no Windows, com a interface toda em port
 
 **Desempenho:** a UX v1 não piorou nada (antes × depois nas mesmas condições). O cofre de 10.000 notas abre em 0,15–0,29 s em release (meta: 2 s). **A digitação numa nota de 5.000 linhas não cumpre a meta de 16 ms, nem antes nem depois:** 73–86 ms de média em release. É problema anterior, que pede uma frente própria. Números em `UX-V1-DEFEITOS.md`.
 
-**O que ficou aberto**
-- Não houve rodada 3, porque o teto era de 5 horas.
-- A rodada 2 não teve nenhum defeito grave.
-- Seguem abertos, com motivo, no `UX-V1-DEFEITOS.md`:
-  - **Painel ativo:** na tela dividida ainda é pouco visível.
-  - **Cursores:** a 3ª ocorrência dos vários cursores é desenhada diferente.
-  - **Histórico:** os quatro comandos de "histórico" na paleta são parecidos.
-  - **Leitura e edição:** a nota tem aparência diferente nos dois modos. Leitura e edição usam desenhistas diferentes, e igualar os dois é reescrever um deles.
-  - **Cofre de exemplo:** continua em inglês, porque é o fixture de `tests/gui_smoke.py`, que só roda no Linux.
-  - Menores e mínimos de alinhamento.
+**Rodadas 3 a 10 (o dono pediu "+8 rodadas")**
+
+Mesmo ciclo em cada rodada: corrigir, rodar `fmt`, `clippy` e `test`, fazer commits pequenos, capturar de novo e chamar dois críticos novos, sem a lista anterior. Ao todo foram 63 commits. O que entrou:
+
+- **Editor:**
+  - Alt+Enter segue o link na mesma aba (estava livre no código);
+  - o texto selecionado fica na cor do texto, não na de link;
+  - o tachado da tarefa não pega o espaço;
+  - com vários cursores, o principal não pisca, como os extras.
+- **Corretor:**
+  - o menu numa palavra errada ficou curto: título "Sugestões", sugestões em negrito e "Formatar e mais" num submenu;
+  - um texto em outra língua não fica todo sublinhado (cofre de exemplo).
+- **Links e busca:**
+  - "Abrir no outro painel" no botão direito da busca e da árvore;
+  - o trecho da busca mostra todas as ocorrências destacadas, sem `[[ ]]` nem `[ ]`;
+  - as notas com o termo no nome vêm primeiro;
+  - "Criar link" fica embaixo do trecho da menção (teste de não sobreposição);
+  - as abas do painel direito cabem numa linha (com teste).
+- **Paleta:**
+  - o atalho aparece legível na linha escolhida;
+  - os casamentos por letras soltas do nome em inglês vêm depois;
+  - com a busca vazia, os comandos usados por último vêm primeiro: repetir é Ctrl+P, Enter (com teste).
+- **Histórico:**
+  - "Versões da nota (restaurar)" vem primeiro;
+  - restaurar fecha a janela e avisa na barra de status;
+  - a versão mais recente é marcada;
+  - "Dar nome à versão";
+  - as opções de ver não competem com "Restaurar".
+- **Estado e avisos:**
+  - "Salvando…" com o salvamento automático;
+  - a falha ao salvar diz qual nota, que o texto continua aberto e o motivo, em tom de alerta;
+  - a barra de status mostra os nomes sem `.md`.
+- **Visual:**
+  - cores de erro e de aviso legíveis nos dois temas;
+  - texto secundário com 5:1 ou mais;
+  - cores de código do tema claro com contraste;
+  - Configurações nas cores da paleta;
+  - janelas um tom acima do editor no escuro;
+  - barra de rolagem discreta em repouso;
+  - seletor Nota/Quadro/Lista com o modo atual marcado nos dois painéis.
+
+**Notas dos críticos** (visual; fluidez das 6 tarefas, de 0 a 10)
+
+| Rodada | Visual | 1 criar | 2 link | 3 busca | 4 corretor | 5 histórico | 6 tema |
+|---|---|---|---|---|---|---|---|
+| 3 | 6,5 | | | | | | |
+| 4 | 7 | | | | | | |
+| 5 | 6 | 9 | 8 | 6 | 8 | 7 | 8 |
+| 6 | 7 | 9 | 8 | 7 | 6 | 6 | 8 |
+| 7 | 7 | 9 | 8 | 7 | 7 | 6 | 8 |
+| 8 | 7 | 9 | 8 | 8 | 7 | 6 | 9 |
+| 9 | 7 | 9 | 8 | 8 | 7 | 5 | 7 |
+| 10 | 7 | 9 | 8 | 8 | 7 | 6 | 9 |
+
+A rodada 5 caiu para 6 por uma regressão minha ("Criar link" cobria o trecho), corrigida com teste na rodada 6. Outras duas correções de layout causaram defeito na rodada seguinte, e as duas foram desfeitas ou corrigidas em seguida. Nenhum crítico achou defeito grave desde a rodada 4. A contagem de teclas e cliques das tarefas não mudou desde a rodada 2. As capturas de cada rodada estão em `C:/dev/_wt/prints-ux/r3` … `r10`.
+
+**O que ficou aberto** (com motivo, no `UX-V1-DEFEITOS.md`)
+- **Pedem frente própria:**
+  - leitura e edição desenham a nota de formas diferentes (são dois desenhistas, e igualar é reescrever um deles);
+  - um padrão único para "selecionado" em abas, listas e seleção;
+  - recuo na quebra de linha da tarefa;
+  - enxugar a janela do histórico;
+  - a digitação em nota grande (problema anterior, 73–86 ms por quadro).
+- **Decisão do dono (H2b):** o seletor Nota/Quadro/Lista em toda nota, que aperta o cabeçalho na tela dividida.
+- **Recusados com motivo:**
+  - "cafe" está no dicionário pt_BR;
+  - o Ctrl+Z devolve a seleção, como no VS Code e no Obsidian;
+  - "Galhos do desfazer" é o nome da H3, dado pelo dono;
+  - os nomes próprios das paletas;
+  - tamanhos em bytes no histórico (a versão só guarda bytes, e "caracteres" sairia errado);
+  - a posição do menu de contexto (é do egui).
+- **Testes instáveis:** falham uma vez em algumas rodadas sob carga e passam quando rodados de novo. A UX v1 não tocou nenhuma das áreas:
+  - `tests/folder_move_behavior.rs` (mover pasta);
+  - `historico_h3h4::desfazer_e_digitar_outra_coisa…` (espera do diálogo).
 
 ## O que depende do dono
 - **R6:** login no Google pelo `rclone config` (no re-servidor, com o navegador do PC), e criar e guardar as duas senhas.
