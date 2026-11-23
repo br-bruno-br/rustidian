@@ -251,6 +251,30 @@ Nenhum grave. Notas: criar nota 9, link 8, busca e outro painel 7, corretor 7 (e
 | R7U9 | menor | "tema" lista "Modelos" | aberto | Os comandos de modelo vêm depois dos de tema |
 | R6U10 | menor | "Abrir um arquivo" | recusado | A janela lista todos os arquivos do cofre, anexos inclusive: "arquivo" é o termo certo |
 
+## Rodada 8: crítico visual (nota 7/10)
+
+Nenhum grave.
+
+| # | Grav. | Defeito | Estado | Como / por quê |
+|---|---|---|---|---|
+| R8V1 | médio | Abas do painel direito ainda em duas linhas | corrigido (rodada 9) | **A correção da rodada 8 não bastou** (os rótulos encurtaram, mas a folga dos botões continuou larga). Folga menor nessa linha e teste novo `as_abas_do_painel_direito_cabem_numa_linha_na_largura_padrao`, conferido falhando antes |
+| R8V2, R8V3 | médio | Leitura × edição; espaço dos títulos | aberto | R3V3 |
+| R8V4 | médio | Tarefa longa sem recuo | aberto | R5V8 |
+| R8V5 | médio | No escuro, a janela tem o mesmo fundo do editor e só a borda a separa | corrigido (rodada 9) | No tema escuro, as janelas ficam um tom acima do editor (4% para o branco). No claro, o escurecimento já bastava |
+| R8V6 | médio | "Mostrar alterações" ligado no mesmo verde de "Restaurar" | corrigido (rodada 9) | As opções de ver, quando ligadas, têm fundo neutro e texto cheio, como o seletor de modo. Só "Restaurar" fica em destaque |
+| R8V7 | médio | Aviso de falha ao salvar parece aviso comum | corrigido (rodada 9) | Fundo e borda no tom de alerta |
+| R8V8–R8V16 | menor | Contraste do modo atual no seletor, cabeçalho da tela dividida, barra de rolagem, margem da busca nas Configurações, nomes das paletas, bytes, rodapé, seções de menções, "caxo rro", recuo das listas numeradas | aberto / recusado | Bytes: R7U6. Paletas: R3V10. "caxo rro": R6U4 |
+
+## Rodada 8: crítico de uso
+
+Nenhum grave. Notas: criar nota 9, link 8, busca e outro painel 8 (era 7), corretor 7, desfazer e histórico 6, tema 9 (era 8). O crítico pediu para manter o aviso de restauração na barra de status.
+
+| # | Grav. | Defeito | Estado | Como / por quê |
+|---|---|---|---|---|
+| R8U1–R8U3 | médio | Quatro comandos de histórico; "cafe"; seletor de modo em toda nota | recusado / aberto | R4U2, R3U4, H2b |
+| R8U4–R8U6, R8U8 | menor | Ctrl+Z deixa tudo selecionado; caixa da nota no histórico; "caxo rro"; "tema" lista "Modelos" | recusado / aberto | U2 da rodada 1, R6U4 |
+| R8U7 | menor | Barra de status mostra ".md" ("Receita de bolo.md salvo"), e o resto do app esconde a extensão | corrigido (rodada 9) | Os avisos de salvo e de criado usam o nome como a árvore o mostra (sem `.md`; outros tipos de arquivo mantêm a extensão) |
+
 ## Desempenho
 
 Medido com `ux_medir` (`src/app/gui_tests/ux.rs`), sem janela, em 1280×800, 3 rodadas.
