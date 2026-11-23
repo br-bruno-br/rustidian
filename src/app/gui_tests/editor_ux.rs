@@ -166,12 +166,7 @@ Texto.
 
 #[test]
 fn as_abas_do_painel_direito_cabem_numa_linha_na_largura_padrao() {
-    let mut session = Session::open_with(&[(
-        "Plano.md",
-        "# Plano
-"
-        .as_bytes(),
-    )]);
+    let mut session = Session::open_with(&[("Plano.md", "# Plano\n".as_bytes())]);
     session.open_note("Plano");
     session.app_mut().show_right = true;
     session.app_mut().right_tab = 1;
