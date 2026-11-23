@@ -1403,7 +1403,10 @@ fn tessellate_row(
         add_row_hline(point_scale, row, &mut mesh, |glyph| {
             let format = &job.sections[glyph.section_index as usize].format;
             let stroke = format.strikethrough;
-            let y = glyph.logical_rect().center().y;
+            // Rustidian: no meio da fonte, não da linha; com `line_height` maior que a fonte, o
+            // meio da linha cai perto da linha de base e o risco passava rente ao pé das letras.
+            // Com a altura normal, os dois coincidem.
+            let y = glyph.pos.y - glyph.font_ascent + 0.5 * glyph.font_height;
             (stroke, y)
         });
     }

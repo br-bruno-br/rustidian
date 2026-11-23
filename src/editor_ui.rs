@@ -4822,6 +4822,50 @@ mod tests {
         assert_eq!(super::edited_line(before, before, &previous), previous);
     }
 
+    /// A done task's strike crosses the letters even when the line is taller than the font
+    /// (the vendored egui used to draw it at the middle of the line box, near the baseline).
+    #[test]
+    fn o_tachado_passa_no_meio_das_letras_numa_linha_alta() {
+        use egui::text::{LayoutJob, TextFormat};
+        let ctx = egui::Context::default();
+        crate::theme::install_fonts(&ctx);
+        ctx.run_ui(egui::RawInput::default(), |_| {})
+            .textures_delta
+            .clear();
+        let red = Color32::from_rgb(255, 0, 0);
+        let mut job = LayoutJob::default();
+        job.append(
+            "Escolher as cores",
+            0.0,
+            TextFormat {
+                font_id: FontId::new(18.0, FontFamily::Proportional),
+                color: Color32::BLACK,
+                strikethrough: Stroke::new(1.0, red),
+                line_height: Some(32.0),
+                ..Default::default()
+            },
+        );
+        let galley = ctx.fonts_mut(|fonts| fonts.layout_job(job));
+        let row = &galley.rows[0];
+        let glyph = &row.glyphs[0];
+        let strike: Vec<f32> = row
+            .visuals
+            .mesh
+            .vertices
+            .iter()
+            .filter(|vertex| vertex.color == red)
+            .map(|vertex| vertex.pos.y)
+            .collect();
+        assert!(!strike.is_empty(), "o risco foi desenhado");
+        let middle = strike.iter().sum::<f32>() / strike.len() as f32;
+        let baseline = glyph.pos.y;
+        let x_top = baseline - 0.5 * glyph.font_height;
+        assert!(
+            middle < baseline - 3.0 && middle > x_top,
+            "risco em {middle}, base em {baseline}: deve cruzar o corpo das letras"
+        );
+    }
+
     /// The paragraph-reusing layout must equal egui's own layout of the same
     /// job after any edit, and must reuse every unchanged paragraph.
     #[test]

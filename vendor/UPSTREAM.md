@@ -35,6 +35,9 @@ Local corrections after reproducing failures:
   bottom of a taller line box (`TextFormat::line_height`), so a Live preview link
   underline sits under the text, as in browsers, instead of floating below it
   (`patches/underline-at-font-baseline.patch`).
+- Draw a strikethrough through the middle of the font, not the middle of a taller
+  line box (`TextFormat::line_height`), so a done task's strike crosses the letters
+  instead of their feet (`patches/strikethrough-at-font-middle.patch`).
 
 Application tests exercise glyph counts, original Unicode, mark ownership,
 mixed-row end carets, real selection painting and the paragraph base direction.
