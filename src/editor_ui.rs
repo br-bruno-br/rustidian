@@ -233,6 +233,8 @@ pub struct Editor {
     spell_changed_at: f64,
     /// R17: os cursores extras (Alt+clique, Ctrl+D, Ctrl+Alt+setas).
     multi: crate::multicursor_ui::MultiCursor,
+    /// UX v1: a barra de formatação que flutua acima do texto selecionado.
+    format_bar: crate::format_bar_ui::FormatBar,
 }
 
 /// O que o editor guarda do texto que desenhou por último (R15). Com duas notas na tela, o painel
@@ -485,10 +487,19 @@ struct PendingEdit {
 enum Edit {
     Highlight(Color),
     NativeHighlight(rustidian::highlight::NativeColor),
-    Insert { text: String, caret_back: usize },
+    Insert {
+        text: String,
+        caret_back: usize,
+    },
     Wrap(&'static str, &'static str),
     Heading(usize),
     Table(TableEdit),
+    /// A barra de formatação: o tipo de bloco das linhas tocadas pela seleção.
+    Block(rustidian::editor::BlockKind),
+    /// A barra de formatação: `[seleção]()` com o cursor entre os parênteses.
+    ExternalLink,
+    /// A barra de formatação: tira a formatação inline da seleção.
+    ClearFormatting,
 }
 
 /// What the palette's table commands do to the note.
@@ -1418,6 +1429,123 @@ impl Editor {
                 .map(|(_, range)| range),
         });
         self.focus = true;
+    }
+
+    /// UX v1: a barra de formatação acima do texto selecionado (ver `format_bar_ui`). Sem
+    /// seleção não faz nada além de olhar o cursor; a ação escolhida vai pelo mesmo caminho das
+    /// edições do menu da nota.
+    fn show_format_bar(
+        &mut self,
+        ui: &egui::Ui,
+        tab: &Tab,
+        id: egui::Id,
+        output: &egui::text_edit::TextEditOutput,
+        images: &[LiveImage],
+        context_menu_open: bool,
+    ) {
+        if ui.is_sizing_pass() {
+            return;
+        }
+        let focused = output.response.has_focus();
+        let sorted = |range: CCursorRange| {
+            let range = range.as_sorted_char_range();
+            range.start.0..range.end.0
+        };
+        let cursor = output
+            .cursor_range
+            .filter(|range| focused && range.primary.index != range.secondary.index)
+            .map(sorted);
+        let stored = self
+            .selection
+            .filter(|(owner, range)| {
+                *owner == tab.id() && range.primary.index != range.secondary.index
+            })
+            .map(|(_, range)| sorted(range));
+        let allowed = !context_menu_open
+            && self.completion_popup.is_none()
+            && !self.multi.is_active(id)
+            && !tab.document.is_plain_text()
+            && !tab.document.is_image()
+            && ui.is_enabled()
+            && ui.memory(|memory| memory.allows_interaction(ui.layer_id()));
+        let text = &tab.document.text;
+        let outcome = self.format_bar.show(
+            ui,
+            crate::format_bar_ui::Input {
+                tab: tab.id(),
+                text,
+                version: self.source_version,
+                focused,
+                allowed,
+                cursor,
+                stored,
+            },
+            |range| {
+                selection_rects(
+                    output,
+                    CCursorRange::two(CCursor::new(range.start), CCursor::new(range.end)),
+                    images,
+                    text,
+                )
+            },
+        );
+        if outcome.refocus {
+            self.focus = true;
+            ui.ctx().request_repaint();
+        }
+        if let Some(action) = outcome.action {
+            self.bar_action(ui.ctx(), tab, action);
+        }
+    }
+
+    /// O texto da seleção guardada para a nota.
+    fn selected_text(&self, tab: &Tab) -> Option<String> {
+        let range = self.selected_chars(tab)?;
+        Some(
+            tab.document
+                .text
+                .chars()
+                .skip(range.start)
+                .take(range.end - range.start)
+                .collect(),
+        )
+    }
+
+    /// Aplica o que a barra de formatação pediu à seleção guardada.
+    fn bar_action(&mut self, ctx: &egui::Context, tab: &Tab, action: crate::format_bar_ui::Action) {
+        use crate::format_bar_ui::Action;
+        match action {
+            Action::Wrap(opening, closing) => self.edit(tab, Edit::Wrap(opening, closing)),
+            Action::Block(kind) => self.edit(tab, Edit::Block(kind)),
+            Action::ExternalLink => self.edit(tab, Edit::ExternalLink),
+            Action::ClearFormatting => self.edit(tab, Edit::ClearFormatting),
+            Action::Color(color) => self.edit(tab, Edit::NativeHighlight(color)),
+            Action::Copy => {
+                if let Some(text) = self.selected_text(tab) {
+                    ctx.copy_text(text);
+                }
+                self.focus = true;
+            }
+            Action::Cut => {
+                if let Some(text) = self.selected_text(tab) {
+                    ctx.copy_text(text);
+                    self.edit(
+                        tab,
+                        Edit::Insert {
+                            text: String::new(),
+                            caret_back: 0,
+                        },
+                    );
+                }
+            }
+            Action::SearchSelection => {
+                if let Some(text) = self.selected_text(tab) {
+                    self.search_request =
+                        Some(text.split_whitespace().collect::<Vec<_>>().join(" "));
+                }
+            }
+            Action::History => self.history_request = Some(rustidian::commands::PASSAGE_HISTORY),
+        }
     }
 
     /// Troca os caracteres `range` por `text` pelo mesmo caminho do menu da nota
@@ -2367,7 +2495,10 @@ impl Editor {
                     Edit::Insert { .. }
                     | Edit::NativeHighlight(_)
                     | Edit::Heading(_)
-                    | Edit::Table(_),
+                    | Edit::Table(_)
+                    | Edit::Block(_)
+                    | Edit::ExternalLink
+                    | Edit::ClearFormatting,
                 ) => None,
                 None => shortcut,
             };
@@ -2379,6 +2510,9 @@ impl Editor {
                             | Edit::NativeHighlight(_)
                             | Edit::Heading(_)
                             | Edit::Table(_)
+                            | Edit::Block(_)
+                            | Edit::ExternalLink
+                            | Edit::ClearFormatting
                     )
                 )
             {
@@ -2406,6 +2540,27 @@ impl Editor {
                         caret..caret
                     } else if let Some(Edit::Heading(level)) = operation {
                         toggle_heading(&mut tab.document.text, characters, *level)
+                    } else if let Some(Edit::Block(kind)) = operation {
+                        // Nada a mudar (já é esse tipo, front matter...): a nota não fica editada.
+                        rustidian::editor::set_block_kind(
+                            &mut tab.document.text,
+                            characters.clone(),
+                            *kind,
+                        )
+                        .unwrap_or_else(|| {
+                            refused = true;
+                            characters
+                        })
+                    } else if let Some(Edit::ExternalLink) = operation {
+                        rustidian::editor::external_link(&mut tab.document.text, characters)
+                    } else if let Some(Edit::ClearFormatting) = operation {
+                        let length = tab.document.text.len();
+                        let range = rustidian::editor::clear_inline_formatting(
+                            &mut tab.document.text,
+                            characters,
+                        );
+                        refused = tab.document.text.len() == length;
+                        range
                     } else if let Some(Edit::Table(command)) = operation {
                         match command.apply(&tab.document.text, characters.clone()) {
                             Ok((text, caret)) => {
@@ -2958,9 +3113,13 @@ impl Editor {
             self.spell_target = self.spell_target_at(tab, &output, pos);
         }
         cp.at(2225);
-        if let Some(menu) = menu.show(|ui| self.note_menu(ui, tab, id, body_start)) {
-            crate::ui_probe::record(ui.ctx(), "editor-menu", menu.response.rect);
-        }
+        let context_menu_open =
+            if let Some(menu) = menu.show(|ui| self.note_menu(ui, tab, id, body_start)) {
+                crate::ui_probe::record(ui.ctx(), "editor-menu", menu.response.rect);
+                true
+            } else {
+                false
+            };
         cp.at(2228);
         if header_end > 0 && !tab.document.text.starts_with(&self.source[..header_end]) {
             tab.document.text.clone_from(&self.source);
@@ -3497,6 +3656,8 @@ impl Editor {
                 self.choose_link_candidate(ui.ctx(), tab, id, &completion, candidate);
             }
         }
+        cp.at(2705);
+        self.show_format_bar(ui, tab, id, &output, &images, context_menu_open);
         // Finish source-indexed overlays before changing a marker's byte length.
         cp.at(2709);
         if let Some((callout, kind)) = callout_change {

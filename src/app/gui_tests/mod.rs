@@ -9,6 +9,7 @@ use super::*;
 use egui_kittest::{Harness, kittest::Queryable};
 use std::time::Duration;
 
+mod barra_formatacao;
 mod canvas;
 mod dividir;
 mod edicao;

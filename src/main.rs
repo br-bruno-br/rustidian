@@ -9,6 +9,7 @@ mod editor_ui;
 mod explorer_selection;
 mod file_move_ui;
 mod file_tree;
+mod format_bar_ui;
 mod graph_animation;
 mod graph_ui;
 mod image_view;

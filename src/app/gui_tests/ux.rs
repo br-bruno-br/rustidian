@@ -286,7 +286,7 @@ fn semear_historico(session: &mut Session) {
 
 type Tela = fn(egui::Vec2, bool, &Path);
 
-const TELAS: [(&str, Tela); 13] = [
+const TELAS: [(&str, Tela); 14] = [
     ("inicio", tela_inicio),
     ("nota-edicao", tela_nota_edicao),
     ("nota-leitura", tela_nota_leitura),
@@ -299,6 +299,7 @@ const TELAS: [(&str, Tela); 13] = [
     ("configuracoes", tela_configuracoes),
     ("configuracoes-fim", tela_configuracoes_fim),
     ("multicursor", tela_multicursor),
+    ("barra-formatacao", tela_barra_formatacao),
     ("erro", tela_erro),
 ];
 
@@ -488,6 +489,60 @@ fn tela_multicursor(size: egui::Vec2, dark: bool, arquivo: &Path) {
     );
     esperar(&mut session, 5);
     gravar(&mut session, arquivo);
+}
+
+/// Um trecho do plano marcado pelo teclado: a barra de formatação aparece acima dele.
+fn barra_aberta(size: egui::Vec2, dark: bool) -> Session {
+    let mut session = nota_aberta(size, dark);
+    // "A vitrine nova entra no ar na sexta.": marca "vitrine nova" (linha 2 da nota).
+    session.select_chars(2, 2, 12);
+    assert!(
+        session.bar_visible(),
+        "a barra aparece com o trecho marcado"
+    );
+    esperar(&mut session, 5);
+    session
+}
+
+fn tela_barra_formatacao(size: egui::Vec2, dark: bool, arquivo: &Path) {
+    let mut session = barra_aberta(size, dark);
+    gravar(&mut session, arquivo);
+}
+
+/// A barra com o menu "Transformar em" aberto.
+fn tela_barra_transformar(size: egui::Vec2, dark: bool, arquivo: &Path) {
+    let mut session = barra_aberta(size, dark);
+    session.click_bar("turn-into");
+    esperar(&mut session, 5);
+    gravar(&mut session, arquivo);
+}
+
+/// A barra com o menu "Cor" aberto.
+fn tela_barra_cor(size: egui::Vec2, dark: bool, arquivo: &Path) {
+    let mut session = barra_aberta(size, dark);
+    session.click_bar("color");
+    esperar(&mut session, 5);
+    gravar(&mut session, arquivo);
+}
+
+/// Só as capturas da barra de formatação (claro e escuro, 1280x800), bem mais rápido que as 14
+/// telas: `RUSTIDIAN_PRINTS_DIR=<pasta> cargo test --bin rustidian ux_barra -- --ignored`
+/// grava em `<pasta>/barra/`.
+#[test]
+#[ignore = "UX: gera as capturas da barra de formatação; precisa de RUSTIDIAN_PRINTS_DIR"]
+fn ux_barra() {
+    let dir = pasta("barra");
+    let size = egui::vec2(1280.0, 800.0);
+    for dark in [false, true] {
+        for (nome, tela) in [
+            ("barra-formatacao", tela_barra_formatacao as Tela),
+            ("barra-formatacao-transformar", tela_barra_transformar),
+            ("barra-formatacao-cor", tela_barra_cor),
+        ] {
+            let arquivo = dir.join(format!("{nome}-{}.png", rotulo(size, dark)));
+            tela(size, dark, &arquivo);
+        }
+    }
 }
 
 /// Somente leitura no arquivo: o salvar falha e o aviso aparece.
