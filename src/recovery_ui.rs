@@ -1005,13 +1005,28 @@ impl Manager {
                         // Alvos de 32 px ou mais: o dedo no Android acerta.
                         ui.horizontal_wrapped(|ui| {
                             let ready = !busy && self.text.is_some();
+                            // As duas opções com borda (sem ela, a desligada parecia texto) e, ligadas,
+                            // com fundo neutro e texto cheio, como o seletor de modo: no verde da
+                            // seleção competiam com "Restaurar", a ação principal.
+                            let option = |ui: &egui::Ui, on: bool, label: &str| {
+                                let visuals = ui.visuals();
+                                let text = if on {
+                                    RichText::new(label).color(visuals.strong_text_color())
+                                } else {
+                                    RichText::new(label)
+                                };
+                                let mut button = egui::Button::new(text)
+                                    .frame_when_inactive(true)
+                                    .stroke(visuals.widgets.noninteractive.bg_stroke)
+                                    .min_size(touch);
+                                if on {
+                                    button = button.fill(visuals.widgets.hovered.weak_bg_fill);
+                                }
+                                button
+                            };
                             let changes = ui.add_enabled(
                                 ready,
-                                // As duas opções com borda: sem ela, a desligada parecia texto.
-                                egui::Button::selectable(self.show_changes, "Mostrar alterações")
-                                    .frame_when_inactive(true)
-                                    .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
-                                    .min_size(touch),
+                                option(ui, self.show_changes, "Mostrar alterações"),
                             );
                             ui_probe::record(ctx, "recovery-changes", changes.rect);
                             if changes.clicked() {
@@ -1019,13 +1034,7 @@ impl Manager {
                             }
                             let current = ui.add_enabled(
                                 ready && self.show_changes,
-                                egui::Button::selectable(
-                                    self.compare_current,
-                                    "Comparar com o texto atual",
-                                )
-                                .frame_when_inactive(true)
-                                .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
-                                .min_size(touch),
+                                option(ui, self.compare_current, "Comparar com o texto atual"),
                             );
                             ui_probe::record(ctx, "recovery-compare", current.rect);
                             if current.clicked() {
