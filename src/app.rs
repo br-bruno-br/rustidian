@@ -8346,7 +8346,14 @@ impl NotesApp {
                 .order(egui::Order::Foreground)
                 .anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-16.0, -36.0))
                 .show(&ctx, |ui| {
-                    theme::notice_frame(&ctx).show(ui, |ui| {
+                    // Fundo e borda no tom de alerta: no fundo do editor, uma falha que pode
+                    // custar texto parecia um aviso comum.
+                    let warn = ui.visuals().warn_fg_color;
+                    let fill = ui.visuals().window_fill.lerp_to_gamma(warn, 0.10);
+                    let frame = theme::notice_frame(&ctx)
+                        .fill(fill)
+                        .stroke(egui::Stroke::new(1.0, warn.gamma_multiply(0.7)));
+                    frame.show(ui, |ui| {
                         ui.horizontal_top(|ui| {
                             ui.add(
                                 theme::icon_image(
