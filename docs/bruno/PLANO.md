@@ -439,3 +439,14 @@ Um fork só: este. Há dois tipos de branch.
 - **`main` (nosso produto):** Windows, criptografia, sync, Android e backup. O que é pessoal (servidor do Bruno, rclone) fica aqui e não sobe para o original.
 - **`upstream/<assunto>`:** correções gerais que servem a todos, como a imagem remota opcional, o histórico configurável, o suporte a Windows e os testes em Rust. Cada uma nasce do `main` do original (`git remote add original https://github.com/MasihMoafi/rustidian`), tem um commit limpo em inglês e vira Pull Request no original. **Abrir PR é publicar: só com o ok do dono para cada um.**
 - **Puxar novidades do original:** `git fetch original && git merge original/main` no nosso `main`, com o gate rodando depois. Quanto mais o nosso código ficar em crates separadas e atrás de `cfg`, menos conflito.
+
+## R18: correções vindas do original (guardado para depois, 25/11/2026)
+
+Comparação completa em `docs/bruno/UPSTREAM-2026-11-25.md` (upstream/main 6b13e20, 16 commits). **Não fazer merge**: dá 30 conflitos e quase tudo é Linux, empacotamento, voz ou testes em Python. A regra "puxar novidades por merge" da seção anterior deixa de valer: daqui em diante, só cherry-pick do que nos serve.
+
+Pendente, num ramo `upstream-sync`, um commit por peça, com fmt + clippy + test e a origem citada (MIT):
+1. **SVG blindado** (`src/svg_loader.rs` + testes do original): limite de tamanho e de pixels, sem DTD, cache e threads fixas. O nosso abre uma thread por SVG, sem limite, e um SVG "bomba" vindo do sync trava o app. Falta `resvg = "=0.45.1"` direto no Cargo.toml.
+2. **`keep_guests`**: arquivo aberto de fora do cofre perde a permissão de salvar quando o cofre é reindexado (`src/app.rs`, ramo da reindexação). Escrever um teste que reproduz antes de corrigir.
+3. **Fonte validada** (`validated_font` + `is_parseable` em `vendor/epaint`): fonte do sistema que não abre cai na padrão.
+
+Opcional depois: link para dia que não existe cria a nota do dia (`linked_daily_date`); grafo com filtros por autor, tipo e pasta. Mensagens novas do original vêm em inglês: traduzir.
