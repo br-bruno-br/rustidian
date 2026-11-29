@@ -948,6 +948,12 @@ impl NotesApp {
                             self.open_note_at(&path, true);
                         }
                     } else {
+                        // The new index starts without guests: those with a tab open stay.
+                        if let Some(previous) = &self.vault {
+                            vault.keep_guests(previous, |path| {
+                                self.tabs.iter().any(|tab| tab.document.path == path)
+                            });
+                        }
                         // Indexing already read these saved bytes off the UI thread.
                         // Capture changed files even when they have no editor tab.
                         for note in &vault.notes {
