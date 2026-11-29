@@ -6,9 +6,14 @@ use eframe::egui::{
     load::{BytesPoll, ImageLoadResult, ImageLoader, ImagePoll, LoadError, SizeHint},
 };
 use std::{
-    collections::HashMap,
-    sync::{Arc, Mutex, OnceLock},
+    collections::{HashMap, VecDeque},
+    panic::{AssertUnwindSafe, catch_unwind},
+    sync::{Arc, Condvar, Mutex, OnceLock},
 };
+
+/// Threads that draw SVGs. Two keep one slow diagram from blocking the badges behind it, and the
+/// page never opens more, whatever the number of images in the note.
+const WORKERS: usize = 2;
 
 /// SVG options with Rustidian's own fonts, the sans-serif fallback for any family.
 pub fn svg_options() -> usvg::Options<'static> {
@@ -64,9 +69,110 @@ impl egui::load::BytesLoader for RemoteImageGuard {
 type Entry = Result<Arc<egui::ColorImage>, String>;
 
 enum State {
-    /// A thread is drawing it; the page shows a placeholder until then.
+    /// Queued or being drawn by a worker; the page shows a placeholder until then.
     Drawing,
     Done(Entry),
+}
+
+type Job = Box<dyn FnOnce() + Send + 'static>;
+
+#[derive(Default)]
+struct PoolState {
+    jobs: VecDeque<Job>,
+    /// Workers started so far; never more than `WORKERS`.
+    spawned: usize,
+    /// Workers waiting for a job.
+    idle: usize,
+    closed: bool,
+}
+
+#[derive(Default)]
+struct PoolShared {
+    state: Mutex<PoolState>,
+    wake: Condvar,
+}
+
+/// A queue with up to `WORKERS` threads, started when a job finds no idle worker and kept for the
+/// next jobs. Dropping the pool lets the workers finish the queue and leave.
+#[derive(Default)]
+struct Pool {
+    shared: Arc<PoolShared>,
+}
+
+impl Pool {
+    fn submit(&self, job: Job) {
+        let mut state = self.shared.state.lock().unwrap();
+        state.jobs.push_back(job);
+        if state.jobs.len() > state.idle && state.spawned < WORKERS {
+            state.spawned += 1;
+            drop(state);
+            let shared = Arc::clone(&self.shared);
+            let started = std::thread::Builder::new()
+                .name("svg".into())
+                .spawn(move || work(&shared));
+            if started.is_err() {
+                // No thread to be had: with none running, the job is drawn right here rather
+                // than left in the queue forever.
+                let mut state = self.shared.state.lock().unwrap();
+                state.spawned -= 1;
+                let orphan = if state.spawned == 0 {
+                    state.jobs.pop_front()
+                } else {
+                    None
+                };
+                drop(state);
+                if let Some(job) = orphan {
+                    let _ = catch_unwind(AssertUnwindSafe(job));
+                }
+            }
+        } else {
+            drop(state);
+            self.shared.wake.notify_one();
+        }
+    }
+
+    #[cfg(test)]
+    fn spawned(&self) -> usize {
+        self.shared.state.lock().unwrap().spawned
+    }
+}
+
+impl Drop for Pool {
+    fn drop(&mut self) {
+        self.shared.state.lock().unwrap().closed = true;
+        self.shared.wake.notify_all();
+    }
+}
+
+fn work(shared: &PoolShared) {
+    loop {
+        let job = {
+            let mut state = shared.state.lock().unwrap();
+            loop {
+                if let Some(job) = state.jobs.pop_front() {
+                    break Some(job);
+                }
+                if state.closed {
+                    break None;
+                }
+                state.idle += 1;
+                state = shared.wake.wait(state).unwrap();
+                state.idle -= 1;
+            }
+        };
+        match job {
+            // A panicking job must not take the worker with it.
+            Some(job) => {
+                let _ = catch_unwind(AssertUnwindSafe(job));
+            }
+            None => return,
+        }
+    }
+}
+
+/// Draws one SVG. Runs on a worker.
+fn render(bytes: &[u8], hint: SizeHint) -> Result<egui::ColorImage, String> {
+    egui_extras::image::load_svg_bytes_with_size(bytes, hint, &svg_options())
 }
 
 /// Every SVG the page shows: web badges without an extension, and `.svg` files or addresses.
@@ -76,6 +182,14 @@ enum State {
 #[derive(Default)]
 pub struct WebSvgLoader {
     cache: Arc<Mutex<HashMap<(String, SizeHint), State>>>,
+    pool: Pool,
+}
+
+#[cfg(test)]
+impl WebSvgLoader {
+    fn threads_spawned(&self) -> usize {
+        self.pool.spawned()
+    }
 }
 
 fn path_of(uri: &str) -> String {
@@ -172,13 +286,25 @@ impl ImageLoader for WebSvgLoader {
                     .insert(key.clone(), State::Drawing);
                 let cache = Arc::clone(&self.cache);
                 let ctx = ctx.clone();
-                std::thread::spawn(move || {
-                    let entry =
-                        egui_extras::image::load_svg_bytes_with_size(&bytes, hint, &svg_options())
-                            .map(Arc::new);
-                    cache.lock().unwrap().insert(key, State::Done(entry));
+                self.pool.submit(Box::new(move || {
+                    // A panic inside the parser on a hostile file becomes a refusal, not an
+                    // image that stays "drawing" forever.
+                    let entry = catch_unwind(AssertUnwindSafe(|| render(&bytes, hint)))
+                        .unwrap_or_else(|_| {
+                            Err("SVG recusado: o arquivo travou o desenho.".to_owned())
+                        })
+                        .map(Arc::new);
+                    // `forget` may have dropped the entry while this was queued: that answer is
+                    // stale (the file may have changed), so it is not stored.
+                    let mut cache = cache.lock().unwrap();
+                    if let Some(slot) = cache.get_mut(&key)
+                        && matches!(slot, State::Drawing)
+                    {
+                        *slot = State::Done(entry);
+                    }
+                    drop(cache);
                     ctx.request_repaint();
-                });
+                }));
                 Ok(ImagePoll::Pending { size: None })
             }
         }
@@ -296,6 +422,166 @@ mod tests {
         .unwrap();
         let dark = image.pixels.iter().filter(|pixel| pixel.r() < 100).count();
         assert!(dark > 20, "the title is drawn ({dark} dark pixels)");
+    }
+
+    /// The loader with a fake bytes loader behind it (the vault files) and a channel that gets
+    /// one message per `request_repaint`, so a test waits for the drawing without sleeping.
+    struct Harness {
+        ctx: egui::Context,
+        loader: WebSvgLoader,
+        files: Arc<Mutex<HashMap<String, Vec<u8>>>>,
+        repaints: std::sync::mpsc::Receiver<()>,
+    }
+
+    struct Files(Arc<Mutex<HashMap<String, Vec<u8>>>>);
+
+    impl egui::load::BytesLoader for Files {
+        fn id(&self) -> &str {
+            egui::generate_loader_id!(Files)
+        }
+
+        fn load(&self, _: &egui::Context, uri: &str) -> egui::load::BytesLoadResult {
+            match self.0.lock().unwrap().get(uri) {
+                Some(bytes) => Ok(BytesPoll::Ready {
+                    size: None,
+                    bytes: egui::load::Bytes::Shared(bytes.clone().into()),
+                    mime: None,
+                }),
+                None => Err(LoadError::NotSupported),
+            }
+        }
+
+        fn forget(&self, _: &str) {}
+
+        fn forget_all(&self) {}
+
+        fn byte_size(&self) -> usize {
+            0
+        }
+    }
+
+    impl Harness {
+        fn new() -> Self {
+            let ctx = egui::Context::default();
+            let files = Arc::new(Mutex::new(HashMap::new()));
+            ctx.add_bytes_loader(Arc::new(Files(files.clone())));
+            let (sender, repaints) = std::sync::mpsc::channel();
+            let sender = Mutex::new(sender);
+            // The observer sees every request; the callback only the ones that come sooner.
+            ctx.set_repaint_observer(move |_| {
+                let _ = sender.lock().unwrap().send(());
+            });
+            Self {
+                ctx,
+                loader: WebSvgLoader::default(),
+                files,
+                repaints,
+            }
+        }
+
+        fn add(&self, name: &str, svg: impl Into<Vec<u8>>) -> String {
+            let uri = format!("file:///vault/{name}.svg");
+            self.files.lock().unwrap().insert(uri.clone(), svg.into());
+            uri
+        }
+
+        /// One poll: `None` while it is still being drawn.
+        fn poll(&self, uri: &str, hint: SizeHint) -> Option<Result<Arc<egui::ColorImage>, String>> {
+            match self.loader.load(&self.ctx, uri, hint) {
+                Ok(ImagePoll::Ready { image }) => Some(Ok(image)),
+                Ok(ImagePoll::Pending { .. }) => None,
+                Err(LoadError::Loading(message)) => Some(Err(message)),
+                Err(other) => panic!("unexpected {other:?}"),
+            }
+        }
+
+        /// Asks for the SVG and waits for the repaint the drawing ends with.
+        fn show(&self, name: &str, svg: impl Into<Vec<u8>>, hint: SizeHint) -> Entry {
+            let uri = self.add(name, svg);
+            self.settle(&uri, hint)
+        }
+
+        fn settle(&self, uri: &str, hint: SizeHint) -> Entry {
+            loop {
+                if let Some(entry) = self.poll(uri, hint) {
+                    return entry;
+                }
+                // The timeout is only a safety net so a lost repaint fails the test, not hangs it.
+                self.repaints
+                    .recv_timeout(std::time::Duration::from_secs(60))
+                    .expect("the drawing ends with a repaint");
+            }
+        }
+    }
+
+    fn plain(width: u32, height: u32) -> String {
+        format!(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}"><rect width="{width}" height="{height}" fill="#336699"/></svg>"##
+        )
+    }
+
+    /// Deterministic, no sleeping: the first two jobs wait at a gate that opens only after all
+    /// 50 are queued, so the pool has shown its whole behaviour by the time anything finishes.
+    #[test]
+    fn the_pool_keeps_two_workers_for_any_number_of_jobs_and_survives_a_panic() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let pool = Pool::default();
+        let gate = Arc::new((Mutex::new(false), Condvar::new()));
+        let active = Arc::new(AtomicUsize::new(0));
+        let peak = Arc::new(AtomicUsize::new(0));
+        let (done, finished) = std::sync::mpsc::channel();
+        pool.submit(Box::new(|| panic!("a job that panics")));
+        for _ in 0..50 {
+            let (gate, active, peak, done) =
+                (gate.clone(), active.clone(), peak.clone(), done.clone());
+            pool.submit(Box::new(move || {
+                peak.fetch_max(active.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
+                let (open, changed) = &*gate;
+                let mut open = open.lock().unwrap();
+                while !*open {
+                    open = changed.wait(open).unwrap();
+                }
+                drop(open);
+                active.fetch_sub(1, Ordering::SeqCst);
+                done.send(()).unwrap();
+            }));
+        }
+        assert_eq!(pool.spawned(), WORKERS, "51 jobs, {WORKERS} threads");
+        *gate.0.lock().unwrap() = true;
+        gate.1.notify_all();
+        for _ in 0..50 {
+            finished
+                .recv_timeout(std::time::Duration::from_secs(60))
+                .expect("every job runs");
+        }
+        assert!(peak.load(Ordering::SeqCst) <= WORKERS);
+        // Reused: the next job finds the workers and starts no thread.
+        pool.submit(Box::new(move || done.send(()).unwrap()));
+        finished
+            .recv_timeout(std::time::Duration::from_secs(60))
+            .unwrap();
+        assert_eq!(pool.spawned(), WORKERS);
+    }
+
+    #[test]
+    fn fifty_svgs_at_once_use_two_threads_at_most() {
+        let harness = Harness::new();
+        let uris: Vec<String> = (0..50)
+            .map(|index| harness.add(&format!("svg{index}"), plain(10 + index, 10)))
+            .collect();
+        for uri in &uris {
+            assert!(harness.poll(uri, SizeHint::default()).is_none());
+        }
+        assert!(
+            harness.loader.threads_spawned() <= 2,
+            "{} threads for 50 SVGs",
+            harness.loader.threads_spawned()
+        );
+        for (index, uri) in uris.iter().enumerate() {
+            let image = harness.settle(uri, SizeHint::default()).unwrap();
+            assert_eq!(image.size, [10 + index, 10]);
+        }
+        assert!(harness.loader.threads_spawned() <= 2);
     }
 
     #[test]
