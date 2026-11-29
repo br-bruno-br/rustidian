@@ -35,6 +35,18 @@ Sem merge na main sem o dono pedir.
 | 7 | Conflito: arquivo mudou fora do app durante a edição → salvar a minha como cópia ou sobrescrever | aprovado pelo dono (29/11) | |
 | 8 | Filtros no grafo (autor, tipo, pasta; seleção múltipla com busca), sem perder `[[links]]` das propriedades | aprovado pelo dono (29/11) | |
 | 9 | Desenho Excalidraw (`.excalidraw.md` do plugin do Obsidian): primeiro testar com um desenho feito no Obsidian do dono; não regravar a cada traço | aprovado pelo dono (29/11) | |
-| 10 | Recursos novos nossos (pedido do dono: "pensar em alguns recursos a mais"): propor uma lista curta ao dono, ele escolhe | a propor | |
+| 10 | Recursos novos nossos: o dono escolheu os 12 abaixo (29/11), a partir do levantamento do que já existe | escolhidos | |
+| 11 | Notas recentes (explorador e paleta) | aprovado (29/11) | |
+| 12 | Meta de palavras do dia na barra de status | aprovado (29/11) | |
+| 13 | Modo foco: esconde painéis e abas, linha atual no meio (máquina de escrever) | aprovado (29/11) | |
+| 14 | Dobrar itens de lista com os subitens (como já dobra seção) | aprovado (29/11) | |
+| 15 | Menu "/" de blocos no começo da linha (título, listas, tarefa, tabela, código, citação) | aprovado (29/11) | |
+| 16 | Calendário das notas diárias no painel lateral (marca os dias; clicar abre/cria) | aprovado (29/11) | |
+| 17 | Tarefas com data (`📅 AAAA-MM-DD`, formato do plugin Tasks), painel de atrasadas/hoje, aviso do Windows | aprovado (29/11) | |
+| 18 | Substituir no cofre inteiro, com prévia e desfazer | aprovado (29/11) | |
+| 19 | Arrastar blocos com o mouse (parágrafo, item de lista) | aprovado (29/11) | |
+| 20 | Exportar nota em HTML e PDF (imagens e tabelas) | aprovado (29/11) | |
+| 21 | Atalhos configuráveis nas configurações (sem quebrar os atuais; conflito avisado) | aprovado (29/11) | |
+| 22 | Captura rápida: atalho global do Windows abre janelinha para anotar (diária ou caixa de entrada). Atalho livre conferido; dependência só com licença registrada | aprovado (29/11) | |
 | opc | Itálico verdadeiro, paletas novas, larguras de aba compactas | opcionais, sem pedido | |
 | não | Voz e ditado (Linux/Python), chat de agentes (PTY Linux), README/empacotamento | recusado pelo relatório | |
