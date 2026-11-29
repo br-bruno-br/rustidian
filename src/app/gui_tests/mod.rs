@@ -26,6 +26,7 @@ mod prints;
 mod quadro_h2h3;
 mod quadro_vivo;
 mod tabela;
+mod tabela_quebra;
 mod ux;
 
 /// Ctrl no Windows/Linux: o egui precisa dos dois marcadores para casar `COMMAND` e `CTRL`.

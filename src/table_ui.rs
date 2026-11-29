@@ -117,6 +117,8 @@ enum TableAction {
     Next,
     Down,
     Follow,
+    /// Shift+Enter: a line break inside the cell, written as `<br>` in the file.
+    Break,
 }
 
 fn take_action(
@@ -144,6 +146,8 @@ fn take_action(
         }
     } else if key == Key::Tab && modifiers.matches_exact(egui::Modifiers::SHIFT) {
         TableAction::Previous
+    } else if key == Key::Enter && modifiers.matches_exact(egui::Modifiers::SHIFT) {
+        TableAction::Break
     } else if key == Key::Enter && modifiers.matches_exact(egui::Modifiers::COMMAND) {
         TableAction::Follow
     } else {
@@ -405,8 +409,9 @@ impl Tables {
                                             || model.cell_text(source, row, column),
                                             |draft| draft.cell.text.clone(),
                                         ),
+                                    // The reader shows `<br>` as a line break, so the row grows.
                                     presentation: crate::preview::TableCell::new(
-                                        &model.cell_text(source, row, column),
+                                        &model.cell_markdown(source, row, column),
                                     ),
                                 })
                                 .collect()
@@ -790,7 +795,9 @@ impl Tables {
                                             .iter()
                                             .any(|event| matches!(event, egui::Event::Text(_)))
                                     });
-                                if discrete || replacing {
+                                // A line break is a step of its own in the undo history.
+                                let breaking = action == Some(TableAction::Break);
+                                if discrete || replacing || breaking {
                                     checkpoint(ui.ctx(), id, &tab.document.text);
                                 }
                                 let rendered =
@@ -865,6 +872,42 @@ impl Tables {
                                 }
                                 if response.changed() {
                                     separate_edit = discrete;
+                                    edit = Some((
+                                        table,
+                                        Action::Cell {
+                                            row,
+                                            column,
+                                            text: cell.text.clone(),
+                                        },
+                                    ));
+                                }
+                                if breaking {
+                                    // The events typed before the key already reached the text:
+                                    // the break goes where the caret is now, over any selection.
+                                    let mut state =
+                                        TextEditState::load(ui.ctx(), field_id).unwrap_or_default();
+                                    let length = cell.text.chars().count();
+                                    let (start, end) = state.cursor.char_range().map_or(
+                                        (length, length),
+                                        |range| {
+                                            let (a, b) =
+                                                (range.primary.index.0, range.secondary.index.0);
+                                            (a.min(b).min(length), a.max(b).min(length))
+                                        },
+                                    );
+                                    let byte = |index: usize| {
+                                        cell.text
+                                            .char_indices()
+                                            .nth(index)
+                                            .map_or(cell.text.len(), |(byte, _)| byte)
+                                    };
+                                    let range = byte(start)..byte(end);
+                                    cell.text.replace_range(range, "\n");
+                                    state.cursor.set_char_range(Some(CCursorRange::one(
+                                        CCursor::new(start + 1),
+                                    )));
+                                    state.store(ui.ctx(), field_id);
+                                    separate_edit = true;
                                     edit = Some((
                                         table,
                                         Action::Cell {
@@ -1587,7 +1630,7 @@ impl Tables {
                 .map(|draft| &draft.cell);
             self.views[table]
                 .model
-                .edit_cell(&mut tab.document.text, row, column, text, tracked)
+                .edit_cell_lines(&mut tab.document.text, row, column, text, tracked)
                 .map(|cell| {
                     next_draft = Some(Draft { key, cell });
                 })
@@ -1690,7 +1733,13 @@ mod tests {
                 Some(TableAction::Follow),
             ),
             (Key::Tab, egui::Modifiers::ALT, None),
-            (Key::Enter, egui::Modifiers::SHIFT, None),
+            (Key::Enter, egui::Modifiers::SHIFT, Some(TableAction::Break)),
+            (Key::Enter, egui::Modifiers::ALT, None),
+            (
+                Key::Enter,
+                egui::Modifiers::SHIFT | egui::Modifiers::ALT,
+                None,
+            ),
             (
                 Key::Enter,
                 egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
@@ -1707,6 +1756,11 @@ mod tests {
             if expected.is_none() {
                 assert_eq!(events, original);
                 assert!(deferred.is_empty());
+            }
+            if expected == Some(TableAction::Break) {
+                // The key is taken; whatever came after it waits for the next frame.
+                assert!(events.is_empty());
+                assert_eq!(deferred, vec![key(Key::Tab, egui::Modifiers::NONE)]);
             }
             if expected == Some(TableAction::Follow) {
                 assert_eq!(events, vec![key(Key::Tab, egui::Modifiers::NONE)]);
