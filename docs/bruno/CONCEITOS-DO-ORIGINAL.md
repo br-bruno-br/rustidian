@@ -26,7 +26,7 @@ Sem merge na main sem o dono pedir.
 | # | item | estado | commits |
 |---|---|---|---|
 | 1 | SVG blindado: limites de tamanho e de pixels, sem DTD/entidades, poucas threads fixas | **feito** (antes: 1 thread por SVG, sem limites; entidades simples do Illustrator seguem aceitas) | ddb53b1, be20bf0, 83c02cc |
-| 2 | Arquivo de fora do cofre continua salvável depois de reindexar o cofre | em andamento (worktree `rustidian-conceitos-convidado`, branch `conceitos-convidado`) | |
+| 2 | Arquivo de fora do cofre continua salvável depois de reindexar o cofre | **feito** (a releitura automática ao abrir já perdia o convidado) | 829bb50 |
 | 3 | Fonte do sistema que não abre cai na fonte padrão | **feito** (antes derrubava o app; patch `FontData::check`) | 7559a4f, 4ae4ccc |
 | M | Medir qual é mais rápido, o original ou o nosso (pedido do dono): mesmo cofre e mesma máquina, sem abrir janela. Tempo por quadro ao digitar em nota grande (`examples/editor_benchmark`, que os dois têm), tempo para abrir e indexar um cofre grande, memória. Original compilado numa worktree à parte, só para rodar, sem ler o código. Fazer depois dos 3 primeiros itens | pendente | |
 | 4 | Quebra de linha dentro de célula de tabela (Shift+Enter, `<br>` no arquivo) | **feito** (antes o Shift+Enter só tirava o foco) | c572bc1, f794b9b |
