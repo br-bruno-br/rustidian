@@ -95,6 +95,8 @@ struct PreparedVault {
 }
 
 const ATTENTION_DELAY: Duration = Duration::from_millis(1500);
+/// Quantas notas recentes ficam guardadas (e aparecem no Ctrl+O com a busca vazia).
+pub(crate) const RECENT_NOTES_LIMIT: usize = 20;
 /// Last right-sidebar tab: the Agent tab (3) exists only with the `agente` feature.
 pub(crate) const LAST_RIGHT_TAB: u8 = if cfg!(feature = "agente") { 3 } else { 2 };
 
@@ -125,6 +127,12 @@ pub struct NotesApp {
     /// Os comandos que a paleta rodou nesta sessão, o mais recente primeiro: com a busca vazia,
     /// vêm no topo (como no Obsidian), e repetir um comando vira Ctrl+P, Enter.
     pub(crate) recent_commands: Vec<&'static str>,
+    /// As notas que as abas mostraram por último, a mais recente primeiro (até 20), pelo caminho
+    /// do cofre. Ficam no estado do cofre, não no `workspace.json` do Obsidian (que o app não usa).
+    pub(crate) recent_notes: Vec<PathBuf>,
+    /// O seletor de notas está no modo "Abrir nota recente": só as recentes. Zera ao abrir outro
+    /// diálogo ou ao fechar este (ver `dialogs` e `ask`).
+    pub(crate) recent_only: bool,
     /// Índice da aba ativa NO PAINEL COM O FOCO: tudo (paleta, busca, atalhos) age nela.
     pub(crate) active: usize,
     /// Quais abas cada painel mostra e qual está ativa em cada um (R15). As abas ficam todas em
@@ -285,6 +293,8 @@ impl NotesApp {
             tabs: Vec::new(),
             closed_tabs: Vec::new(),
             recent_commands: Vec::new(),
+            recent_notes: Vec::new(),
+            recent_only: false,
             active: 0,
             panes: rustidian::panes::Panes::new(),
             pane_caches: Default::default(),
@@ -1852,6 +1862,7 @@ impl NotesApp {
     }
 
     fn ask(&mut self, dialog: Dialog) {
+        self.recent_only = false;
         self.dialog_skip_trash = false;
         self.template_source = (dialog == Dialog::InsertTemplate)
             .then(|| {
@@ -5661,6 +5672,10 @@ impl NotesApp {
     }
 
     fn dialogs(&mut self, ctx: &egui::Context) {
+        // O modo "só recentes" dura só enquanto o seletor de notas está aberto.
+        if self.dialog != Some(Dialog::QuickOpen) {
+            self.recent_only = false;
+        }
         if self.open_picker.active() {
             let kind = self.open_picker.kind();
             if let Some(result) = self.open_picker.poll() {
@@ -5881,6 +5896,7 @@ impl NotesApp {
             return;
         }
         let title = match dialog {
+            Dialog::QuickOpen if self.recent_only => "Abrir nota recente",
             Dialog::QuickOpen => "Abrir um arquivo",
             Dialog::NewFolder => "Nova pasta",
             Dialog::SaveCopy => "Salvar uma cópia",
@@ -5954,6 +5970,7 @@ impl NotesApp {
                 crate::ui_probe::record(ui.ctx(), format!("folder-create-location:{}", parent.display()), label.rect);
             }
             let hint = match dialog {
+                Dialog::QuickOpen if self.recent_only => "Buscar nas notas recentes…",
                 Dialog::QuickOpen => "Buscar um arquivo…",
                 Dialog::SaveCopy => "Pasta/Nota.md",
                 Dialog::NewFolder if self.dialog_path.is_some() => "Nova pasta",
@@ -6032,7 +6049,12 @@ impl NotesApp {
             }
             match dialog {
                 Dialog::QuickOpen => {
-                    let matches = self.files.rank(&self.dialog_input, 100);
+                    let matches = if self.recent_only {
+                        self.recent_matches(&self.dialog_input)
+                    } else {
+                        let ranked = self.files.rank(&self.dialog_input, 100);
+                        self.recent_first_when_empty(ranked)
+                    };
                     if input.changed() {
                         self.dialog_selected = 0;
                     }
@@ -6077,7 +6099,9 @@ impl NotesApp {
                             }
                         }
                     });
-                    if matches.is_empty() {
+                    if matches.is_empty() && self.recent_only {
+                        ui.label(RichText::new("Nenhuma nota recente").weak());
+                    } else if matches.is_empty() {
                         ui.label("Nenhum arquivo encontrado");
                         if !self.dialog_input.trim().is_empty() {
                             let create = ui.button("Criar nota");
@@ -6086,7 +6110,10 @@ impl NotesApp {
                         }
                     }
                     ui.label(
-                        RichText::new(if matches.is_empty() && !self.dialog_input.trim().is_empty() {
+                        RichText::new(if matches.is_empty()
+                            && !self.recent_only
+                            && !self.dialog_input.trim().is_empty()
+                        {
                             "Enter para criar · Ctrl+Enter para uma nova aba"
                         } else {
                             "↑ ↓ para navegar · Enter para abrir · Ctrl+Enter para uma nova aba"
@@ -6420,6 +6447,82 @@ impl NotesApp {
         }
     }
 
+    /// A nota que a aba ativa mostra vai para o topo das recentes (sem repetir).
+    fn remember_recent_note(&mut self) {
+        let Some(tab) = self.tabs.get(self.active) else {
+            return;
+        };
+        let path = &tab.document.path;
+        if path.as_os_str().is_empty()
+            || path.is_absolute()
+            || self.recent_notes.first() == Some(path)
+        {
+            return;
+        }
+        let path = path.clone();
+        self.recent_notes.retain(|recent| *recent != path);
+        self.recent_notes.insert(0, path);
+        self.recent_notes.truncate(RECENT_NOTES_LIMIT);
+    }
+
+    /// Uma nota que saiu (foi para a lixeira) sai das recentes; a pasta leva as notas dela.
+    fn forget_recent_notes(&mut self, removed: &Path) {
+        self.recent_notes
+            .retain(|recent| !recent.starts_with(removed));
+    }
+
+    /// As notas recentes que ainda estão no cofre, a mais recente primeiro, sem a ativa (ela já
+    /// está na tela).
+    fn recent_candidates(&self) -> Vec<PathBuf> {
+        let Some(vault) = &self.vault else {
+            return Vec::new();
+        };
+        let active = self
+            .tabs
+            .get(self.active)
+            .map(|tab| tab.document.path.clone());
+        self.recent_notes
+            .iter()
+            .filter(|path| active.as_ref() != Some(*path))
+            .filter(|path| vault.note(path).is_some() || vault.attachments.contains(path))
+            .cloned()
+            .collect()
+    }
+
+    /// O seletor no modo "Abrir nota recente": só as recentes. Com busca, filtra por elas (na
+    /// ordem do casamento); com a busca vazia, na ordem de uso.
+    fn recent_matches(&self, query: &str) -> Vec<PathBuf> {
+        let recent = self.recent_candidates();
+        if query.trim().is_empty() {
+            return recent;
+        }
+        rustidian::search::FileMatcher::new(recent).rank(query, 100)
+    }
+
+    /// Com a busca vazia, o Ctrl+O abre pelas recentes, a mais recente primeiro. A nota ativa não
+    /// fica no topo (já está na tela): vai para o fim. O resto segue na ordem em que veio.
+    fn recent_first_when_empty(&self, matches: Vec<PathBuf>) -> Vec<PathBuf> {
+        if !self.dialog_input.trim().is_empty() {
+            return matches;
+        }
+        let active = self
+            .tabs
+            .get(self.active)
+            .map(|tab| tab.document.path.clone());
+        let (active_hits, rest): (Vec<PathBuf>, Vec<PathBuf>) = matches
+            .into_iter()
+            .partition(|path| active.as_ref() == Some(path));
+        let mut ordered = self.recent_candidates();
+        for path in rest {
+            if !ordered.contains(&path) {
+                ordered.push(path);
+            }
+        }
+        ordered.extend(active_hits);
+        ordered.truncate(100);
+        ordered
+    }
+
     fn relocate_tabs(&mut self, source: &Path, destination: &Path) {
         // O histórico segue a nota (ou a pasta) para o nome novo.
         if let Some(historico) = &self.historico
@@ -6445,6 +6548,19 @@ impl NotesApp {
             crate::editor_ui::relocate_histories(&self.ctx, &vault.root, source, destination);
         }
         self.bookmarks.rename(source, destination);
+        // As recentes acompanham o nome novo (uma nota ou a pasta inteira), sem repetir.
+        for recent in &mut self.recent_notes {
+            *recent = rustidian::paths::moved_path(recent.as_path(), source, destination, true);
+        }
+        let mut seen: Vec<PathBuf> = Vec::new();
+        self.recent_notes.retain(|recent| {
+            if seen.contains(recent) {
+                false
+            } else {
+                seen.push(recent.clone());
+                true
+            }
+        });
         for closed in &mut self.closed_tabs {
             closed.rename_path(source, destination);
         }
@@ -6625,6 +6741,9 @@ impl NotesApp {
                     Err(error) => failures.push(format!("{}: {error}", path.display())),
                 }
             }
+        }
+        for path in &removed {
+            self.forget_recent_notes(path);
         }
         self.tabs.retain(|tab| {
             !removed
@@ -6972,6 +7091,7 @@ impl NotesApp {
                         .tabs
                         .get(self.active)
                         .is_some_and(|tab| tab.document.path.starts_with(&source));
+                    self.forget_recent_notes(&source);
                     self.tabs
                         .retain(|tab| !tab.document.path.starts_with(&source));
                     if deleted_active {
@@ -7288,6 +7408,10 @@ impl NotesApp {
                 self.start_open_picker(rustidian::native_picker::Kind::Folder)
             }
             "Open a file" => self.ask(Dialog::QuickOpen),
+            rustidian::commands::OPEN_RECENT_NOTE => {
+                self.ask(Dialog::QuickOpen);
+                self.recent_only = true;
+            }
             "Open vault" => self.change_vault(),
             "Open another vault" => self.manage_vaults(),
             "Create new vault" => {
@@ -8162,6 +8286,7 @@ impl eframe::App for NotesApp {
 impl NotesApp {
     fn draw(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let frame_started = Instant::now();
+        self.remember_recent_note();
         // A frame that starts on another tab than the last one is a tab switch.
         let switched_tab =
             rustidian::perf::enabled() && self.perf_tab != self.tabs.get(self.active).map(Tab::id);
