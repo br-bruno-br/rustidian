@@ -843,6 +843,17 @@ impl Vault {
         self.guests.contains(path)
     }
 
+    /// Keep the guests of `previous` that `open` still holds as tabs. A re-scan
+    /// builds a new `Vault`, which starts without guests; a tab left open on a
+    /// guest would otherwise stop saving (and lose what was typed there).
+    pub fn keep_guests(&mut self, previous: &Vault, open: impl Fn(&Path) -> bool) {
+        for guest in &previous.guests {
+            if open(guest) && !guest.starts_with(&self.root) {
+                self.guests.insert(guest.clone());
+            }
+        }
+    }
+
     fn index_note(&mut self, path: PathBuf, text: String) {
         let legacy_text = path
             .extension()
@@ -1669,4 +1680,38 @@ pub fn wiki_links(text: &str) -> Vec<String> {
         .into_iter()
         .map(|(_, target)| target)
         .collect()
+}
+
+#[cfg(test)]
+mod guest_tests {
+    use super::*;
+
+    /// Um cofre novo (releitura) só guarda os convidados que ainda têm aba aberta.
+    #[test]
+    fn keep_guests_keeps_only_guests_with_an_open_tab() {
+        let home = tempfile::tempdir().unwrap();
+        fs::write(home.path().join("Home.md"), "# Home\n").unwrap();
+        let elsewhere = tempfile::tempdir().unwrap();
+        let open = elsewhere.path().join("Open.md");
+        let closed = elsewhere.path().join("Closed.md");
+        fs::write(&open, "open\n").unwrap();
+        fs::write(&closed, "closed\n").unwrap();
+        let mut old = Vault::open(home.path()).unwrap();
+        let open = old.open_guest(&open).unwrap().path;
+        let closed = old.open_guest(&closed).unwrap().path;
+
+        let mut fresh = Vault::open(home.path()).unwrap();
+        assert!(!fresh.is_guest(&open), "a new index starts without guests");
+        fresh.keep_guests(&old, |path| path == open);
+
+        assert!(fresh.is_guest(&open));
+        assert!(!fresh.is_guest(&closed), "no tab, no need to stay");
+        let mut document = fresh.read(&open).unwrap();
+        document.text = "typed after the re-scan\n".into();
+        fresh.save(&mut document).unwrap();
+        assert_eq!(
+            fs::read_to_string(&open).unwrap(),
+            "typed after the re-scan\n"
+        );
+    }
 }
