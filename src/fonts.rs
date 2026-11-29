@@ -2,8 +2,9 @@
 //! interface, for note text and for code. An empty name keeps Rustidian's own font.
 use eframe::egui::{self, FontFamily};
 use serde::{Deserialize, Serialize};
+use std::path::Path;
 #[cfg(any(windows, test))]
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::OnceLock;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -177,7 +178,7 @@ pub fn installed(mono: bool) -> &'static [String] {
 #[cfg(windows)]
 fn file(family: &str, face: &str) -> Option<egui::FontData> {
     let path = windows_file(&windows_fonts()?, family, face)?;
-    Some(egui::FontData::from_owned(std::fs::read(path).ok()?))
+    load(&path, 0)
 }
 
 /// Installed families, by name, for the pickers; monospace ones only if `mono`.
@@ -233,14 +234,33 @@ fn file(family: &str, face: &str) -> Option<egui::FontData> {
         .split(',')
         .any(|name| name.trim().eq_ignore_ascii_case(family.trim()))
         .then_some(())?;
+    load(Path::new(path), index.parse().unwrap_or(0))
+}
+
+/// The font at `path`, only if egui can use it. egui panics when it builds fonts from a file
+/// it cannot open (empty, cut short, an old `.fon`, a wrong collection index) and draws
+/// nothing from one it opens but cannot draw, so the check is made here, with the reader egui
+/// uses, once per install and never per frame.
+fn load(path: &Path, index: u32) -> Option<egui::FontData> {
     let mut data = egui::FontData::from_owned(std::fs::read(path).ok()?);
-    data.index = index.parse().unwrap_or(0);
+    data.index = index;
+    data.check().ok()?;
     Some(data)
 }
 
 /// Add the chosen families in front of Rustidian's own, and give note text
-/// its own families. Returns the names that are not installed.
+/// its own families. Returns the names that are not installed or whose font file cannot be
+/// opened: the app's own font is used for those.
 pub fn apply(definitions: &mut egui::FontDefinitions, fonts: &Fonts) -> Vec<String> {
+    apply_from(definitions, fonts, file)
+}
+
+/// [`apply`] with the lookup of a family's file in a face given, so tests can supply fonts.
+fn apply_from(
+    definitions: &mut egui::FontDefinitions,
+    fonts: &Fonts,
+    file: impl Fn(&str, &str) -> Option<egui::FontData>,
+) -> Vec<String> {
     for face in FACES {
         let own = definitions
             .families
@@ -352,5 +372,164 @@ mod tests {
             definitions.families[&text("regular")],
             definitions.families[&FontFamily::Proportional]
         );
+    }
+
+    /// Files egui cannot open, each with the face index to ask for.
+    fn unreadable_fonts(folder: &Path) -> Vec<(&'static str, PathBuf, u32)> {
+        let inter = include_bytes!("../assets/fonts/Inter-Regular.otf");
+        let mono = include_bytes!("../assets/fonts/DejaVuSansMono.ttf");
+        let write = |name: &str, bytes: &[u8]| {
+            let path = folder.join(name);
+            std::fs::write(&path, bytes).unwrap();
+            path
+        };
+        let noise: Vec<u8> = (0..4096u32)
+            .map(|n| (n.wrapping_mul(2_654_435_761) >> 13) as u8)
+            .collect();
+        vec![
+            ("vazio", write("vazio.ttf", b""), 0),
+            ("ruído", write("ruido.ttf", &noise), 0),
+            (
+                "OTF cortado",
+                write("cortado.otf", &inter[..inter.len() / 2]),
+                0,
+            ),
+            (
+                "fonte antiga do Windows",
+                write("antiga.fon", b"MZ\x90\x00\x03\x00"),
+                0,
+            ),
+            ("índice errado", write("indice.ttf", mono), 7),
+        ]
+    }
+
+    #[test]
+    fn unreadable_font_files_are_not_loaded() {
+        let folder = tempfile::tempdir().unwrap();
+        for (what, path, index) in unreadable_fonts(folder.path()) {
+            assert!(load(&path, index).is_none(), "{what} foi aceito");
+        }
+        let good = folder.path().join("inter.otf");
+        std::fs::write(&good, include_bytes!("../assets/fonts/Inter-Regular.otf")).unwrap();
+        assert!(load(&good, 0).is_some());
+        assert!(load(&folder.path().join("nao-existe.ttf"), 0).is_none());
+    }
+
+    /// Lay out `text` in `family` on a context built from `definitions`; the glyphs it painted.
+    fn painted(definitions: egui::FontDefinitions, family: FontFamily, text: &str) -> usize {
+        let ctx = egui::Context::default();
+        ctx.set_fonts(definitions);
+        ctx.run_ui(egui::RawInput::default(), |_| {})
+            .drop_without_applying_deltas();
+        let galley = ctx.fonts_mut(|fonts| {
+            fonts.layout_no_wrap(
+                text.into(),
+                egui::FontId::new(16.0, family),
+                egui::Color32::WHITE,
+            )
+        });
+        galley
+            .rows
+            .iter()
+            .flat_map(|row| &row.glyphs)
+            .filter(|glyph| !glyph.uv_rect.is_nothing())
+            .count()
+    }
+
+    #[test]
+    fn unreadable_chosen_fonts_fall_back_to_rustidians_own() {
+        let folder = tempfile::tempdir().unwrap();
+        for (what, path, index) in unreadable_fonts(folder.path()) {
+            let mut own = egui::FontDefinitions::default();
+            own.families.insert(
+                FontFamily::Name("italic".into()),
+                vec!["Inter-Italic".into()],
+            );
+            let chosen = Fonts {
+                interface: "Ruim A".into(),
+                text: "Ruim B".into(),
+                monospace: "Ruim C".into(),
+            };
+            let mut definitions = own.clone();
+            let missing = apply_from(&mut definitions, &chosen, |_, _| load(&path, index));
+            assert_eq!(missing, ["Ruim A", "Ruim B", "Ruim C"], "{what}");
+            // Nothing of the failed font is installed, and note text keeps Inter's real italic.
+            assert!(
+                definitions
+                    .font_data
+                    .keys()
+                    .all(|key| !key.starts_with("Ruim"))
+            );
+            assert_eq!(
+                definitions.families[&text("italic")],
+                ["Inter-Italic"],
+                "{what}"
+            );
+            assert_eq!(
+                definitions.families[&FontFamily::Proportional],
+                own.families[&FontFamily::Proportional],
+                "{what}"
+            );
+            assert_eq!(
+                definitions.families[&FontFamily::Monospace],
+                own.families[&FontFamily::Monospace],
+                "{what}"
+            );
+            // egui builds these fonts and draws with them.
+            assert!(painted(definitions, text("regular"), "Olá") > 0, "{what}");
+        }
+    }
+
+    /// The fonts Windows ships must pass the check, or the pickers would offer dead names.
+    #[cfg(windows)]
+    #[test]
+    fn every_installed_windows_family_passes_the_check() {
+        for name in installed(false) {
+            assert!(file(name, "regular").is_some(), "{name} foi recusada");
+        }
+    }
+
+    #[test]
+    fn a_readable_chosen_font_is_installed_and_draws() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("inter.otf");
+        std::fs::write(&path, include_bytes!("../assets/fonts/Inter-Regular.otf")).unwrap();
+        let mut definitions = egui::FontDefinitions::default();
+        let chosen = Fonts {
+            text: "Minha".into(),
+            ..Default::default()
+        };
+        let missing = apply_from(&mut definitions, &chosen, |_, _| load(&path, 0));
+        assert!(missing.is_empty());
+        assert_eq!(definitions.families[&text("regular")][0], "Minha-regular");
+        assert_eq!(definitions.families[&text("italic")][0], "Minha-italic");
+        assert!(painted(definitions, text("regular"), "Olá") > 0);
+    }
+
+    #[test]
+    fn a_failed_regular_file_leaves_the_faces_of_the_default_alone() {
+        let folder = tempfile::tempdir().unwrap();
+        let italic = folder.path().join("italic.otf");
+        std::fs::write(&italic, include_bytes!("../assets/fonts/Inter-Italic.otf")).unwrap();
+        let mut definitions = egui::FontDefinitions::default();
+        definitions.families.insert(
+            FontFamily::Name("italic".into()),
+            vec!["Inter-Italic".into()],
+        );
+        let chosen = Fonts {
+            text: "Meia".into(),
+            ..Default::default()
+        };
+        // Only the italic file is readable; the regular one is cut short.
+        let missing = apply_from(&mut definitions, &chosen, |_, face| {
+            if face == "italic" {
+                load(&italic, 0)
+            } else {
+                None
+            }
+        });
+        assert_eq!(missing, ["Meia"]);
+        assert_eq!(definitions.families[&text("italic")], ["Inter-Italic"]);
+        assert!(!definitions.font_data.contains_key("Meia-italic"));
     }
 }

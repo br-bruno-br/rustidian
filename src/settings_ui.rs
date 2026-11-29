@@ -479,7 +479,9 @@ impl NotesApp {
                                     ui.separator();
                                     let missing = self.missing_fonts.iter().any(|name| name == &*value);
                                     let description = if missing {
-                                        format!("{value} não está instalada; a fonte padrão será usada.")
+                                        format!(
+                                            "{value} não está instalada ou o arquivo da fonte não pôde ser aberto; a fonte padrão será usada."
+                                        )
                                     } else {
                                         description.to_owned()
                                     };
