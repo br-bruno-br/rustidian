@@ -257,6 +257,26 @@ impl Editor {
         self.multi.count()
     }
 
+    /// O texto das linhas que têm altura no último layout: as dobradas ficam com altura zero
+    /// (só os testes de tela olham).
+    #[cfg(test)]
+    pub fn visible_text(&self) -> String {
+        let Some(cache) = &self.layout_cache else {
+            return String::new();
+        };
+        let text: Vec<char> = cache.galley.text().chars().collect();
+        let mut shown = String::new();
+        let mut at = 0;
+        for row in &cache.galley.rows {
+            let end = (at + row.char_count_including_newline().0).min(text.len());
+            if row.height() > 0.0 {
+                shown.extend(&text[at..end]);
+            }
+            at = end;
+        }
+        shown
+    }
+
     /// Os retângulos das palavras sublinhadas no último quadro (só os testes de tela olham).
     #[cfg(test)]
     pub fn spell_rects(&self) -> &[(Range<usize>, egui::Rect)] {
@@ -3190,6 +3210,9 @@ impl Editor {
         slow("heading folds", tab.document.text.len(), || {
             paint_heading_folds(ui, &positioned, &self.sections, &mut collapsed)
         });
+        slow("list folds", tab.document.text.len(), || {
+            paint_list_folds(ui, &positioned, &self.sections, &mut collapsed)
+        });
         cp.at(2264);
         if live {
             let mut hidden = self.sections.hidden(&collapsed);
@@ -4104,6 +4127,93 @@ fn paint_heading_folds(
             "Expandir seção"
         } else {
             "Recolher seção"
+        });
+    }
+}
+
+/// The fold triangle of each list item that has lines under it, in the same place and style as a
+/// heading's: left of the marker, shown on hover and always while folded. The state is the
+/// sections' `collapsed` set (keys `li:...`); folding only hides rows, the text is untouched.
+fn paint_list_folds(
+    ui: &mut egui::Ui,
+    positioned: &PositionedText<'_>,
+    sections: &rustidian::folding::Sections,
+    collapsed: &mut HashSet<String>,
+) {
+    let folds = &sections.1;
+    let output = positioned.output;
+    let rows = &output.galley.rows;
+    if folds.is_empty() || rows.is_empty() {
+        return;
+    }
+    let origin = output.galley_pos.to_vec2();
+    let clip = ui.clip_rect();
+    // A long list has thousands of items: only the rows that reach the screen get a look.
+    let first_row = rows.partition_point(|row| row.max_y() + origin.y < clip.top());
+    let end_row = rows.partition_point(|row| row.min_y() + origin.y <= clip.bottom());
+    if first_row >= end_row {
+        return;
+    }
+    let first_char = match first_row {
+        0 => 0,
+        row => positioned.row_ends[row - 1] + usize::from(rows[row - 1].ends_with_newline),
+    };
+    let last_char = positioned.row_ends[end_row - 1];
+    let pointer = ui.input(|input| input.pointer.hover_pos().unwrap_or_default());
+    let from = folds.partition_point(|fold| fold.marker_chars < first_char);
+    for (index, fold) in folds.iter().enumerate().skip(from) {
+        if fold.marker_chars > last_char {
+            break;
+        }
+        let marker = positioned.at(fold.marker_chars).translate(origin);
+        if marker.height() <= 0.0 {
+            continue;
+        }
+        let row = egui::Rect::from_min_max(
+            egui::pos2(output.response.rect.left(), marker.top()),
+            egui::pos2(output.response.rect.right(), marker.bottom()),
+        );
+        if !row.intersects(clip) {
+            continue;
+        }
+        let folded = collapsed.contains(&fold.key);
+        let rect = egui::Rect::from_center_size(
+            egui::pos2(marker.min.x - 16.0, row.center().y),
+            egui::vec2(16.0, 18.0),
+        );
+        let toggle = ui.interact(
+            rect,
+            output.response.id.with(("list-fold", &fold.key)),
+            egui::Sense::click(),
+        );
+        crate::ui_probe::record(ui.ctx(), format!("edit-listfold:{index}"), rect);
+        if toggle.clicked() {
+            output.response.request_focus();
+            if folded {
+                collapsed.remove(&fold.key);
+            } else {
+                collapsed.insert(fold.key.clone());
+                if let Some(mut state) = TextEditState::load(ui.ctx(), output.response.id)
+                    && state.cursor.char_range().is_some_and(|cursor| {
+                        fold.body_chars.contains(&cursor.primary.index.0)
+                            || cursor.primary.index.0 == fold.body_chars.end && fold.at_eof
+                    })
+                {
+                    state
+                        .cursor
+                        .set_char_range(Some(CCursorRange::one(CCursor::new(fold.line_end_chars))));
+                    state.store(ui.ctx(), output.response.id);
+                }
+            }
+            ui.ctx().request_repaint();
+        }
+        if folded || row.contains(pointer) || toggle.hovered() || toggle.has_focus() {
+            crate::theme::disclosure(ui, if folded { 0.0 } else { 1.0 }, &toggle);
+        }
+        toggle.on_hover_text(if folded {
+            "Expandir item da lista"
+        } else {
+            "Recolher item da lista"
         });
     }
 }

@@ -13,6 +13,7 @@ mod barra_formatacao;
 mod canvas;
 mod convidado;
 mod dividir;
+mod dobrar_listas;
 mod edicao;
 mod editor_ux;
 mod historico;
