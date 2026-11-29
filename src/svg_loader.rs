@@ -16,6 +16,10 @@ use std::{
 /// them and still parses in well under a second, so a hostile or runaway file from a sync, a
 /// third-party vault or the web is cut off before it eats the memory of a reading session.
 const MAX_SVG_BYTES: usize = 10 * 1024 * 1024;
+/// The longest side drawn, in pixels (also what every GPU takes as a texture).
+const MAX_SIDE: f32 = 4096.0;
+/// The most pixels drawn: 16 M pixels are 64 MiB of RGBA, and the draw holds two copies of it.
+const MAX_PIXELS: f32 = 16_000_000.0;
 /// Threads that draw SVGs. Two keep one slow diagram from blocking the badges behind it, and the
 /// page never opens more, whatever the number of images in the note.
 const WORKERS: usize = 2;
@@ -349,13 +353,73 @@ fn expands_too_much(rest: &[u8], entities: &[(&[u8], usize)]) -> bool {
     false
 }
 
+/// The pixels to draw at: what egui's SVG loader would pick for this hint (it reads the natural
+/// size, the hint, and rounds), then cut down, keeping the proportion, to `MAX_SIDE` on the
+/// longer side and `MAX_PIXELS` in all.
+fn drawn_size(natural: egui::Vec2, hint: SizeHint) -> [u32; 2] {
+    let wanted = match hint {
+        SizeHint::Size {
+            width,
+            height,
+            maintain_aspect_ratio,
+        } => {
+            if maintain_aspect_ratio {
+                let mut size = natural * (width as f32 / natural.x);
+                if size.y > height as f32 {
+                    size *= height as f32 / size.y;
+                }
+                size
+            } else {
+                egui::Vec2::new(width as f32, height as f32)
+            }
+        }
+        SizeHint::Height(height) => natural * (height as f32 / natural.y),
+        SizeHint::Width(width) => natural * (width as f32 / natural.x),
+        SizeHint::Scale(scale) => scale.into_inner() * natural,
+    }
+    .round();
+    let finite = |value: f32| {
+        if value.is_finite() {
+            value.max(1.0)
+        } else {
+            1.0
+        }
+    };
+    let (x, y) = (finite(wanted.x), finite(wanted.y));
+    let shrink = (MAX_SIDE / x)
+        .min(MAX_SIDE / y)
+        .min((MAX_PIXELS / (x * y)).sqrt());
+    if shrink < 1.0 {
+        // Rounded down, so the product stays under the cap.
+        [
+            (x * shrink).floor().max(1.0) as u32,
+            (y * shrink).floor().max(1.0) as u32,
+        ]
+    } else {
+        [x as u32, y as u32]
+    }
+}
+
 /// Draws one SVG, or says in Portuguese why not. Runs on a worker.
 fn render(bytes: &[u8], hint: SizeHint) -> Result<egui::ColorImage, String> {
     if let Some(message) = refusal(bytes) {
         return Err(message);
     }
-    egui_extras::image::load_svg_bytes_with_size(bytes, hint, &svg_options())
-        .map_err(|error| format!("SVG inválido: {error}"))
+    // Only the natural size is wanted here, which the text does not change: no fonts, no layout.
+    let natural = usvg::Tree::from_data(bytes, &usvg::Options::default())
+        .map_err(|error| format!("SVG inválido: {error}"))?
+        .size();
+    let [width, height] = drawn_size(egui::Vec2::new(natural.width(), natural.height()), hint);
+    egui_extras::image::load_svg_bytes_with_size(
+        bytes,
+        SizeHint::Size {
+            width,
+            height,
+            maintain_aspect_ratio: false,
+        },
+        &svg_options(),
+    )
+    .map_err(|error| format!("SVG inválido: {error}"))
 }
 
 /// Every SVG the page shows: web badges without an extension, and `.svg` files or addresses.
@@ -774,6 +838,58 @@ mod tests {
         assert!(message.contains("compactado"), "{message}");
     }
 
+    #[test]
+    fn a_huge_size_is_drawn_within_the_pixel_limit_keeping_the_proportion() {
+        const HUGE: u32 = 100_000;
+        let harness = Harness::new();
+        for (name, svg, hint) in [
+            ("quadrado", plain(HUGE, HUGE), SizeHint::default()),
+            ("largo", plain(HUGE, HUGE / 2), SizeHint::default()),
+            // A page that asks for a width far beyond the natural size of a small icon.
+            ("dica", plain(100, 100), SizeHint::Width(6000)),
+        ] {
+            let image = harness
+                .show(name, svg, hint)
+                .unwrap_or_else(|message| panic!("{name}: {message}"));
+            let [width, height] = image.size;
+            assert!(
+                width <= 4096 && height <= 4096 && width * height <= 16_000_000,
+                "{name}: {width}x{height} is over the limit"
+            );
+            let ratio = width as f32 / height as f32;
+            let wanted = if name == "largo" { 2.0 } else { 1.0 };
+            assert!(
+                (ratio - wanted).abs() < 0.01,
+                "{name}: the proportion is kept ({width}x{height})"
+            );
+        }
+    }
+
+    #[test]
+    fn a_size_inside_the_limit_is_drawn_exactly_as_asked() {
+        let harness = Harness::new();
+        let image = harness
+            .show("pequeno", plain(62, 20), SizeHint::default())
+            .unwrap();
+        assert_eq!(image.size, [62, 20]);
+        let image = harness
+            .show("largura", plain(100, 50), SizeHint::Width(512))
+            .unwrap();
+        assert_eq!(image.size, [512, 256]);
+        let image = harness
+            .show(
+                "caixa",
+                plain(100, 50),
+                SizeHint::Size {
+                    width: 256,
+                    height: 256,
+                    maintain_aspect_ratio: true,
+                },
+            )
+            .unwrap();
+        assert_eq!(image.size, [256, 128]);
+    }
+
     const ILLUSTRATOR: &str = "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<!DOCTYPE svg PUBLIC \"-//W3C//DTD SVG 1.1//EN\" \"http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd\" [\n\t<!ENTITY ns_svg \"http://www.w3.org/2000/svg\">\n\t<!ENTITY ns_xlink \"http://www.w3.org/1999/xlink\">\n]>\n<svg version=\"1.1\" xmlns=\"&ns_svg;\" xmlns:xlink=\"&ns_xlink;\" width=\"48\" height=\"24\" viewBox=\"0 0 48 24\"><rect width=\"48\" height=\"24\" fill=\"#cc0000\"/></svg>";
 
     #[test]
@@ -852,6 +968,35 @@ mod tests {
             "<!ENTITY ns_xlink \"&ns_svg;&ns_svg;\">",
         );
         assert!(harness.show("escada", ladder, SizeHint::default()).is_err());
+    }
+
+    #[test]
+    fn the_drawn_size_follows_the_hint_and_never_passes_the_caps() {
+        let natural = egui::Vec2::new(100.0, 50.0);
+        assert_eq!(drawn_size(natural, SizeHint::default()), [100, 50]);
+        assert_eq!(drawn_size(natural, SizeHint::Width(512)), [512, 256]);
+        assert_eq!(drawn_size(natural, SizeHint::Height(100)), [200, 100]);
+        assert_eq!(
+            drawn_size(
+                natural,
+                SizeHint::Size {
+                    width: 300,
+                    height: 60,
+                    maintain_aspect_ratio: false
+                }
+            ),
+            [300, 60]
+        );
+        let huge = egui::Vec2::new(100_000.0, 50_000.0);
+        assert_eq!(drawn_size(huge, SizeHint::default()), [4096, 2048]);
+        let [width, height] = drawn_size(egui::Vec2::new(8000.0, 8000.0), SizeHint::default());
+        assert_eq!([width, height], [4000, 4000]);
+        // Not a number at all (a size of zero, or a hint beyond the float range) still draws.
+        assert_eq!(
+            drawn_size(egui::Vec2::new(0.0, 0.0), SizeHint::Width(10)),
+            [1, 1]
+        );
+        assert!(drawn_size(natural, SizeHint::Width(u32::MAX))[0] <= 4096);
     }
 
     /// Deterministic, no sleeping: the first two jobs wait at a gate that opens only after all
