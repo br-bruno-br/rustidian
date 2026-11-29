@@ -11,6 +11,11 @@ use std::{
     sync::{Arc, Condvar, Mutex, OnceLock},
 };
 
+/// The biggest SVG drawn, in bytes. Real diagrams and badges are tens of KiB; a Mermaid or
+/// Inkscape export with a few embedded images stays under a few MiB. 10 MiB is far above any of
+/// them and still parses in well under a second, so a hostile or runaway file from a sync, a
+/// third-party vault or the web is cut off before it eats the memory of a reading session.
+const MAX_SVG_BYTES: usize = 10 * 1024 * 1024;
 /// Threads that draw SVGs. Two keep one slow diagram from blocking the badges behind it, and the
 /// page never opens more, whatever the number of images in the note.
 const WORKERS: usize = 2;
@@ -170,9 +175,187 @@ fn work(shared: &PoolShared) {
     }
 }
 
-/// Draws one SVG. Runs on a worker.
+/// Why this document is not drawn, or `None` when it may go to the parser. Checked before
+/// anything is parsed, because usvg turns the DTD on and has no limit on the size it reads.
+fn refusal(bytes: &[u8]) -> Option<String> {
+    const MIB: f64 = 1024.0 * 1024.0;
+    if bytes.len() > MAX_SVG_BYTES {
+        return Some(format!(
+            "SVG recusado: o arquivo tem {:.1} MiB e o limite é {} MiB.",
+            bytes.len() as f64 / MIB,
+            MAX_SVG_BYTES / (1024 * 1024)
+        ));
+    }
+    // The parser unzips svgz with no cap, so a few KiB can become gigabytes. Without a
+    // decompressor of our own to count the output, the safe answer is not to open it.
+    if bytes.starts_with(&[0x1f, 0x8b]) {
+        return Some(
+            "SVG recusado: arquivo compactado (svgz) não é aceito; salve o SVG sem compactar."
+                .into(),
+        );
+    }
+    if dtd_is_risky(bytes) {
+        return Some(
+            "SVG recusado: o arquivo usa entidades ou um DTD que podem expandir sem limite (só entidades simples e curtas são aceitas)."
+                .into(),
+        );
+    }
+    None
+}
+
+fn find_ignoring_case(haystack: &[u8], needle: &[u8], from: usize) -> Option<usize> {
+    haystack
+        .get(from..)?
+        .windows(needle.len())
+        .position(|window| window.eq_ignore_ascii_case(needle))
+        .map(|offset| from + offset)
+}
+
+/// Declared entities as (name, length of the value).
+type Entities<'a> = Vec<(&'a [u8], usize)>;
+
+/// Longest value of one entity, and the most entities a doctype may declare.
+const MAX_ENTITY_BYTES: usize = 1024;
+const MAX_ENTITIES: usize = 64;
+
+/// A `<!DOCTYPE` this loader will not hand to the parser. The ones editors write are let through:
+/// no internal subset, or a subset (Illustrator's `<!ENTITY ns_svg "...">`) made only of simple
+/// entities, each a quoted literal of at most `MAX_ENTITY_BYTES` with no `&` or `%` inside, at
+/// most `MAX_ENTITIES` of them. Refused: an entity that mentions another (the billion laughs
+/// ladder), an external one (`SYSTEM`/`PUBLIC`), a parameter one (`%`), any other declaration in
+/// the subset, and a document whose references to simple entities add up past `MAX_SVG_BYTES`
+/// (a short entity used millions of times).
+fn dtd_is_risky(bytes: &[u8]) -> bool {
+    let mut from = 0;
+    while let Some(start) = find_ignoring_case(bytes, b"<!doctype", from) {
+        let (risky, next) = doctype_is_risky(bytes, start + b"<!doctype".len());
+        if risky {
+            return true;
+        }
+        from = next;
+    }
+    false
+}
+
+/// Reads one doctype from just after its keyword; says whether it is refused and where the
+/// document goes on.
+fn doctype_is_risky(bytes: &[u8], mut i: usize) -> (bool, usize) {
+    let mut quote = None;
+    let mut entities: Entities = Vec::new();
+    while i < bytes.len() {
+        let byte = bytes[i];
+        match (quote, byte) {
+            (Some(open), byte) if byte == open => quote = None,
+            (Some(_), _) => {}
+            (None, b'"' | b'\'') => quote = Some(byte),
+            (None, b'[') => {
+                let Some((after, found)) = entity_subset(bytes, i + 1) else {
+                    return (true, bytes.len());
+                };
+                entities.extend(found);
+                if entities.len() > MAX_ENTITIES {
+                    return (true, bytes.len());
+                }
+                i = after;
+                continue;
+            }
+            (None, b'>') => return (expands_too_much(&bytes[i + 1..], &entities), i + 1),
+            _ => {}
+        }
+        i += 1;
+    }
+    (false, bytes.len())
+}
+
+/// The declarations of an internal subset, from just after its `[` to just after its `]`, as
+/// (name, value length). `None` when anything in it is not a simple entity.
+fn entity_subset(bytes: &[u8], mut i: usize) -> Option<(usize, Entities<'_>)> {
+    let skip_space = |mut i: usize| {
+        while bytes.get(i).is_some_and(u8::is_ascii_whitespace) {
+            i += 1;
+        }
+        i
+    };
+    let mut entities = Vec::new();
+    loop {
+        i = skip_space(i);
+        match bytes.get(i)? {
+            b']' => return Some((i + 1, entities)),
+            _ if bytes
+                .get(i..i + 8)
+                .is_some_and(|head| head.eq_ignore_ascii_case(b"<!ENTITY")) => {}
+            _ => return None,
+        }
+        i = skip_space(i + 8);
+        let name_start = i;
+        while bytes.get(i).is_some_and(|&byte| {
+            !byte.is_ascii_whitespace() && !matches!(byte, b'"' | b'\'' | b'>' | b'%')
+        }) {
+            i += 1;
+        }
+        let name = &bytes[name_start..i];
+        if name.is_empty() {
+            return None; // `<!ENTITY % name ...` (a parameter entity) or no name at all
+        }
+        i = skip_space(i);
+        // A literal in quotes; anything else after the name is SYSTEM, PUBLIC or NDATA.
+        let quote = *bytes.get(i).filter(|byte| matches!(byte, b'"' | b'\''))?;
+        let value_start = i + 1;
+        let value_len = bytes[value_start..]
+            .iter()
+            .position(|&byte| byte == quote)?;
+        let value = &bytes[value_start..value_start + value_len];
+        if value_len > MAX_ENTITY_BYTES || value.iter().any(|&byte| matches!(byte, b'&' | b'%')) {
+            return None;
+        }
+        i = skip_space(value_start + value_len + 1);
+        if bytes.get(i) != Some(&b'>') {
+            return None;
+        }
+        i += 1;
+        entities.push((name, value_len));
+        if entities.len() > MAX_ENTITIES {
+            return None;
+        }
+    }
+}
+
+/// Whether the references to the declared entities in the rest of the document, counting the
+/// length of each value, expand past `MAX_SVG_BYTES`. One pass, however many entities there are.
+fn expands_too_much(rest: &[u8], entities: &[(&[u8], usize)]) -> bool {
+    if entities.is_empty() {
+        return false;
+    }
+    let mut expanded = 0usize;
+    let mut at = 0;
+    while let Some(offset) = rest[at..].iter().position(|&byte| byte == b'&') {
+        let name_start = at + offset + 1;
+        let name_end = rest[name_start..]
+            .iter()
+            .take(MAX_ENTITY_BYTES)
+            .position(|&byte| byte == b';');
+        if let Some(length) = name_end
+            && let Some((_, value_len)) = entities
+                .iter()
+                .find(|(name, _)| *name == &rest[name_start..name_start + length])
+        {
+            expanded += value_len;
+            if expanded > MAX_SVG_BYTES {
+                return true;
+            }
+        }
+        at = name_start;
+    }
+    false
+}
+
+/// Draws one SVG, or says in Portuguese why not. Runs on a worker.
 fn render(bytes: &[u8], hint: SizeHint) -> Result<egui::ColorImage, String> {
+    if let Some(message) = refusal(bytes) {
+        return Err(message);
+    }
     egui_extras::image::load_svg_bytes_with_size(bytes, hint, &svg_options())
+        .map_err(|error| format!("SVG inválido: {error}"))
 }
 
 /// Every SVG the page shows: web badges without an extension, and `.svg` files or addresses.
@@ -520,6 +703,157 @@ mod tests {
         )
     }
 
+    #[test]
+    fn the_parser_alone_expands_entities_and_only_stops_at_depth_ten() {
+        // The proof that the loader cannot lean on usvg/roxmltree: usvg turns the DTD on.
+        let ladder = |levels: usize| {
+            let mut dtd = String::from("<!ENTITY e0 \"ab\">");
+            for level in 1..=levels {
+                let before = level - 1;
+                dtd.push_str(&format!("<!ENTITY e{level} \"&e{before};&e{before};\">"));
+            }
+            format!(
+                "<!DOCTYPE svg [{dtd}]><svg xmlns=\"http://www.w3.org/2000/svg\" width=\"10\" height=\"10\"><text>&e{levels};</text></svg>"
+            )
+        };
+        assert!(
+            usvg::Tree::from_str(&ladder(6), &svg_options()).is_ok(),
+            "usvg accepts a document that declares entities and expands them"
+        );
+        assert!(
+            usvg::Tree::from_str(&ladder(12), &svg_options()).is_err(),
+            "its only brake is the reference depth"
+        );
+    }
+
+    #[test]
+    fn a_document_that_declares_entities_is_refused_in_readable_portuguese() {
+        let harness = Harness::new();
+        let bomb = r#"<?xml version="1.0"?><!DOCTYPE svg [<!ENTITY a "lol"><!ENTITY b "&a;&a;&a;&a;&a;&a;&a;&a;&a;&a;"><!ENTITY c "&b;&b;&b;&b;&b;&b;&b;&b;&b;&b;">]><svg xmlns="http://www.w3.org/2000/svg" width="40" height="20"><text x="1" y="10">&c;</text></svg>"#;
+        let message = harness
+            .show("bomba", bomb, SizeHint::default())
+            .expect_err("a document with <!ENTITY> is refused");
+        assert!(
+            message.contains("entidades"),
+            "the message says why, in Portuguese: {message}"
+        );
+        // The ordinary doctype of editors' exports, with no declarations, is still drawn.
+        let ordinary = r#"<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd"><svg xmlns="http://www.w3.org/2000/svg" width="30" height="10"><rect width="30" height="10"/></svg>"#;
+        let image = harness
+            .show("comum", ordinary, SizeHint::default())
+            .expect("a doctype without declarations is fine");
+        assert_eq!(image.size, [30, 10]);
+    }
+
+    #[test]
+    fn an_svg_over_the_byte_limit_is_refused() {
+        let harness = Harness::new();
+        let limit = 10 * 1024 * 1024;
+        let padding = |bytes: usize| format!("<!--{}-->", "x".repeat(bytes));
+        let big = format!("{}{}", plain(20, 20), padding(limit));
+        assert!(big.len() > limit);
+        let message = harness
+            .show("grande", big, SizeHint::default())
+            .expect_err("over the limit");
+        assert!(
+            message.contains("MiB"),
+            "the message gives the limit: {message}"
+        );
+        let fits = format!("{}{}", plain(20, 20), padding(limit - 1000));
+        assert!(fits.len() <= limit);
+        assert!(harness.show("cabe", fits, SizeHint::default()).is_ok());
+    }
+
+    #[test]
+    fn a_compressed_svg_is_refused_because_its_expansion_cannot_be_bounded() {
+        let harness = Harness::new();
+        let gzip = vec![0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 3, 1, 2, 3];
+        let message = harness
+            .show("svgz", gzip, SizeHint::default())
+            .expect_err("gzip is refused");
+        assert!(message.contains("compactado"), "{message}");
+    }
+
+    const ILLUSTRATOR: &str = "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<!DOCTYPE svg PUBLIC \"-//W3C//DTD SVG 1.1//EN\" \"http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd\" [\n\t<!ENTITY ns_svg \"http://www.w3.org/2000/svg\">\n\t<!ENTITY ns_xlink \"http://www.w3.org/1999/xlink\">\n]>\n<svg version=\"1.1\" xmlns=\"&ns_svg;\" xmlns:xlink=\"&ns_xlink;\" width=\"48\" height=\"24\" viewBox=\"0 0 48 24\"><rect width=\"48\" height=\"24\" fill=\"#cc0000\"/></svg>";
+
+    #[test]
+    fn only_entities_that_cannot_blow_up_pass_the_dtd_rule() {
+        let risky = |text: &str| dtd_is_risky(text.as_bytes());
+        assert!(!risky("<svg/>"));
+        assert!(!risky(
+            "<!DOCTYPE svg PUBLIC \"-//W3C//DTD SVG 1.1//EN\" \"http://x/svg11.dtd\"><svg/>"
+        ));
+        // Simple entities, as Illustrator writes them.
+        assert!(!risky(ILLUSTRATOR));
+        assert!(!risky("<!DOCTYPE svg [ <!ENTITY a 'b'> ]><svg>&a;</svg>"));
+        assert!(!risky("<!doctype svg [ ]><svg/>"));
+        // An entity that mentions another one, or a character reference: the ladder.
+        assert!(risky(
+            "<!DOCTYPE svg [ <!ENTITY a \"x\"><!ENTITY b \"&a;&a;\"> ]><svg/>"
+        ));
+        assert!(risky("<!DOCTYPE svg [ <!ENTITY a \"&#38;#38;\"> ]><svg/>"));
+        assert!(risky("<!DOCTYPE svg [ <!ENTITY a \"100%\"> ]><svg/>"));
+        // External and parameter entities, and every other declaration.
+        assert!(risky(
+            "<!DOCTYPE svg [ <!ENTITY a SYSTEM \"file:///etc/passwd\"> ]><svg/>"
+        ));
+        assert!(risky(
+            "<!DOCTYPE svg [ <!ENTITY a PUBLIC \"p\" \"http://x/y\"> ]><svg/>"
+        ));
+        assert!(risky("<!DOCTYPE svg [ <!ENTITY % a \"b\"> ]><svg/>"));
+        assert!(risky("<!DOCTYPE svg [ <!ELEMENT a ANY> ]><svg/>"));
+        // The size of one entity, and how many.
+        let long = "x".repeat(MAX_ENTITY_BYTES);
+        assert!(!risky(&format!(
+            "<!DOCTYPE svg [ <!ENTITY a \"{long}\"> ]><svg/>"
+        )));
+        assert!(risky(&format!(
+            "<!DOCTYPE svg [ <!ENTITY a \"{long}x\"> ]><svg/>"
+        )));
+        let many = |count: usize| {
+            let declarations: String = (0..count)
+                .map(|index| format!("<!ENTITY e{index} \"v\">"))
+                .collect();
+            format!("<!DOCTYPE svg [{declarations}]><svg/>")
+        };
+        assert!(!risky(&many(MAX_ENTITIES)));
+        assert!(risky(&many(MAX_ENTITIES + 1)));
+        // A short entity used so often that the references add up to more than the size limit.
+        let references = "&a;".repeat(MAX_SVG_BYTES / MAX_ENTITY_BYTES + 1);
+        let flood = format!("<!DOCTYPE svg [ <!ENTITY a \"{long}\"> ]><svg>{references}</svg>");
+        assert!(flood.len() < MAX_SVG_BYTES && risky(&flood));
+        // A bracket inside a quoted identifier is not a subset; a fake doctype in a comment
+        // does not hide the real one.
+        assert!(!risky("<!DOCTYPE svg SYSTEM \"a[b\"><svg>[x]</svg>"));
+        assert!(risky(
+            "<!-- <!DOCTYPE x> --><!DOCTYPE svg [ <!ELEMENT a ANY> ]><svg/>"
+        ));
+    }
+
+    #[test]
+    fn an_illustrator_export_with_entities_for_its_namespaces_is_drawn() {
+        let harness = Harness::new();
+        let image = harness
+            .show("illustrator", ILLUSTRATOR, SizeHint::default())
+            .expect("simple entities are accepted");
+        assert_eq!(image.size, [48, 24]);
+        let red = image
+            .pixels
+            .iter()
+            .filter(|pixel| pixel.r() > 150 && pixel.g() < 50)
+            .count();
+        assert!(
+            red > 1000,
+            "the namespace came through the entity ({red} red pixels)"
+        );
+        // The same file with the ladder in place of the namespace entities is refused.
+        let ladder = ILLUSTRATOR.replace(
+            "<!ENTITY ns_xlink \"http://www.w3.org/1999/xlink\">",
+            "<!ENTITY ns_xlink \"&ns_svg;&ns_svg;\">",
+        );
+        assert!(harness.show("escada", ladder, SizeHint::default()).is_err());
+    }
+
     /// Deterministic, no sleeping: the first two jobs wait at a gate that opens only after all
     /// 50 are queued, so the pool has shown its whole behaviour by the time anything finishes.
     #[test]
@@ -582,6 +916,26 @@ mod tests {
             assert_eq!(image.size, [10 + index, 10]);
         }
         assert!(harness.loader.threads_spawned() <= 2);
+    }
+
+    #[test]
+    fn a_refused_svg_stays_in_the_cache_and_forget_makes_it_draw_again() {
+        let harness = Harness::new();
+        let uri = harness.add(
+            "recusado",
+            "<!DOCTYPE svg [<!ENTITY a \"b\"><!ENTITY c \"&a;\">]><svg/>",
+        );
+        let first = harness.settle(&uri, SizeHint::default()).unwrap_err();
+        // Not drawn again: the answer is in the cache at once, with no Pending in between.
+        assert_eq!(harness.poll(&uri, SizeHint::default()), Some(Err(first)));
+        harness.loader.forget(&uri);
+        assert!(
+            harness.poll(&uri, SizeHint::default()).is_none(),
+            "after forget it is queued again"
+        );
+        harness.settle(&uri, SizeHint::default()).unwrap_err();
+        harness.loader.forget_all();
+        assert!(harness.poll(&uri, SizeHint::default()).is_none());
     }
 
     #[test]
