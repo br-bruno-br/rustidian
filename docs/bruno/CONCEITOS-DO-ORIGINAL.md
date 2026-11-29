@@ -36,11 +36,11 @@ Sem merge na main sem o dono pedir.
 | 8 | Filtros no grafo (autor, tipo, pasta; seleção múltipla com busca), sem perder `[[links]]` das propriedades | aprovado pelo dono (29/11) | |
 | 9 | Desenho Excalidraw (`.excalidraw.md` do plugin do Obsidian): primeiro testar com um desenho feito no Obsidian do dono; não regravar a cada traço | aprovado pelo dono (29/11) | |
 | 10 | Recursos novos nossos: o dono escolheu os 12 abaixo (29/11), a partir do levantamento do que já existe | escolhidos | |
-| 11 | Notas recentes (explorador e paleta) | em andamento (worktree `rustidian-conceitos-recentes`) | |
+| 11 | Notas recentes (Ctrl+O com busca vazia e comando "Abrir nota recente") | **feito** (lista no estado do cofre; o app não mexe no workspace.json) | d47c7c4, 2bedbfd |
 | 12 | Meta de palavras do dia na barra de status | em andamento (worktree `rustidian-conceitos-meta`) | |
-| 13 | Modo foco: esconde painéis e abas, linha atual no meio (máquina de escrever) | aprovado (29/11) | |
-| 14 | Dobrar itens de lista com os subitens (como já dobra seção) | em andamento (worktree `rustidian-conceitos-dobrar-listas`) | |
-| 15 | Menu "/" de blocos no começo da linha (título, listas, tarefa, tabela, código, citação) | aprovado (29/11) | |
+| 13 | Modo foco: esconde painéis e abas, linha atual no meio (máquina de escrever) | em andamento (worktree `rustidian-conceitos-foco`) | |
+| 14 | Dobrar itens de lista com os subitens (como já dobra seção) | **feito** | 2945e43, 24cd026 |
+| 15 | Menu "/" de blocos no começo da linha (título, listas, tarefa, tabela, código, citação) | em andamento (worktree `rustidian-conceitos-barra`) | |
 | 16 | Calendário das notas diárias no painel lateral (marca os dias; clicar abre/cria) | aprovado (29/11) | |
 | 17 | Tarefas com data (`📅 AAAA-MM-DD`, formato do plugin Tasks), painel de atrasadas/hoje, aviso do Windows | aprovado (29/11) | |
 | 18 | Substituir no cofre inteiro, com prévia e desfazer | aprovado (29/11) | |
