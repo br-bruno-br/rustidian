@@ -82,6 +82,7 @@ pub fn is_board_command(name: &str) -> bool {
 
 pub const CLOSE_OTHER_TABS: &str = "Close all other tabs";
 pub const OPEN_FILE: &str = "Open file…";
+pub const OPEN_RECENT_NOTE: &str = "Open recent note";
 pub const OPEN_FOLDER: &str = "Open folder…";
 pub const OPEN_FILE_SHORTCUT: &str = "Ctrl+Shift+O";
 pub const OPEN_FOLDER_SHORTCUT: &str = "Ctrl+Alt+O";
@@ -112,6 +113,11 @@ pub const ALL: &[Command] = &[
     Command {
         name: OPEN_FILE,
         shortcut: OPEN_FILE_SHORTCUT,
+        scope: Scope::Global,
+    },
+    Command {
+        name: OPEN_RECENT_NOTE,
+        shortcut: "",
         scope: Scope::Global,
     },
     Command {
@@ -631,6 +637,7 @@ pub fn label(name: &str) -> &str {
         BOARD_TAG_CARD => "Quadro: Etiquetar o cartão selecionado",
         CLOSE_OTHER_TABS => "Fechar todas as outras abas",
         OPEN_FILE => "Abrir arquivo…",
+        OPEN_RECENT_NOTE => "Abrir nota recente",
         OPEN_FOLDER => "Abrir pasta…",
         OPEN_GRAPH => "Visão de grafo: Abrir grafo geral",
         OPEN_LOCAL_GRAPH => "Visão de grafo: Abrir grafo local",
