@@ -30,6 +30,7 @@ mod svg_loader;
 mod syntax;
 mod table_layout;
 mod table_ui;
+mod tasks_ui;
 #[cfg(feature = "agente")]
 mod terminal_ui;
 mod theme;

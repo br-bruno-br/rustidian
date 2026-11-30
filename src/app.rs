@@ -279,6 +279,8 @@ pub struct NotesApp {
     escritor: escritor_ui::Manager,
     file_move: crate::file_move_ui::Manager,
     replace: replace_ui::Substituir,
+    /// A vista das tarefas com data (item 17) e o índice delas.
+    pub(crate) tarefas: crate::tasks_ui::State,
     page_preview: crate::page_preview::Manager,
     pub(crate) graph: crate::graph_ui::Manager,
     pub(crate) canvases: crate::canvas_ui::Manager,
@@ -412,6 +414,7 @@ impl NotesApp {
             escritor: Default::default(),
             file_move: Default::default(),
             replace: Default::default(),
+            tarefas: Default::default(),
             page_preview: Default::default(),
             graph: Default::default(),
             canvases: Default::default(),
@@ -961,6 +964,7 @@ impl NotesApp {
                     if opening {
                         self.file_move = Default::default();
                         self.replace = Default::default();
+                        self.tarefas = Default::default();
                         self.page_preview.close();
                         self.closed_tabs.clear();
                         self.always_update_links = rustidian::paths::read_obsidian::<
@@ -1127,6 +1131,8 @@ impl NotesApp {
                             self.persist_session();
                         }
                     }
+                    // O índice das tarefas com data é refeito a partir deste cofre.
+                    self.tarefas.invalidate();
                     if let Some(vault) = &self.vault {
                         // Só na abertura: uma releitura de fundo (watcher, sync) não pode apagar
                         // o aviso que o usuário acabou de receber no rodapé.
@@ -1218,6 +1224,26 @@ impl NotesApp {
         }
         self.sync_tick(ctx);
         self.historico_tick(ctx);
+        self.tasks_tick(ctx);
+    }
+
+    /// As tarefas com data: lê o que estiver pendente e, ligado o aviso, manda o do dia.
+    fn tasks_tick(&mut self, ctx: &egui::Context) {
+        if self.loading.is_some() || self.loading_root.is_some() {
+            return;
+        }
+        let Some(vault) = &self.vault else {
+            return;
+        };
+        self.tarefas.refresh(vault);
+        if self.editor_preferences.notify_tasks {
+            if let Some(text) = self.tarefas.due_notice() {
+                crate::tasks_ui::send_notice(&text);
+                self.tarefas.notices.push(text);
+            }
+            // O dia pode virar com o app aberto: confere de novo daqui a pouco.
+            ctx.request_repaint_after(Duration::from_secs(60));
+        }
     }
 
     /// Notes edited outside Rustidian, and nothing else, are re-read in place: only their entries
@@ -1266,6 +1292,7 @@ impl NotesApp {
             }
         }
         if !changed.is_empty() {
+            self.tarefas.note_changed(changed.iter().cloned());
             self.graph.invalidate();
             self.search_cache.invalidate();
             self.cache = CommonMarkCache::default();
@@ -2339,6 +2366,7 @@ impl NotesApp {
             || self.open_picker.active()
             || self.vault_manager.open
             || self.workspace_manager.open
+            || self.tarefas.open
             || self.recovery_manager.active()
             || self.escritor.active()
             || self.file_move.active()
@@ -4164,6 +4192,88 @@ impl NotesApp {
         self.focus_editor();
     }
 
+    /// Marca (ou desmarca) uma tarefa da vista de tarefas com data. Nota aberta numa aba: a edição
+    /// vai pela aba, como o clique na caixa do editor, e entra no desfazer e no salvamento
+    /// automático. Nota fechada: lê, marca e salva pelo cofre. `expected` é o texto que a vista
+    /// mostrava; se a tarefa mudou desde então, nada é marcado.
+    fn toggle_dated_task(&mut self, path: &Path, ordinal: usize, expected: &str) {
+        let changed = "A tarefa mudou. A lista foi atualizada com o texto atual.";
+        let still_there = |text: &str| {
+            rustidian::tasks::find(path, text, ordinal)
+                .is_some_and(|task| !task.done && task.text == expected)
+        };
+        if let Some(tab) = self
+            .tabs
+            .iter_mut()
+            .chain(self.card_tabs.iter_mut())
+            .find(|tab| tab.document.path == path)
+        {
+            if !still_there(&tab.document.text)
+                || !rustidian::editor::toggle_task(&mut tab.document.text, ordinal)
+            {
+                let text = tab.document.text.clone();
+                self.tarefas.text_changed(path, &text);
+                self.error = Some(changed.into());
+                return;
+            }
+            tab.edited();
+            let text = tab.document.text.clone();
+            self.tarefas.text_changed(path, &text);
+            return;
+        }
+        let Some(vault) = self.vault.as_mut() else {
+            return;
+        };
+        let mut document = match vault.open_document(path) {
+            Ok(document) => document,
+            Err(error) => {
+                self.error = Some(error);
+                return;
+            }
+        };
+        if !still_there(&document.text)
+            || !rustidian::editor::toggle_task(&mut document.text, ordinal)
+        {
+            self.tarefas.text_changed(path, &document.text);
+            self.error = Some(changed.into());
+            return;
+        }
+        match vault.save(&mut document) {
+            Ok(()) => self.tarefas.text_changed(path, &document.text),
+            Err(error) => self.error = Some(error),
+        }
+    }
+
+    /// Abre a nota da tarefa com a linha dela selecionada.
+    fn open_task_line(&mut self, path: &Path, line: usize) {
+        self.open_note_at(path, false);
+        let Some(tab) = self
+            .tabs
+            .get_mut(self.active)
+            .filter(|tab| tab.document.path == path)
+        else {
+            return;
+        };
+        if matches!(tab.view, View::Read | View::Graph) {
+            tab.set_view(tab.editing_view());
+        }
+        let text = &tab.document.text;
+        let mut start = 0;
+        for _ in 1..line {
+            match text[start..].find('\n') {
+                Some(next) => start += next + 1,
+                None => break,
+            }
+        }
+        let end = text[start..]
+            .find('\n')
+            .map_or(text.len(), |next| start + next);
+        let line_text = text[start..end].trim_end_matches('\r');
+        let first = text[..start].chars().count();
+        self.editor.reveal = Some((tab.id(), first..first + line_text.chars().count()));
+        self.focus_editor();
+    }
+
     fn open_global_graph(&mut self) {
         if self.vault.is_none() || self.view() == View::Graph {
             return;
@@ -4202,6 +4312,7 @@ impl NotesApp {
             || self.loading_root.is_some()
             || self.vault_manager.open
             || self.workspace_manager.open
+            || self.tarefas.open
             || self.recovery_manager.active()
             || self.escritor.active()
             || self.file_move.active()
@@ -4974,6 +5085,7 @@ impl NotesApp {
                 && !self.open_picker.active()
                 && !self.vault_manager.open
                 && !self.workspace_manager.open
+                && !self.tarefas.open
                 && !self.recovery_manager.active()
                 && !self.escritor.active()
                 && !self.file_move.active()
@@ -6037,6 +6149,20 @@ impl NotesApp {
                 }
             }
             if !self.file_move.active() {
+                self.focus_editor();
+            }
+            return;
+        }
+        if self.tarefas.open {
+            if let Some(action) = self.tarefas.show(ctx) {
+                match action {
+                    crate::tasks_ui::Action::Toggle(path, ordinal, text) => {
+                        self.toggle_dated_task(&path, ordinal, &text);
+                    }
+                    crate::tasks_ui::Action::Open(path, line) => self.open_task_line(&path, line),
+                }
+            }
+            if !self.tarefas.open {
                 self.focus_editor();
             }
             return;
@@ -7488,6 +7614,11 @@ impl NotesApp {
             "Go to previous tab" => self.step_tab(true),
             "File recovery: Open local history" => self.open_recovery(true),
             // Histórico H3/H4
+            rustidian::commands::SHOW_TASKS => {
+                if self.vault.is_some() {
+                    self.tarefas.open_panel();
+                }
+            }
             rustidian::commands::UNDO_BRANCHES => self.open_undo_branches(),
             rustidian::commands::FIND_ERASED => self.open_find_erased(),
             rustidian::commands::PASSAGE_HISTORY => self.open_passage_history(),
@@ -8583,6 +8714,7 @@ impl NotesApp {
             || self.open_picker.active()
             || self.vault_manager.open
             || self.workspace_manager.open
+            || self.tarefas.open
             || self.recovery_manager.active()
             || self.escritor.active()
             || self.file_move.active()
@@ -8618,6 +8750,7 @@ impl NotesApp {
             && !self.open_picker.active()
             && !self.vault_manager.open
             && !self.workspace_manager.open
+            && !self.tarefas.open
             && !self.recovery_manager.active()
             && !self.escritor.active()
             && !self.file_move.active()
@@ -8843,6 +8976,7 @@ impl NotesApp {
             && self.loading_root.is_none()
             && !self.vault_manager.open
             && !self.workspace_manager.open
+            && !self.tarefas.open
             && !self.recovery_manager.active()
             && !self.escritor.active()
             && !self.file_move.active()

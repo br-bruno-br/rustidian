@@ -153,6 +153,18 @@ pub fn t(english: &str) -> &str {
         "Table" => "Tabela",
         "Divider" => "Linha divisória",
         "Callout" => "Callout",
+        // Tarefas com data (item 17)
+        "Tasks with dates" => "Tarefas com data",
+        "Overdue" => "Atrasadas",
+        "Next 7 days" => "Próximos 7 dias",
+        "Mark as done" => "Marcar como feita",
+        "No open task with a date until the next 7 days." => {
+            "Nenhuma tarefa aberta com data até os próximos 7 dias."
+        }
+        "Warn about the day's tasks in Windows" => "Avisar tarefas do dia no Windows",
+        "At startup and once a day, a Windows notice tells how many dated tasks are due today or overdue. Off by default." => {
+            "Ao abrir e uma vez por dia, o Windows avisa quantas tarefas com data vencem hoje ou estão atrasadas. Desligado por padrão."
+        }
         other => other,
     }
 }

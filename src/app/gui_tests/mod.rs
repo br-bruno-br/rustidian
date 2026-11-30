@@ -37,6 +37,7 @@ mod recentes;
 mod substituir;
 mod tabela;
 mod tabela_quebra;
+mod tarefas;
 mod ux;
 
 /// Ctrl no Windows/Linux: o egui precisa dos dois marcadores para casar `COMMAND` e `CTRL`.

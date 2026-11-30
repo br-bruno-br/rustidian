@@ -19,6 +19,9 @@ pub(crate) struct EditorPreferences {
     /// As contagens de hoje da meta: zeram quando o dia vira. Vão junto com a sessão do cofre.
     #[serde(default)]
     pub word_goal_day: crate::word_goal::Dia,
+    /// Avisar no Windows as tarefas com data do dia (hoje e atrasadas). Desligado por padrão.
+    #[serde(default)]
+    pub notify_tasks: bool,
 }
 
 impl Default for EditorPreferences {
@@ -33,6 +36,7 @@ impl Default for EditorPreferences {
             spellcheck: true,
             word_goal: 0,
             word_goal_day: crate::word_goal::Dia::default(),
+            notify_tasks: false,
         }
     }
 }
@@ -242,6 +246,20 @@ impl NotesApp {
                     crate::ui_probe::record(ui.ctx(), "settings-word-goal", response.rect);
                     response.changed()
                 },
+            );
+        });
+        ui.add_space(crate::theme::space::XL);
+        ui.strong(rustidian::i18n::t("Tasks with dates"));
+        ui.add_space(crate::theme::space::S);
+        group(ui, |ui| {
+            changed |= toggle(
+                ui,
+                rustidian::i18n::t("Warn about the day's tasks in Windows"),
+                rustidian::i18n::t(
+                    "At startup and once a day, a Windows notice tells how many dated tasks are due today or overdue. Off by default.",
+                ),
+                "settings-notify-tasks",
+                &mut self.editor_preferences.notify_tasks,
             );
         });
         changed
