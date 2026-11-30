@@ -19,6 +19,7 @@ mod editor_ux;
 mod historico;
 mod historico_config;
 mod historico_h3h4;
+mod meta_palavras;
 mod migrados_janela;
 mod multicursor;
 mod navegacao;
