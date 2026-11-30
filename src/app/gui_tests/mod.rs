@@ -13,6 +13,7 @@ mod arrastar_blocos;
 mod barra_formatacao;
 mod calendario;
 mod canvas;
+mod captura;
 mod conflito;
 mod convidado;
 mod dividir;
