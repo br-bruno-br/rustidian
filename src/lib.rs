@@ -42,6 +42,7 @@ pub mod structure;
 pub mod sync;
 pub mod tab;
 pub mod tables;
+pub mod tasks;
 pub mod unlinked;
 #[cfg(all(feature = "agente", not(target_os = "linux")))]
 compile_error!(
