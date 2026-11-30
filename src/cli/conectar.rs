@@ -2,8 +2,10 @@
 //!
 //! Lê o token do `--token-arquivo`, a frase do stdin, e faz o mesmo que o app (`connect_vault`):
 //! baixa a chave embrulhada do servidor e a desembrulha com a frase, o que prova que a frase está
-//! certa. Depois grava a configuração da sync e o token na pasta de estado. A chave K vai só para
-//! o `ArmazemHeadless`, que é memória: some quando o comando termina. Frase errada não grava nada.
+//! certa. Depois grava a configuração da sync (sem segredo) na pasta de estado. A chave K e o token
+//! vão só para o `ArmazemHeadless`, que é memória: somem quando o comando termina. O token NÃO é
+//! guardado em lugar nenhum; o dono o entrega ao serviço pelo `systemd-creds` (as instruções saem
+//! no fim). Frase errada não grava nada.
 
 use std::path::Path;
 
@@ -13,6 +15,7 @@ use crate::sync::connect::{Credentials, Outcome, connect_vault};
 use super::args::Opcoes;
 use super::estado::Estado;
 use super::segredos::ArmazemHeadless;
+use super::token::NOME_DA_CREDENCIAL;
 
 pub(super) fn conectar(
     opcoes: &Opcoes,
@@ -44,7 +47,7 @@ pub(super) fn conectar(
     let aparelho = opcoes.aparelho.clone().unwrap_or_else(default_device_name);
     let frase = ler_frase()?;
 
-    let armazem = ArmazemHeadless::novo(cofre, estado);
+    let armazem = ArmazemHeadless::novo(cofre);
     let resultado = connect_vault(
         &estado.sync,
         &armazem,
@@ -66,8 +69,12 @@ pub(super) fn conectar(
     Ok(format!(
         "Conectado a {servidor} como o aparelho \"{aparelho}\".\n\
          A chave do cofre foi {chave} e não foi guardada em lugar nenhum: o serviço sobe trancado.\n\
-         Suba o serviço (nota servico) e destrave com a frase (nota destravar) a cada reinício.\n\
-         O token do aparelho está em {}; o arquivo \"{arquivo}\" já pode ser apagado.\n",
-        estado.token.display()
+         O token do aparelho também não foi guardado em lugar nenhum. Entregue-o ao serviço pelo systemd:\n\
+         \n\
+         \x20 sudo systemd-creds encrypt --name={NOME_DA_CREDENCIAL} {arquivo} /etc/credstore.encrypted/{NOME_DA_CREDENCIAL}\n\
+         \n\
+         e apague \"{arquivo}\" depois (ele guarda o token em claro). O unit usa\n\
+         LoadCredentialEncrypted={NOME_DA_CREDENCIAL}:/etc/credstore.encrypted/{NOME_DA_CREDENCIAL} (exemplo em packaging/headless/nota.service).\n\
+         Suba o serviço (nota servico) e destrave com a frase (nota destravar) a cada reinício.\n"
     ))
 }

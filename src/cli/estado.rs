@@ -2,11 +2,12 @@
 //!
 //! - `sync.json`: a configuração da sync (servidor, nome do aparelho), sem segredo;
 //! - `sync.redb`: o banco de estado do motor `nota-sync`;
-//! - `token`: o token deste aparelho (o servidor o emitiu). É o único segredo em disco. Sozinho
-//!   ele não lê nada (o conteúdo é cifrado com a chave K, que NUNCA vai para o disco), mas
-//!   permite mexer no que está no servidor; por isso é gravado com permissão 0600 no Linux;
 //! - `controle.json`: a porta TCP do canal de controle e o segredo local (0600), gravados
 //!   pelo serviço enquanto ele roda.
+//!
+//! Nenhum segredo vive aqui: nem K nem o token do aparelho. O token vem do systemd (`token.rs`) e
+//! fica só na memória do serviço. Um arquivo `token` que uma versão antiga deixou nesta pasta é
+//! ignorado (`token_antigo_existe` serve só para avisar).
 //!
 //! Sem `--estado`, a pasta é a do app (`paths::state_file`, uma por cofre); com `--estado <pasta>`
 //! (ou a variável `NOTA_ESTADO`), são esses nomes dentro da pasta dada.
@@ -19,7 +20,8 @@ use crate::sync::config::SyncFiles;
 #[derive(Clone, Debug)]
 pub struct Estado {
     pub sync: SyncFiles,
-    pub token: PathBuf,
+    /// O arquivo `token` de versões antigas. NUNCA é lido; só se avisa que ele existe.
+    token_antigo: PathBuf,
     pub controle: PathBuf,
 }
 
@@ -33,7 +35,8 @@ impl Estado {
         let sem_pasta = || "O sistema não tem pasta de estado; use --estado <pasta>.".to_owned();
         Ok(Self {
             sync: SyncFiles::for_vault(cofre).ok_or_else(sem_pasta)?,
-            token: crate::paths::state_file(cofre, "nota-token", "txt").ok_or_else(sem_pasta)?,
+            token_antigo: crate::paths::state_file(cofre, "nota-token", "txt")
+                .ok_or_else(sem_pasta)?,
             controle: crate::paths::state_file(cofre, "nota-controle", "json")
                 .ok_or_else(sem_pasta)?,
         })
@@ -45,31 +48,14 @@ impl Estado {
                 config: pasta.join("sync.json"),
                 database: pasta.join("sync.redb"),
             },
-            token: pasta.join("token"),
+            token_antigo: pasta.join("token"),
             controle: pasta.join("controle.json"),
         }
     }
 
-    /// O token gravado por `conectar`.
-    pub fn ler_token(&self) -> Result<Option<String>, String> {
-        match std::fs::read_to_string(&self.token) {
-            Ok(texto) => Ok(Some(texto.trim().to_owned()).filter(|t| !t.is_empty())),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(e) => Err(format!("Não foi possível ler o token do aparelho: {e}")),
-        }
-    }
-
-    pub fn gravar_token(&self, token: &str) -> Result<(), String> {
-        gravar_privado(&self.token, token.as_bytes())
-            .map_err(|e| format!("Não foi possível gravar o token do aparelho: {e}"))
-    }
-
-    pub fn apagar_token(&self) -> Result<(), String> {
-        match std::fs::remove_file(&self.token) {
-            Ok(()) => Ok(()),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(e) => Err(format!("Não foi possível apagar o token do aparelho: {e}")),
-        }
+    /// Existe um arquivo `token` antigo (de antes do systemd-creds)? Ele não é lido, só avisado.
+    pub fn token_antigo(&self) -> Option<&Path> {
+        self.token_antigo.is_file().then_some(&*self.token_antigo)
     }
 }
 
@@ -109,15 +95,15 @@ mod testes {
     use super::*;
 
     #[test]
-    fn o_token_vai_e_volta_e_some() {
+    fn um_token_antigo_so_e_avisado_nunca_lido() {
         let pasta = tempfile::tempdir().unwrap();
-        let estado = Estado::em(&pasta.path().join("novo"));
-        assert_eq!(estado.ler_token().unwrap(), None);
-        estado.gravar_token("nst_abc\n").unwrap();
-        assert_eq!(estado.ler_token().unwrap().as_deref(), Some("nst_abc"));
-        estado.apagar_token().unwrap();
-        estado.apagar_token().unwrap();
-        assert_eq!(estado.ler_token().unwrap(), None);
+        let estado = Estado::em(pasta.path());
+        assert_eq!(estado.token_antigo(), None);
+        std::fs::write(pasta.path().join("token"), "nst_antigo").unwrap();
+        assert_eq!(
+            estado.token_antigo(),
+            Some(pasta.path().join("token").as_path())
+        );
     }
 
     #[cfg(unix)]

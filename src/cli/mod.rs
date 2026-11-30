@@ -12,17 +12,18 @@
 //! mesma que o app usa, então o app e o CLI se aquecem um ao outro. Nada é gravado dentro do cofre.
 //!
 //! **Sincronização (H2)**: o aparelho headless é mais um aparelho da sync.
-//! - `conectar` (`conectar.rs`): o primeiro pareamento; grava a config e o token, nunca K.
+//! - `conectar` (`conectar.rs`): o primeiro pareamento; grava só a config, nunca K nem o token.
+//!   No fim, diz como entregar o token ao serviço com `systemd-creds`.
 //! - `servico` (`servico.rs`): o processo de longa duração (systemd). Sobe TRANCADO e vigia a
-//!   pasta; destravado, roda o `SyncRunner` do app.
+//!   pasta; destravado, roda o `SyncRunner` do app. Lê o token de `$CREDENTIALS_DIRECTORY/nota-token`
+//!   ou do `--token-arquivo` (`token.rs`).
 //! - `destravar`, `trancar`, `estado`: clientes do serviço pelo canal de controle (`controle.rs`).
-//! - Em disco, fora do cofre (`estado.rs`): `sync.json`, `sync.redb`, `token` (0600) e
-//!   `controle.json` (0600). Só na memória (`segredos.rs`): a chave K e, por um instante, a frase.
+//! - Em disco, fora do cofre (`estado.rs`): `sync.json`, `sync.redb` e `controle.json` (0600).
+//!   Só na memória (`segredos.rs`): a chave K, o token e, por um instante, a frase.
 //!
-//! Exemplo de unidade do systemd (a H3 acrescenta o HTTP):
-//! `ExecStart=/usr/local/bin/nota servico --cofre /srv/cofre --estado /var/lib/nota`, com
-//! `KillSignal=SIGTERM` (o padrão) e `Restart=on-failure`. Depois de cada início:
-//! `nota destravar --cofre /srv/cofre --estado /var/lib/nota`.
+//! Exemplo completo de unidade do systemd (token por `LoadCredentialEncrypted`, endurecimento,
+//! `Restart=on-failure`, `MemoryMax`): `packaging/headless/nota.service`. Depois de cada início:
+//! `nota destravar --cofre <cofre> --estado <pasta>`.
 
 mod args;
 mod comandos;
@@ -34,6 +35,7 @@ pub mod segredos;
 pub mod servico;
 pub mod sinal;
 mod sincronizacao;
+pub mod token;
 
 use crate::{index_photo::IndexPhoto, vault::Vault};
 use std::path::{Path, PathBuf};

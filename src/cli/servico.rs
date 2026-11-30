@@ -27,6 +27,7 @@ use crate::sync::status::{Phase, SyncStatus};
 
 use super::estado::Estado;
 use super::segredos::ArmazemHeadless;
+use super::token::{OrigemToken, TokenServico};
 
 /// Quanto esperar o ciclo em andamento ao trancar ou sair.
 const ESPERA_AO_PARAR: Duration = Duration::from_secs(5);
@@ -49,6 +50,9 @@ pub struct EstadoServico {
     pub recusados: Vec<String>,
     /// Notas (`.md`) na pasta do cofre.
     pub notas: usize,
+    /// De onde veio o token do aparelho: `systemd` ou `arquivo`. Nunca o valor.
+    #[serde(default)]
+    pub token: String,
 }
 
 #[derive(Default)]
@@ -61,6 +65,8 @@ struct Interno {
 pub struct Servico {
     cofre: PathBuf,
     estado: Estado,
+    /// A origem do token; o valor só está na memória do `armazem`.
+    origem_do_token: OrigemToken,
     armazem: Arc<ArmazemHeadless>,
     gate: Arc<SaveGate>,
     timing: Timing,
@@ -72,8 +78,13 @@ pub struct Servico {
 
 impl Servico {
     /// Prepara o serviço (trancado). Falha se o cofre não é uma pasta ou se `nota conectar` ainda
-    /// não rodou para ele.
-    pub fn novo(cofre: &Path, estado: Estado, timing: Timing) -> Result<Self, String> {
+    /// não rodou para ele. O `token` (do systemd ou do `--token-arquivo`) vai só para a memória.
+    pub fn novo(
+        cofre: &Path,
+        estado: Estado,
+        timing: Timing,
+        token: TokenServico,
+    ) -> Result<Self, String> {
         if !cofre.is_dir() {
             return Err(format!(
                 "O cofre \"{}\" não é uma pasta que existe.",
@@ -81,16 +92,18 @@ impl Servico {
             ));
         }
         let config = SyncConfig::load(&estado.sync.config)?;
-        if !config.connected || estado.ler_token()?.is_none() {
+        if !config.connected {
             return Err(
                 "Este cofre ainda não foi conectado ao servidor: rode \"nota conectar\" antes."
                     .into(),
             );
         }
-        let armazem = Arc::new(ArmazemHeadless::novo(cofre, &estado));
+        let armazem = Arc::new(ArmazemHeadless::novo(cofre));
+        armazem.set(&account(cofre, Secret::Token), token.valor().as_bytes())?;
         Ok(Self {
             cofre: cofre.to_path_buf(),
             estado,
+            origem_do_token: token.origem,
             armazem,
             gate: Arc::new(SaveGate::default()),
             timing,
@@ -131,12 +144,11 @@ impl Servico {
         }
         let config = SyncConfig::load(&self.estado.sync.config).map_err(ConnectError::Local)?;
         let token = self
-            .estado
-            .ler_token()
+            .armazem
+            .get(&account(&self.cofre, Secret::Token))
             .map_err(ConnectError::Local)?
-            .ok_or_else(|| {
-                ConnectError::Local("O token do aparelho sumiu: rode \"nota conectar\".".into())
-            })?;
+            .and_then(|bytes| String::from_utf8(bytes).ok())
+            .ok_or_else(|| ConnectError::Local("O serviço está sem o token do aparelho.".into()))?;
         let mut remoto = RemotoHttp::novo(&Config {
             servidor: config.server,
             token,
@@ -249,6 +261,7 @@ impl Servico {
                 "trancado".into()
             },
             notas: contar_notas(&self.cofre),
+            token: self.origem_do_token.nome().into(),
             ..EstadoServico::default()
         };
         if let Some(status) = status {
@@ -366,14 +379,21 @@ mod testes {
     fn sem_conectar_o_servico_nao_sobe() {
         let cofre = tempfile::tempdir().unwrap();
         let estado = tempfile::tempdir().unwrap();
-        let erro = Servico::novo(cofre.path(), Estado::em(estado.path()), Timing::default())
-            .err()
-            .expect("deveria recusar");
+        let token = || TokenServico::novo("nst_x", OrigemToken::Arquivo).unwrap();
+        let erro = Servico::novo(
+            cofre.path(),
+            Estado::em(estado.path()),
+            Timing::default(),
+            token(),
+        )
+        .err()
+        .expect("deveria recusar");
         assert!(erro.contains("nota conectar"), "{erro}");
         let erro = Servico::novo(
             &cofre.path().join("nao-existe"),
             Estado::em(estado.path()),
             Timing::default(),
+            token(),
         )
         .err()
         .expect("deveria recusar");

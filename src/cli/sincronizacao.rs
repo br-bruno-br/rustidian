@@ -13,6 +13,7 @@ use super::controle::{self, Resposta};
 use super::entrada::apagar;
 use super::estado::Estado;
 use super::servico::{EstadoServico, Servico, rodar};
+use super::token::TokenServico;
 use super::{Contexto, Saida, conectar, sinal, uso_errado};
 
 pub(super) fn executar(
@@ -47,7 +48,7 @@ pub(super) fn executar(
             if comando == Comando::Conectar {
                 conectar::conectar(opcoes, cofre, &estado, contexto.ler_frase)
             } else {
-                servico(cofre, estado, contexto)
+                servico(cofre, estado, opcoes, contexto)
             }
         }
         Comando::Estado => pedir(&estado, "estado", None, opcoes.json, formatar_estado),
@@ -71,8 +72,26 @@ pub(super) fn executar(
     }
 }
 
-fn servico(cofre: &std::path::Path, estado: Estado, contexto: &Contexto) -> Result<String, String> {
-    let servico = Arc::new(Servico::novo(cofre, estado, Timing::default())?);
+fn servico(
+    cofre: &std::path::Path,
+    estado: Estado,
+    opcoes: &Opcoes,
+    contexto: &Contexto,
+) -> Result<String, String> {
+    // O token vem do systemd ($CREDENTIALS_DIRECTORY/nota-token) ou do --token-arquivo; um
+    // `token` antigo da pasta de estado não é lido.
+    let credenciais = std::env::var_os("CREDENTIALS_DIRECTORY").map(PathBuf::from);
+    let token = TokenServico::ler(
+        credenciais.as_deref(),
+        opcoes.token_arquivo.as_deref().map(std::path::Path::new),
+    )?;
+    if let Some(antigo) = estado.token_antigo() {
+        eprintln!(
+            "nota servico: o arquivo \"{}\" é de uma versão antiga e é IGNORADO (o token vem do systemd); apague-o.",
+            antigo.display()
+        );
+    }
+    let servico = Arc::new(Servico::novo(cofre, estado, Timing::default(), token)?);
     if contexto.tratar_sinais {
         sinal::instalar();
     }
@@ -133,6 +152,9 @@ fn formatar_estado(estado: &EstadoServico) -> String {
         "ciclos: {}\nnotas: {}\n",
         estado.ciclos, estado.notas
     ));
+    if !estado.token.is_empty() {
+        saida.push_str(&format!("token: {}\n", estado.token));
+    }
     saida.push_str(&format!("conflitos: {}\n", estado.conflitos.len()));
     for conflito in &estado.conflitos {
         saida.push_str(&format!("  {conflito}\n"));

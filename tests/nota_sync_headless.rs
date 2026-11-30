@@ -18,6 +18,7 @@ use nota_servidor::{ConfigServidor, ServidorLocal, tokens};
 use rustidian::cli::controle::{self, Canal};
 use rustidian::cli::estado::Estado;
 use rustidian::cli::servico::{EstadoServico, Servico, vigiar};
+use rustidian::cli::token::{OrigemToken, TokenServico};
 use rustidian::sync::config::SyncFiles;
 use rustidian::sync::connect::ConnectError;
 use rustidian::sync::connect::{Credentials, Outcome, connect_vault, load_secrets};
@@ -150,6 +151,8 @@ struct Saida {
 fn executavel() -> Command {
     let mut comando = Command::new(env!("CARGO_BIN_EXE_nota"));
     comando.env_remove("NOTA_COFRE");
+    comando.env_remove("NOTA_ESTADO");
+    comando.env_remove("CREDENTIALS_DIRECTORY");
     comando
 }
 
@@ -175,24 +178,25 @@ fn nota(args: &[&str], stdin: &str) -> Saida {
 struct Headless {
     cofre: tempfile::TempDir,
     estado: tempfile::TempDir,
-    fora: tempfile::TempDir,
+    /// Só segura a pasta do arquivo do token até o fim do teste.
+    _fora: tempfile::TempDir,
     token_arquivo: PathBuf,
+    /// O token em claro, só para o teste procurá-lo no disco.
+    token: String,
 }
 
 impl Headless {
     fn novo(servidor: &Servidor) -> Self {
         let fora = tempfile::tempdir().unwrap();
         let token_arquivo = fora.path().join("token.txt");
-        fs::write(
-            &token_arquivo,
-            format!("{}\n", servidor.token("re-servidor")),
-        )
-        .unwrap();
+        let token = servidor.token("re-servidor");
+        fs::write(&token_arquivo, format!("{token}\n")).unwrap();
         Self {
             cofre: tempfile::tempdir().unwrap(),
             estado: tempfile::tempdir().unwrap(),
-            fora,
+            _fora: fora,
             token_arquivo,
+            token,
         }
     }
 
@@ -202,6 +206,36 @@ impl Headless {
 
     fn estado(&self) -> &str {
         self.estado.path().to_str().unwrap()
+    }
+
+    fn token_arquivo(&self) -> &str {
+        self.token_arquivo.to_str().unwrap()
+    }
+
+    /// `nota servico` de verdade, com o token pelo `--token-arquivo` (o jeito do desenvolvimento).
+    fn servico(&self) -> ProcessoServico {
+        self.servico_com(&["--token-arquivo", self.token_arquivo()], None)
+    }
+
+    /// `nota servico` de verdade, com `extra` nos argumentos e, se houver, `CREDENTIALS_DIRECTORY`.
+    fn servico_com(&self, extra: &[&str], credenciais: Option<&Path>) -> ProcessoServico {
+        let mut comando = executavel();
+        comando
+            .args([
+                "servico",
+                "--cofre",
+                self.cofre(),
+                "--estado",
+                self.estado(),
+            ])
+            .args(extra)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        if let Some(pasta) = credenciais {
+            comando.env("CREDENTIALS_DIRECTORY", pasta);
+        }
+        ProcessoServico(comando.spawn().unwrap())
     }
 
     fn conectar(&self, servidor: &Servidor, frase: &str) -> Saida {
@@ -245,9 +279,9 @@ fn contem(palheiro: &[u8], agulha: &[u8]) -> bool {
             .any(|janela| janela == agulha)
 }
 
-/// Procura K (bytes, hex minúsculo e maiúsculo, base64) e a frase em todo arquivo das pastas.
-/// Devolve os arquivos que têm algum dos dois.
-fn vazamentos(pastas: &[&Path], chave: &[u8; 32], frase: &str) -> Vec<String> {
+/// Procura K (bytes, hex minúsculo e maiúsculo, base64), a frase e o token em todo arquivo das
+/// pastas. Devolve os arquivos que têm algum deles.
+fn vazamentos(pastas: &[&Path], chave: &[u8; 32], frase: &str, token: &str) -> Vec<String> {
     use base64::Engine as _;
     let hex: String = chave.iter().map(|b| format!("{b:02x}")).collect();
     let mut agulhas: Vec<(&str, Vec<u8>)> = vec![
@@ -255,6 +289,7 @@ fn vazamentos(pastas: &[&Path], chave: &[u8; 32], frase: &str) -> Vec<String> {
         ("K em hex", hex.clone().into_bytes()),
         ("K em HEX", hex.to_uppercase().into_bytes()),
         ("frase", frase.as_bytes().to_vec()),
+        ("token", token.as_bytes().to_vec()),
     ];
     for motor in [
         base64::engine::general_purpose::STANDARD,
@@ -303,7 +338,7 @@ fn conectar_com_frase_errada_falha_sem_gravar_nada() {
 }
 
 #[test]
-fn conectar_com_a_frase_certa_grava_config_e_token_mas_nao_k_nem_a_frase() {
+fn conectar_grava_a_config_mas_nao_k_nem_a_frase_nem_o_token() {
     let servidor = Servidor::novo();
     let pc = Pc::novo(&servidor);
     let re = Headless::novo(&servidor);
@@ -315,31 +350,33 @@ fn conectar_com_a_frase_certa_grava_config_e_token_mas_nao_k_nem_a_frase() {
         "{}",
         saida.stdout
     );
+    // As instruções para o systemd-creds, com o arquivo de onde o token veio.
+    assert!(
+        saida.stdout.contains(&format!(
+            "sudo systemd-creds encrypt --name=nota-token {} /etc/credstore.encrypted/nota-token",
+            re.token_arquivo()
+        )),
+        "{}",
+        saida.stdout
+    );
+    assert!(saida.stdout.contains("apague"), "{}", saida.stdout);
+    assert!(!saida.stdout.contains(&re.token), "o token não é impresso");
 
-    let token = fs::read_to_string(re.estado.path().join("token")).unwrap();
-    assert!(token.trim().starts_with("nst_") || !token.trim().is_empty());
     let config = fs::read_to_string(re.estado.path().join("sync.json")).unwrap();
     assert!(config.contains(&servidor.url()), "{config}");
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let modo = fs::metadata(re.estado.path().join("token"))
-            .unwrap()
-            .permissions()
-            .mode();
-        assert_eq!(modo & 0o777, 0o600, "o token só para o dono");
-    }
-
-    // Varredura: nem a pasta de estado nem o cofre têm K nem a frase.
-    let achados = vazamentos(&[re.estado.path(), re.cofre.path()], &pc.chave(), FRASE);
-    assert!(achados.is_empty(), "vazou: {achados:?}");
-    // E o token em claro, esse sim, está só no arquivo de estado (e no arquivo de origem).
     assert!(
-        !arquivos(re.cofre.path())
-            .iter()
-            .any(|(_, bytes)| contem(bytes, token.trim().as_bytes()))
+        !re.estado.path().join("token").exists(),
+        "nenhuma cópia do token na pasta de estado"
     );
-    let _ = &re.fora;
+
+    // Varredura: nem a pasta de estado nem o cofre têm K, a frase nem o token.
+    let achados = vazamentos(
+        &[re.estado.path(), re.cofre.path()],
+        &pc.chave(),
+        FRASE,
+        &re.token,
+    );
+    assert!(achados.is_empty(), "vazou: {achados:?}");
 }
 
 #[test]
@@ -371,7 +408,14 @@ fn headless_conectado(servidor: &Servidor) -> (Headless, Servico) {
     let re = Headless::novo(servidor);
     let saida = re.conectar(servidor, FRASE);
     assert_eq!(saida.codigo, 0, "{}", saida.stderr);
-    let servico = Servico::novo(re.cofre.path(), Estado::em(re.estado.path()), rapido()).unwrap();
+    let token = TokenServico::novo(&re.token, OrigemToken::Arquivo).unwrap();
+    let servico = Servico::novo(
+        re.cofre.path(),
+        Estado::em(re.estado.path()),
+        rapido(),
+        token,
+    )
+    .unwrap();
     (re, servico)
 }
 
@@ -420,7 +464,12 @@ fn o_servico_sobe_trancado_recusa_frase_errada_e_com_a_certa_baixa_o_que_o_pc_su
     // Destravado, a pasta de estado e o cofre continuam sem K e sem a frase (o banco da sync
     // e o token já existem aqui).
     assert!(re.estado.path().join("sync.redb").exists());
-    let achados = vazamentos(&[re.estado.path(), re.cofre.path()], &pc.chave(), FRASE);
+    let achados = vazamentos(
+        &[re.estado.path(), re.cofre.path()],
+        &pc.chave(),
+        FRASE,
+        &re.token,
+    );
     assert!(achados.is_empty(), "vazou: {achados:?}");
 
     // Trancar: os ciclos param e K é esquecida. Uma nota nova do PC não chega.
@@ -454,7 +503,12 @@ fn o_servico_sobe_trancado_recusa_frase_errada_e_com_a_certa_baixa_o_que_o_pc_su
         fs::read_to_string(re.cofre.path().join("Notas/depois.md")).unwrap(),
         "depois de trancar"
     );
-    let achados = vazamentos(&[re.estado.path(), re.cofre.path()], &pc.chave(), FRASE);
+    let achados = vazamentos(
+        &[re.estado.path(), re.cofre.path()],
+        &pc.chave(),
+        FRASE,
+        &re.token,
+    );
     assert!(achados.is_empty(), "vazou: {achados:?}");
 }
 
@@ -615,14 +669,7 @@ fn o_processo_nota_servico_sobe_trancado_destrava_pelo_canal_e_tranca() {
     assert_eq!(sem.codigo, 1);
     assert!(sem.stderr.contains("não está rodando"), "{}", sem.stderr);
 
-    let filho = executavel()
-        .args(["servico", "--cofre", re.cofre(), "--estado", re.estado()])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut filho = ProcessoServico(filho);
+    let mut filho = re.servico();
     let controle = re.estado.path().join("controle.json");
     esperar(|| controle.exists().then_some(()));
 
@@ -663,7 +710,12 @@ fn o_processo_nota_servico_sobe_trancado_destrava_pelo_canal_e_tranca() {
     assert_eq!(estado["notas"], 1);
 
     // K e a frase nunca foram para o disco, nem com o serviço destravado.
-    let achados = vazamentos(&[re.estado.path(), re.cofre.path()], &pc.chave(), FRASE);
+    let achados = vazamentos(
+        &[re.estado.path(), re.cofre.path()],
+        &pc.chave(),
+        FRASE,
+        &re.token,
+    );
     assert!(achados.is_empty(), "vazou: {achados:?}");
 
     // Trancar: volta a trancado, o processo continua de pé.
@@ -676,7 +728,12 @@ fn o_processo_nota_servico_sobe_trancado_destrava_pelo_canal_e_tranca() {
     );
     let (_, estado, _) = json(&["estado", "--json"], "");
     assert_eq!(estado["fase"], "trancado");
-    let achados = vazamentos(&[re.estado.path(), re.cofre.path()], &pc.chave(), FRASE);
+    let achados = vazamentos(
+        &[re.estado.path(), re.cofre.path()],
+        &pc.chave(),
+        FRASE,
+        &re.token,
+    );
     assert!(achados.is_empty(), "vazou: {achados:?}");
 }
 
@@ -685,12 +742,13 @@ fn a_varredura_acha_o_que_procura() {
     // A prova de que K e a frase não estão no disco só vale se a varredura enxerga um vazamento.
     let pasta = tempfile::tempdir().unwrap();
     let chave = [0xAB_u8; 32];
-    assert!(vazamentos(&[pasta.path()], &chave, FRASE).is_empty());
+    assert!(vazamentos(&[pasta.path()], &chave, FRASE, "nst_xyz").is_empty());
     fs::write(pasta.path().join("a"), chave).unwrap();
     fs::write(pasta.path().join("b"), "abab".repeat(16)).unwrap();
     fs::write(pasta.path().join("c"), format!("x {FRASE} y")).unwrap();
-    let achados = vazamentos(&[pasta.path()], &chave, FRASE);
-    assert_eq!(achados.len(), 3, "{achados:?}");
+    fs::write(pasta.path().join("d"), "token=nst_xyz\n").unwrap();
+    let achados = vazamentos(&[pasta.path()], &chave, FRASE, "nst_xyz");
+    assert_eq!(achados.len(), 4, "{achados:?}");
 }
 
 #[test]
@@ -699,25 +757,34 @@ fn o_servico_nao_sobe_sem_conectar_e_nao_sobe_dois() {
     let _pc = Pc::novo(&servidor);
     let re = Headless::novo(&servidor);
     let sem = nota(
-        &["servico", "--cofre", re.cofre(), "--estado", re.estado()],
+        &[
+            "servico",
+            "--cofre",
+            re.cofre(),
+            "--estado",
+            re.estado(),
+            "--token-arquivo",
+            re.token_arquivo(),
+        ],
         "",
     );
     assert_eq!(sem.codigo, 1);
     assert!(sem.stderr.contains("nota conectar"), "{}", sem.stderr);
 
     assert_eq!(re.conectar(&servidor, FRASE).codigo, 0);
-    let primeiro = executavel()
-        .args(["servico", "--cofre", re.cofre(), "--estado", re.estado()])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let _primeiro = ProcessoServico(primeiro);
+    let _primeiro = re.servico();
     let controle = re.estado.path().join("controle.json");
     esperar(|| controle.exists().then_some(()));
     let segundo = nota(
-        &["servico", "--cofre", re.cofre(), "--estado", re.estado()],
+        &[
+            "servico",
+            "--cofre",
+            re.cofre(),
+            "--estado",
+            re.estado(),
+            "--token-arquivo",
+            re.token_arquivo(),
+        ],
         "",
     );
     assert_eq!(segundo.codigo, 1);
@@ -741,13 +808,7 @@ fn sigterm_faz_o_servico_sair_limpo() {
     let _pc = Pc::novo(&servidor);
     let re = Headless::novo(&servidor);
     assert_eq!(re.conectar(&servidor, FRASE).codigo, 0);
-    let mut filho = executavel()
-        .args(["servico", "--cofre", re.cofre(), "--estado", re.estado()])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
+    let mut filho = re.servico().0;
     let controle = re.estado.path().join("controle.json");
     esperar(|| controle.exists().then_some(()));
     // Destravado também, para provar que sair com a sync ligada não trava.
@@ -767,4 +828,171 @@ fn sigterm_faz_o_servico_sair_limpo() {
     let codigo = esperar(|| filho.try_wait().unwrap());
     assert!(codigo.success(), "saiu com {codigo:?}");
     assert!(!controle.exists(), "o arquivo de controle foi apagado");
+}
+
+/// Pasta de credenciais como o systemd monta: um arquivo `nota-token` (com quebra de linha no fim).
+fn pasta_de_credenciais(token: &str) -> tempfile::TempDir {
+    let pasta = tempfile::tempdir().unwrap();
+    fs::write(pasta.path().join("nota-token"), format!("{token}\n")).unwrap();
+    pasta
+}
+
+/// Espera o serviço subir e devolve `estado --json` dele.
+fn estado_json(re: &Headless, filho: &mut ProcessoServico) -> serde_json::Value {
+    let controle = re.estado.path().join("controle.json");
+    esperar(|| {
+        assert!(
+            filho.0.try_wait().unwrap().is_none(),
+            "o serviço saiu antes de subir"
+        );
+        controle.exists().then_some(())
+    });
+    let saida = nota(
+        &[
+            "estado",
+            "--json",
+            "--cofre",
+            re.cofre(),
+            "--estado",
+            re.estado(),
+        ],
+        "",
+    );
+    assert_eq!(saida.codigo, 0, "{}", saida.stderr);
+    serde_json::from_str(&saida.stdout).unwrap()
+}
+
+#[test]
+fn o_servico_le_o_token_de_credentials_directory_e_o_estado_diz_a_origem() {
+    let servidor = Servidor::novo();
+    let pc = Pc::novo(&servidor);
+    pc.escrever("do-pc.md", "do pc");
+    pc.sincronizar();
+    let re = Headless::novo(&servidor);
+    assert_eq!(re.conectar(&servidor, FRASE).codigo, 0);
+    // O token só existe na pasta de credenciais (e no arquivo de origem, que o teste NÃO passa).
+    let credenciais = pasta_de_credenciais(&re.token);
+
+    let mut filho = re.servico_com(&[], Some(credenciais.path()));
+    let estado = estado_json(&re, &mut filho);
+    assert_eq!(estado["token"], "systemd");
+    assert!(!estado.to_string().contains(&re.token), "{estado}");
+    let texto = nota(
+        &["estado", "--cofre", re.cofre(), "--estado", re.estado()],
+        "",
+    );
+    assert!(texto.stdout.contains("systemd"), "{}", texto.stdout);
+    assert!(!texto.stdout.contains(&re.token));
+
+    // E o token serve: destrava e baixa a nota do PC.
+    let saida = nota(
+        &["destravar", "--cofre", re.cofre(), "--estado", re.estado()],
+        &format!("{FRASE}\n"),
+    );
+    assert_eq!(saida.codigo, 0, "{}", saida.stderr);
+    assert_eq!(
+        esperar(|| fs::read_to_string(re.cofre.path().join("do-pc.md")).ok()),
+        "do pc"
+    );
+    let achados = vazamentos(
+        &[re.estado.path(), re.cofre.path()],
+        &pc.chave(),
+        FRASE,
+        &re.token,
+    );
+    assert!(achados.is_empty(), "vazou: {achados:?}");
+}
+
+#[test]
+fn credentials_directory_vale_mais_que_o_token_arquivo() {
+    let servidor = Servidor::novo();
+    let _pc = Pc::novo(&servidor);
+    let re = Headless::novo(&servidor);
+    assert_eq!(re.conectar(&servidor, FRASE).codigo, 0);
+    let credenciais = pasta_de_credenciais(&re.token);
+    let mut filho = re.servico_com(
+        &["--token-arquivo", re.token_arquivo()],
+        Some(credenciais.path()),
+    );
+    assert_eq!(estado_json(&re, &mut filho)["token"], "systemd");
+}
+
+#[test]
+fn o_servico_com_token_arquivo_diz_arquivo() {
+    let servidor = Servidor::novo();
+    let _pc = Pc::novo(&servidor);
+    let re = Headless::novo(&servidor);
+    assert_eq!(re.conectar(&servidor, FRASE).codigo, 0);
+    let mut filho = re.servico();
+    let estado = estado_json(&re, &mut filho);
+    assert_eq!(estado["token"], "arquivo");
+    assert!(!estado.to_string().contains(&re.token), "{estado}");
+}
+
+#[test]
+fn sem_token_o_servico_da_erro_claro_e_ignora_um_token_antigo_na_pasta_de_estado() {
+    let servidor = Servidor::novo();
+    let _pc = Pc::novo(&servidor);
+    let re = Headless::novo(&servidor);
+    assert_eq!(re.conectar(&servidor, FRASE).codigo, 0);
+    // Um `token` de uma versão antiga, com um token válido: tem de ser ignorado.
+    fs::write(re.estado.path().join("token"), &re.token).unwrap();
+
+    let saida = nota(
+        &["servico", "--cofre", re.cofre(), "--estado", re.estado()],
+        "",
+    );
+    assert_eq!(saida.codigo, 1, "{}", saida.stderr);
+    assert!(
+        saida.stderr.contains(
+            "Sem token: rode pelo systemd com LoadCredentialEncrypted=nota-token, ou passe --token-arquivo"
+        ),
+        "{}",
+        saida.stderr
+    );
+    assert!(
+        !re.estado.path().join("controle.json").exists(),
+        "o serviço não subiu"
+    );
+    // Uma pasta de credenciais sem o `nota-token` também não vale.
+    let vazia = tempfile::tempdir().unwrap();
+    let saida = executavel()
+        .args(["servico", "--cofre", re.cofre(), "--estado", re.estado()])
+        .env("CREDENTIALS_DIRECTORY", vazia.path())
+        .output()
+        .unwrap();
+    assert_eq!(saida.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&saida.stderr).contains("Sem token"));
+}
+
+#[test]
+fn token_vazio_ou_arquivo_que_nao_existe_e_erro() {
+    let servidor = Servidor::novo();
+    let re = Headless::novo(&servidor);
+    let vazia = pasta_de_credenciais("   ");
+    let saida = executavel()
+        .args(["servico", "--cofre", re.cofre(), "--estado", re.estado()])
+        .env("CREDENTIALS_DIRECTORY", vazia.path())
+        .output()
+        .unwrap();
+    assert_eq!(saida.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&saida.stderr).contains("vazio"));
+    let saida = nota(
+        &[
+            "servico",
+            "--cofre",
+            re.cofre(),
+            "--estado",
+            re.estado(),
+            "--token-arquivo",
+            "/nao/existe/token",
+        ],
+        "",
+    );
+    assert_eq!(saida.codigo, 1);
+    assert!(
+        saida.stderr.contains("/nao/existe/token"),
+        "{}",
+        saida.stderr
+    );
 }

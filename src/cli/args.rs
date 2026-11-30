@@ -19,9 +19,12 @@ Comandos:
 
 Sincronização (o aparelho headless; a chave do cofre só fica na memória do serviço):
   conectar             primeiro pareamento: --servidor <URL> --token-arquivo <arquivo> [--aparelho <nome>];
-                       lê a frase-senha do stdin, prova que ela abre a chave e NÃO guarda a chave
+                       lê a frase-senha do stdin, prova que ela abre a chave e NÃO guarda a chave nem
+                       o token (diz como entregar o token ao serviço com systemd-creds)
   servico              o processo de longa duração (systemd): sobe trancado, destrava pelo canal local,
-                       sincroniza e vigia a pasta; sai limpo com SIGTERM ou Ctrl+C
+                       sincroniza e vigia a pasta; sai limpo com SIGTERM ou Ctrl+C.
+                       O token vem de $CREDENTIALS_DIRECTORY/nota-token (LoadCredentialEncrypted=
+                       nota-token no unit) ou, para teste, de --token-arquivo
   destravar            lê a frase-senha do stdin e a manda ao serviço, que guarda a chave na memória
   trancar              o serviço esquece a chave e para de sincronizar
   estado               trancado ou destravado, último ciclo, erros, conflitos e número de notas (--json)
@@ -34,7 +37,8 @@ Opções:
   --tag <T>            listar: só as notas com essa tag (a tag pai inclui as filhas)
   --estado <pasta>     a pasta de estado da sincronização (ou NOTA_ESTADO); sem ela, a do app
   --servidor <URL>     conectar: o endereço do servidor de sincronização
-  --token-arquivo <F>  conectar: o arquivo com o token deste aparelho (emitido pelo servidor)
+  --token-arquivo <F>  conectar: o arquivo com o token deste aparelho (emitido pelo servidor);
+                       servico: o token, quando não há CREDENTIALS_DIRECTORY (teste e desenvolvimento)
   --aparelho <nome>    conectar: o nome deste aparelho nas cópias de conflito (padrão: o do computador)
   --sem-foto           não lê nem grava a foto do índice
   --verboso            mostra no stderr o que o índice fez (notas lidas e reaproveitadas)
@@ -182,14 +186,14 @@ pub fn interpretar(args: &[String]) -> Result<Pedido, String> {
         if !texto.is_empty() {
             return Err(format!("O comando {nome} não recebe texto."));
         }
-        if comando != Comando::Conectar
-            && (opcoes.servidor.is_some()
-                || opcoes.token_arquivo.is_some()
-                || opcoes.aparelho.is_some())
+        if comando != Comando::Conectar && (opcoes.servidor.is_some() || opcoes.aparelho.is_some())
         {
-            return Err(
-                "--servidor, --token-arquivo e --aparelho só valem para o comando conectar.".into(),
-            );
+            return Err("--servidor e --aparelho só valem para o comando conectar.".into());
+        }
+        if !matches!(comando, Comando::Conectar | Comando::Servico)
+            && opcoes.token_arquivo.is_some()
+        {
+            return Err("--token-arquivo só vale para os comandos conectar e servico.".into());
         }
         if opcoes.pasta.is_some() || opcoes.tag.is_some() || opcoes.limite.is_some() {
             return Err(
@@ -289,6 +293,7 @@ mod testes {
         assert_eq!(opcoes.aparelho.as_deref(), Some("re"));
         for (texto, esperado) in [
             ("servico", Comando::Servico),
+            ("servico --token-arquivo /t", Comando::Servico),
             ("destravar", Comando::Destravar),
             ("trancar", Comando::Trancar),
             ("estado --json", Comando::Estado),
@@ -321,6 +326,8 @@ mod testes {
             "estado agora",
             "conectar x",
             "estado --servidor http://x",
+            "estado --token-arquivo /t",
+            "destravar --token-arquivo /t",
             "buscar x --estado /e",
             "estado --limite 2",
         ] {
