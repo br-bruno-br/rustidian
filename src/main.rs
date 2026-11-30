@@ -36,6 +36,7 @@ mod title_ui;
 mod ui_probe;
 mod vault_manager;
 mod window;
+mod word_goal;
 mod workspace_ui;
 
 use rustidian::vaults::resolve_input;
