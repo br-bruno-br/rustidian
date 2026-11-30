@@ -1,4 +1,5 @@
 mod app;
+mod block_drag_ui;
 mod calendar_ui;
 mod callout_ui;
 mod canvas_library;

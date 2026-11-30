@@ -208,6 +208,8 @@ pub fn t(english: &str) -> &str {
         "October" => "Outubro",
         "November" => "Novembro",
         "December" => "Dezembro",
+        // Alça de arrastar blocos (item 19)
+        "Drag block" => "Arrastar bloco",
         other => other,
     }
 }
