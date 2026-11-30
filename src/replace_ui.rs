@@ -149,7 +149,7 @@ impl Substituir {
                     .auto_shrink([false, true])
                     .show(ui, |ui| {
                         // Linhas coladas ao nome da nota: o respiro é entre uma nota e outra.
-                        ui.spacing_mut().item_spacing.y = 2.0;
+                        ui.spacing_mut().item_spacing.y = crate::theme::space::XS / 2.0;
                         for note in &mut review.plan.notes {
                             note_block(ui, note, dark);
                         }
@@ -251,7 +251,7 @@ fn note_block(ui: &mut egui::Ui, note: &mut NotePlan, dark: bool) {
     });
     if let Some(reason) = &note.blocked {
         ui.horizontal(|ui| {
-            ui.add_space(26.0);
+            ui.add_space(crate::theme::space::XL);
             ui.label(
                 RichText::new(reason)
                     .size(11.0)
@@ -261,7 +261,7 @@ fn note_block(ui: &mut egui::Ui, note: &mut NotePlan, dark: bool) {
     }
     for line in note.lines.iter().take(LINHAS_POR_NOTA) {
         ui.horizontal(|ui| {
-            ui.add_space(26.0);
+            ui.add_space(crate::theme::space::XL);
             ui.label(
                 RichText::new(format!("{:>4}", line.number))
                     .monospace()
@@ -277,7 +277,7 @@ fn note_block(ui: &mut egui::Ui, note: &mut NotePlan, dark: bool) {
     }
     if note.lines.len() > LINHAS_POR_NOTA {
         ui.horizontal(|ui| {
-            ui.add_space(26.0);
+            ui.add_space(crate::theme::space::XL);
             ui.label(
                 RichText::new(txt::linhas_a_mais(note.lines.len() - LINHAS_POR_NOTA))
                     .size(11.0)
