@@ -68,12 +68,32 @@ pub fn executar(args: &[String], cofre_do_ambiente: Option<PathBuf>) -> Saida {
     else {
         return uso_errado("Informe o cofre com --cofre <pasta> ou com a variável NOTA_COFRE.");
     };
-    // A foto do índice entra no commit B.
-    let vault = match abrir(&cofre, IndexPhoto::Off) {
+    let foto = if opcoes.sem_foto {
+        IndexPhoto::Off
+    } else {
+        IndexPhoto::Auto
+    };
+    let vault = match abrir(&cofre, foto) {
         Ok(vault) => vault,
         Err(mensagem) => return uso_errado(&mensagem),
     };
-    let stderr = String::new();
+    let mut stderr = String::new();
+    if opcoes.verboso {
+        let foto = vault.photo;
+        stderr = format!(
+            "índice: {} notas, {} da foto, {} lidas, {} removidas, foto {} ({} ms)\n",
+            vault.notes.len(),
+            foto.reused,
+            foto.read,
+            foto.gone,
+            if foto.written {
+                "gravada"
+            } else {
+                "não gravada"
+            },
+            vault.index_time.as_millis(),
+        );
+    }
     match comandos::executar(comando, &texto, &opcoes, &vault) {
         Ok(stdout) => Saida {
             codigo: 0,

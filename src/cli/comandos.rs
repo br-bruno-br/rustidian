@@ -12,10 +12,14 @@
 use super::{Comando, Falha, Opcoes};
 use crate::{
     paths::slashed,
-    vault::{Note, Vault},
+    query,
+    vault::{LinkedMention, Note, Vault},
 };
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
+
+/// Quantos resultados `buscar` mostra quando não há `--limite`.
+const LIMITE_BUSCA: usize = 50;
 
 /// Uma linha do resultado: como sai em texto e como sai em JSON.
 struct Item {
@@ -32,10 +36,24 @@ pub(super) fn executar(
     match comando {
         Comando::Ler => ler(vault, texto, opcoes.json),
         Comando::Listar => listar(vault, opcoes),
-        // Chegam no próximo commit (B): buscar, backlinks, menções e consulta.
-        Comando::Buscar | Comando::Backlinks | Comando::Mencoes | Comando::Consulta => {
-            Err(Falha::nada("Este comando ainda não está pronto."))
+        Comando::Buscar => buscar(vault, texto, opcoes),
+        Comando::Backlinks => {
+            let nota = achar_nota(vault, texto, true)?;
+            lista_de_mencoes(
+                vault.backlink_mentions(&nota, &[]),
+                opcoes,
+                format!("Nenhuma nota linka para \"{texto}\"."),
+            )
         }
+        Comando::Mencoes => {
+            let nota = achar_nota(vault, texto, true)?;
+            lista_de_mencoes(
+                vault.unlinked_mentions(&nota, &[]),
+                opcoes,
+                format!("Nenhuma menção sem link a \"{texto}\"."),
+            )
+        }
+        Comando::Consulta => consulta(vault, texto, opcoes),
     }
 }
 
@@ -158,4 +176,81 @@ fn item_da_nota(nota: &Note) -> Item {
         texto: slashed(&nota.path),
         json: dados_da_nota(nota),
     }
+}
+
+fn buscar(vault: &Vault, texto: &str, opcoes: &Opcoes) -> Result<String, Falha> {
+    // O mesmo `Cache` da barra de busca do app: acerta, ordena (nome com o termo primeiro).
+    let mut cache = query::Cache::default();
+    cache.update(texto, vault);
+    if let Some(erro) = cache.error {
+        return Err(Falha::Uso(erro));
+    }
+    let itens = cache
+        .paths
+        .iter()
+        .take(opcoes.limite.unwrap_or(LIMITE_BUSCA))
+        .filter_map(|caminho| vault.note(caminho))
+        .map(|nota| {
+            let caminho = slashed(&nota.path);
+            // A primeira linha com um termo, como o app mostra o trecho; uma nota achada só
+            // pela tag, pelo caminho ou por uma propriedade não tem linha.
+            let achado = nota
+                .text
+                .lines()
+                .enumerate()
+                .find_map(|(indice, linha)| {
+                    query::snippet(linha, texto).map(|(trecho, _)| (indice + 1, trecho))
+                });
+            match achado {
+                Some((linha, trecho)) => Item {
+                    texto: format!("{caminho}:{linha}: {trecho}"),
+                    json: json!({ "caminho": caminho, "titulo": nota.title(), "linha": linha, "trecho": trecho }),
+                },
+                None => Item {
+                    texto: caminho.clone(),
+                    json: json!({ "caminho": caminho, "titulo": nota.title(), "linha": null, "trecho": null }),
+                },
+            }
+        })
+        .collect();
+    emitir(
+        itens,
+        opcoes.json,
+        format!("Nada encontrado para \"{texto}\"."),
+    )
+}
+
+fn consulta(vault: &Vault, expressao: &str, opcoes: &Opcoes) -> Result<String, Falha> {
+    let achadas = vault.query(expressao).map_err(Falha::Uso)?;
+    let itens = achadas
+        .into_iter()
+        .take(opcoes.limite.unwrap_or(usize::MAX))
+        .map(item_da_nota)
+        .collect();
+    emitir(
+        itens,
+        opcoes.json,
+        format!("Nenhuma nota casa com \"{expressao}\"."),
+    )
+}
+
+/// `backlinks` e `mencoes`: a nota de origem, a linha e o trecho em volta.
+fn lista_de_mencoes(
+    mencoes: Vec<LinkedMention>,
+    opcoes: &Opcoes,
+    vazio: String,
+) -> Result<String, Falha> {
+    let itens = mencoes
+        .into_iter()
+        .take(opcoes.limite.unwrap_or(usize::MAX))
+        .map(|mencao| {
+            let origem = slashed(&mencao.path);
+            let trecho = format!("{}{}{}", mencao.before, mencao.link, mencao.after);
+            Item {
+                texto: format!("{origem}:{}: {trecho}", mencao.line),
+                json: json!({ "origem": origem, "linha": mencao.line, "trecho": trecho, "link": mencao.link }),
+            }
+        })
+        .collect();
+    emitir(itens, opcoes.json, vazio)
 }
