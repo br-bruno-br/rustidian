@@ -196,6 +196,54 @@ impl Config {
         Ok(path)
     }
 
+    /// A data que o alvo de um link diz quando segue o formato da nota diária configurada. Só
+    /// vale se o formato escreve de volta exatamente o alvo (sem alias, âncora ou `.md`): então
+    /// o nome que `create_daily` daria a essa data é o próprio alvo.
+    pub fn daily_date(&self, target: &str) -> Option<NaiveDate> {
+        let format = self.daily.format.trim();
+        if format.is_empty() {
+            return None;
+        }
+        let target = target.split('|').next()?.split('#').next()?.trim();
+        let target = target.strip_suffix(".md").unwrap_or(target);
+        let (pattern, fields) = daily_pattern(format)?;
+        let captures = pattern.captures(target)?;
+        let (mut year, mut month, mut day) = (None, None, None);
+        for (index, field) in fields.iter().enumerate() {
+            let value: i32 = captures.get(index + 1)?.as_str().parse().ok()?;
+            match field {
+                Campo::Ano(2) => year = Some(2000 + value),
+                Campo::Ano(_) => year = Some(value),
+                Campo::Mes => month = u32::try_from(value).ok(),
+                Campo::Dia => day = u32::try_from(value).ok(),
+            }
+        }
+        let date = NaiveDate::from_ymd_opt(year?, month?, day?)?;
+        (moment_format(noon(date)?, format, "YYYY-MM-DD") == target).then_some(date)
+    }
+
+    /// Como `daily_date`, mas só quando o cofre tem as notas diárias configuradas
+    /// (`daily_settings_saved`), a pasta das diárias existe (ou é a raiz) e nenhuma nota do cofre
+    /// tem esse nome: uma nota já existente, em qualquer pasta, não é link quebrado.
+    pub fn daily_link_date(&self, vault: &Vault, target: &str) -> Option<NaiveDate> {
+        if !daily_settings_saved(&vault.root) {
+            return None;
+        }
+        let folder = relative(&self.daily.folder, true).ok()?;
+        if !folder.as_os_str().is_empty() && !vault.folders.contains(&folder) {
+            return None;
+        }
+        let date = self.daily_date(target)?;
+        let stem = moment_format(noon(date)?, self.daily.format.trim(), "YYYY-MM-DD");
+        let file = format!("{stem}.md");
+        let name = Path::new(&file).file_name()?;
+        (!vault
+            .notes
+            .iter()
+            .any(|note| note.path.file_name() == Some(name)))
+        .then_some(date)
+    }
+
     pub fn create_unique(&self, vault: &mut Vault, now: DateTime<FixedOffset>) -> Result<PathBuf> {
         loop {
             let path = self.unique_path(vault, now)?;
@@ -268,6 +316,89 @@ pub fn random_note(vault: &Vault) -> Option<PathBuf> {
             .nth(fastrand::usize(..count))
             .map(|note| note.path.clone())
     }
+}
+
+/// O mesmo instante do relógio de `now` (hora, minuto, segundo e fuso), no dia `date`: a diária
+/// de um link recebe a data do link, e a hora de agora.
+pub fn on_date(now: DateTime<FixedOffset>, date: NaiveDate) -> Option<DateTime<FixedOffset>> {
+    date.and_time(now.time())
+        .and_local_timezone(*now.offset())
+        .single()
+}
+
+/// Diz se o cofre tem as notas diárias configuradas: o `.obsidian/daily-notes.json` que o Obsidian
+/// grava ao configurar o plugin. Lê o arquivo como a importação (`paths::read_obsidian`, sem
+/// seguir links); arquivo ausente, ligado ou ilegível não conta como configurado.
+pub fn daily_settings_saved(root: &Path) -> bool {
+    let file = root.join(".obsidian").join("daily-notes.json");
+    let plain_file = std::fs::symlink_metadata(&file)
+        .is_ok_and(|meta| meta.is_file() && !meta.file_type().is_symlink());
+    plain_file && crate::paths::read_obsidian::<Daily>(root, "daily-notes.json").is_ok()
+}
+
+/// Campo de data que o formato da diária preenche ao ser lido.
+#[derive(Clone, Copy)]
+enum Campo {
+    /// Ano com 4 dígitos (`YYYY`) ou com 2 (`YY`, lido como 20xx).
+    Ano(u8),
+    Mes,
+    Dia,
+}
+
+/// Tokens numéricos do formato da diária: o campo de data e o grupo da regex de cada um.
+const CAMPOS: &[(&str, Campo, &str)] = &[
+    ("YYYY", Campo::Ano(4), "([0-9]{4})"),
+    ("YY", Campo::Ano(2), "([0-9]{2})"),
+    ("MM", Campo::Mes, "([0-9]{2})"),
+    ("M", Campo::Mes, "([0-9]{1,2})"),
+    ("DD", Campo::Dia, "([0-9]{2})"),
+    ("D", Campo::Dia, "([0-9]{1,2})"),
+];
+
+/// Regex que casa o texto que `moment_format` escreve neste formato, com um grupo por campo de
+/// data. `None` para qualquer outra letra (nomes de mês ou de dia, horas, `Do`...) e para campo
+/// repetido: nesses formatos o link não é tratado como data da diária.
+fn daily_pattern(format: &str) -> Option<(regex::Regex, Vec<Campo>)> {
+    let mut pattern = String::from("^");
+    let mut fields: Vec<Campo> = Vec::new();
+    let mut rest = format;
+    while let Some(first) = rest.chars().next() {
+        if first == '['
+            && let Some(end) = rest.find(']')
+        {
+            pattern.push_str(&regex::escape(&rest[1..end]));
+            rest = &rest[end + 1..];
+        } else if let Some(escaped) = rest.strip_prefix('\\')
+            && let Some(next) = escaped.chars().next()
+        {
+            pattern.push_str(&regex::escape(&next.to_string()));
+            rest = &escaped[next.len_utf8()..];
+        } else if let Some(&(token, campo, group)) =
+            CAMPOS.iter().find(|entry| rest.starts_with(entry.0))
+        {
+            let repeated = fields
+                .iter()
+                .any(|seen| std::mem::discriminant(seen) == std::mem::discriminant(&campo));
+            if repeated {
+                return None;
+            }
+            fields.push(campo);
+            pattern.push_str(group);
+            rest = &rest[token.len()..];
+        } else if first.is_ascii_alphabetic() {
+            return None;
+        } else {
+            pattern.push_str(&regex::escape(&first.to_string()));
+            rest = &rest[first.len_utf8()..];
+        }
+    }
+    pattern.push('$');
+    Some((regex::Regex::new(&pattern).ok()?, fields))
+}
+
+/// Meio-dia de `date` em UTC: só serve para formatar a data sem depender do fuso do relógio.
+fn noon(date: NaiveDate) -> Option<DateTime<FixedOffset>> {
+    Some(date.and_hms_opt(12, 0, 0)?.and_utc().fixed_offset())
 }
 
 /// Moment-style English tokens, including literal brackets and escaped letters.
@@ -442,4 +573,212 @@ pub fn moment_format(now: DateTime<FixedOffset>, pattern: &str, fallback: &str) 
         }
     }
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    fn clock() -> DateTime<FixedOffset> {
+        DateTime::parse_from_rfc3339("2026-10-21T13:05:09.123+03:30").unwrap()
+    }
+
+    fn with_daily(format: &str) -> Config {
+        Config {
+            daily: Daily {
+                format: format.into(),
+                ..Daily::default()
+            },
+            ..Config::default()
+        }
+    }
+
+    fn day(year: i32, month: u32, day: u32) -> Option<NaiveDate> {
+        NaiveDate::from_ymd_opt(year, month, day)
+    }
+
+    #[test]
+    fn alvo_no_formato_da_diaria_vira_a_data_do_link() {
+        let config = with_daily("YYYY-MM-DD");
+        assert_eq!(config.daily_date("2026-12-03"), day(2026, 12, 3));
+        assert_eq!(config.daily_date("2028-02-29"), day(2028, 2, 29));
+        // Alias, âncora e extensão não mudam o nome que o link aponta.
+        assert_eq!(config.daily_date("2026-12-03|Hoje"), day(2026, 12, 3));
+        assert_eq!(config.daily_date("2026-12-03#Tarefas"), day(2026, 12, 3));
+        assert_eq!(config.daily_date("2026-12-03.md"), day(2026, 12, 3));
+    }
+
+    #[test]
+    fn alvo_que_nao_e_essa_data_no_formato_fica_de_fora() {
+        let config = with_daily("YYYY-MM-DD");
+        for target in [
+            "2026-13-45",
+            "2026-02-30",
+            "2026-1-3",
+            "2026-12-3",
+            "3-12-2026",
+            "Reunião",
+            "Diario/2026-12-03",
+            "2026-12-03 Reunião",
+            "2026-12-03/",
+            "",
+        ] {
+            assert_eq!(config.daily_date(target), None, "{target:?} não é a diária");
+        }
+    }
+
+    #[test]
+    fn formato_vazio_ou_sem_dia_mes_ano_nao_liga() {
+        assert_eq!(with_daily("   ").daily_date("2026-12-03"), None);
+        assert_eq!(with_daily("YYYY-MM").daily_date("2026-12"), None);
+        assert_eq!(
+            with_daily("dddd YYYY-MM-DD").daily_date("Thursday 2026-12-03"),
+            None
+        );
+        assert_eq!(
+            with_daily("YYYY-MMMM-DD").daily_date("2026-December-03"),
+            None
+        );
+        assert_eq!(
+            with_daily("YYYY-MM-DDTHH").daily_date("2026-12-03T13"),
+            None
+        );
+    }
+
+    #[test]
+    fn formatos_com_barras_colchetes_e_ano_curto() {
+        assert_eq!(
+            with_daily("YYYY/MM/DD").daily_date("2026/12/03"),
+            day(2026, 12, 3)
+        );
+        assert_eq!(
+            with_daily("[Diário] D-M-YYYY").daily_date("Diário 3-12-2026"),
+            day(2026, 12, 3)
+        );
+        assert_eq!(
+            with_daily("DD.MM.YY").daily_date("03.12.26"),
+            day(2026, 12, 3)
+        );
+    }
+
+    #[test]
+    fn data_do_link_vira_o_relogio_da_diaria_e_o_modelo_a_recebe() {
+        let config = Config {
+            templates: Templates {
+                date_format: "DD/MM/YYYY".into(),
+                ..Templates::default()
+            },
+            ..with_daily("YYYY-MM-DD")
+        };
+        let date = config.daily_date("2026-12-03").unwrap();
+        let now = on_date(clock(), date).unwrap();
+        assert_eq!(Some(now.date_naive()), day(2026, 12, 3));
+        assert_eq!(
+            now.format("%H:%M").to_string(),
+            "13:05",
+            "a hora do relógio fica"
+        );
+        assert_eq!(
+            config.expand("{{date}}|{{title}}|{{time}}", "2026-12-03", now),
+            "03/12/2026|2026-12-03|13:05"
+        );
+    }
+
+    /// Marca o cofre como tendo as notas diárias configuradas (o arquivo que o Obsidian grava).
+    fn configured(root: &Path) {
+        fs::create_dir_all(root.join(".obsidian")).unwrap();
+        fs::write(root.join(".obsidian/daily-notes.json"), "{}").unwrap();
+    }
+
+    #[test]
+    fn criar_a_diaria_do_link_grava_a_data_do_link_no_nome_e_no_modelo() {
+        let base = tempfile::tempdir().unwrap();
+        configured(base.path());
+        fs::create_dir_all(base.path().join("Diario")).unwrap();
+        fs::create_dir_all(base.path().join("Modelos")).unwrap();
+        fs::write(
+            base.path().join("Modelos/Modelo.md"),
+            "{{date}} {{title}} {{time}}",
+        )
+        .unwrap();
+        let mut vault = Vault::open(base.path()).unwrap();
+        let config = Config {
+            daily: Daily {
+                folder: "Diario".into(),
+                format: "YYYY-MM-DD".into(),
+                template: "Modelos/Modelo".into(),
+            },
+            ..Config::default()
+        };
+        let date = config.daily_link_date(&vault, "2026-12-03").unwrap();
+        let now = on_date(clock(), date).unwrap();
+        let path = config.create_daily(&mut vault, now).unwrap();
+        assert_eq!(path, Path::new("Diario/2026-12-03.md"));
+        assert_eq!(
+            fs::read_to_string(base.path().join(&path)).unwrap(),
+            "2026-12-03 2026-12-03 13:05"
+        );
+    }
+
+    #[test]
+    fn pasta_ausente_ou_nota_com_o_mesmo_nome_nao_viram_link_de_diaria() {
+        let base = tempfile::tempdir().unwrap();
+        fs::create_dir_all(base.path().join("Arquivo")).unwrap();
+        fs::write(base.path().join("Arquivo/2026-12-03.md"), "# Antiga\n").unwrap();
+        configured(base.path());
+        let vault = Vault::open(base.path()).unwrap();
+        let with_folder = |folder: &str| Config {
+            daily: Daily {
+                folder: folder.into(),
+                ..Daily::default()
+            },
+            ..Config::default()
+        };
+        assert_eq!(
+            with_folder("Diario").daily_link_date(&vault, "2026-12-03"),
+            None,
+            "a pasta das diárias não existe"
+        );
+        assert_eq!(
+            with_folder("Arquivo").daily_link_date(&vault, "2026-12-03"),
+            None,
+            "a nota já existe nesta pasta"
+        );
+        assert_eq!(
+            with_folder("").daily_link_date(&vault, "2026-12-03"),
+            None,
+            "a nota já existe em outra pasta"
+        );
+        assert_eq!(
+            with_folder("").daily_link_date(&vault, "2026-11-30"),
+            day(2026, 11, 30),
+            "na raiz, sem nota com esse nome, o link vira diária"
+        );
+    }
+
+    #[test]
+    fn sem_daily_notes_json_o_link_nao_vira_diaria() {
+        let base = tempfile::tempdir().unwrap();
+        let config = Config::default();
+        let vault = Vault::open(base.path()).unwrap();
+        assert_eq!(
+            config.daily_link_date(&vault, "2026-12-03"),
+            None,
+            "o cofre não tem as notas diárias configuradas"
+        );
+        fs::create_dir_all(base.path().join(".obsidian")).unwrap();
+        fs::write(base.path().join(".obsidian/daily-notes.json"), "não é json").unwrap();
+        assert_eq!(
+            config.daily_link_date(&vault, "2026-12-03"),
+            None,
+            "um daily-notes.json ilegível não conta como configurado"
+        );
+        fs::write(base.path().join(".obsidian/daily-notes.json"), "{}").unwrap();
+        assert_eq!(
+            config.daily_link_date(&vault, "2026-12-03"),
+            day(2026, 12, 3),
+            "com o arquivo, o formato padrão e a raiz valem"
+        );
+    }
 }
