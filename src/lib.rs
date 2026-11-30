@@ -12,6 +12,7 @@ pub mod canvas_mini;
 pub mod canvas_section;
 pub mod commands;
 pub mod editor;
+pub mod export;
 pub mod folding;
 pub mod graph;
 pub mod graph_filters;
