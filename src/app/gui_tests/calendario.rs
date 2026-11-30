@@ -234,7 +234,6 @@ fn o_numero_do_dia_com_ponto_fica_na_mesma_linha_dos_outros() {
 }
 
 #[test]
-#[ignore = "item 2 pendente: as 4 abas quebram a linha no painel padrão; a decisão é do orquestrador"]
 fn as_quatro_abas_do_painel_ficam_na_mesma_linha() {
     let mut session = cofre_com_diaria();
     calendario(&mut session);

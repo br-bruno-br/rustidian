@@ -3721,7 +3721,9 @@ impl NotesApp {
                     // painel ("Links de saída" caía sozinho embaixo). O nome inteiro fica na dica
                     // e no título abaixo.
                     ui.spacing_mut().button_padding.x = theme::space::S;
-                    ui.spacing_mut().item_spacing.x = theme::space::XS;
+                    // Sem espaço entre as abas: a aba do calendário é só ícone, e as quatro cabem nos
+                    // 209 px da largura padrão. O padding de cada aba já as separa.
+                    ui.spacing_mut().item_spacing.x = 0.0;
                     for (tab, title, full, key) in [
                         (0, "Sumário", "Sumário", "outline"),
                         (1, "Entrada", "Links de entrada", "backlinks"),
@@ -3735,13 +3737,46 @@ impl NotesApp {
                             "calendar",
                         ),
                     ] {
-                        let response = ui
-                            .selectable_value(
+                        let response = if key == "calendar" {
+                            // Só o ícone, com o mesmo fundo de selecionado das abas de texto. A dica e o
+                            // nome de acessibilidade são o título, "Calendário". O ícone tem 15 px, a altura
+                            // do texto da aba (31 px de botão menos 8 px de padding em cima e embaixo), para
+                            // a aba não ficar mais alta que as de texto.
+                            let selecionada = self.right_tab == tab;
+                            let resposta = ui
+                                .add(
+                                    egui::Button::image(
+                                        theme::icon_image(
+                                            Icon::DailyNote,
+                                            ui.visuals().text_color(),
+                                        )
+                                        .fit_to_exact_size(egui::vec2(15.0, 15.0)),
+                                    )
+                                    .selected(selecionada)
+                                    .frame_when_inactive(selecionada)
+                                    .frame(true),
+                                )
+                                .on_hover_text(title);
+                            resposta.widget_info(|| {
+                                egui::WidgetInfo::selected(
+                                    egui::Role::Button,
+                                    true,
+                                    selecionada,
+                                    title,
+                                )
+                            });
+                            if resposta.clicked() {
+                                self.right_tab = tab;
+                            }
+                            resposta
+                        } else {
+                            ui.selectable_value(
                                 &mut self.right_tab,
                                 tab,
                                 RichText::new(title).size(12.0),
                             )
-                            .on_hover_text(full);
+                            .on_hover_text(full)
+                        };
                         crate::ui_probe::record(ui.ctx(), format!("panel:{key}"), response.rect);
                     }
                 });
