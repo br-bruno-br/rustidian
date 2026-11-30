@@ -1,6 +1,8 @@
-//! Where the vault key (K) and the device token live: the operating system's credential store
-//! (Windows Credential Manager, Secret Service on Linux), through the `keyring` crate. Never a
-//! file, and never the passphrase: that one is typed once and dropped.
+//! Where the vault key (K) and the device token live: in the app (feature `desktop`), the
+//! operating system's credential store (Windows Credential Manager, Secret Service on Linux),
+//! through the `keyring` crate. Never a file, and never the passphrase: that one is typed once and
+//! dropped. The headless `nota` has no `keyring` at all: its store lives only in memory
+//! (`cli::segredos`).
 //!
 //! The store is a trait so tests use `MemoryStore` and never touch the real credential store.
 
@@ -11,6 +13,7 @@ use std::sync::{Mutex, PoisonError};
 use nota_sync::protocolo::sha256_hex;
 
 /// The name this app files its entries under in the credential store.
+#[cfg(feature = "desktop")]
 pub const SERVICE: &str = "rustidian-sync";
 
 pub trait SecretStore: Send + Sync {
@@ -45,13 +48,16 @@ impl Secret {
 }
 
 /// The real thing. The error texts come from the credential store and never hold a secret.
+#[cfg(feature = "desktop")]
 pub struct KeyringStore;
 
+#[cfg(feature = "desktop")]
 fn entry(account: &str) -> Result<keyring::Entry, String> {
     keyring::Entry::new(SERVICE, account)
         .map_err(|e| format!("cofre de credenciais do sistema: {e}"))
 }
 
+#[cfg(feature = "desktop")]
 impl SecretStore for KeyringStore {
     fn get(&self, account: &str) -> Result<Option<Vec<u8>>, String> {
         match entry(account)?.get_secret() {

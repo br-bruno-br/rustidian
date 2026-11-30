@@ -40,6 +40,7 @@ desktop = [
     "dep:raw-window-handle",
     "dep:wayland-client",
     "dep:wayland-protocols",
+    "dep:keyring",
 ]
 # Aba do agente (terminal com Codex/Claude/Elpis dentro do cofre). Desligada por padrão no fork:
 # manda trechos da nota a um CLI externo (revisão de segurança de 15/11/2026). Só Linux por enquanto.
@@ -119,7 +120,8 @@ nota-sync = { path = "crates/nota-sync" }
 # Histórico completo das notas (H1): versões comprimidas num redb por cofre, gravadas numa linha de fundo.
 nota-historico = { path = "crates/nota-historico" }
 unicode-normalization = "0.1"
-keyring = { version = "4.2", default-features = false, features = ["v1"] }
+# Só o app (feature `desktop`) usa o cofre de credenciais do sistema; o `nota` headless guarda K só na memória.
+keyring = { version = "4.2", default-features = false, features = ["v1"], optional = true }
 
 [target.'cfg(windows)'.dependencies]
 rfd = { version = "0.15", default-features = false, optional = true }
