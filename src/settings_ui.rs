@@ -13,6 +13,12 @@ pub(crate) struct EditorPreferences {
     pub remote_images: bool,
     /// Sublinhar palavras desconhecidas (R10). Vale só quando o dicionario esta instalado.
     pub spellcheck: bool,
+    /// Meta de palavras escritas por dia, em todas as notas (0: desligada). Ver `word_goal`.
+    #[serde(default)]
+    pub word_goal: u32,
+    /// As contagens de hoje da meta: zeram quando o dia vira. Vão junto com a sessão do cofre.
+    #[serde(default)]
+    pub word_goal_day: crate::word_goal::Dia,
 }
 
 impl Default for EditorPreferences {
@@ -25,6 +31,8 @@ impl Default for EditorPreferences {
             readable_line_length: true,
             remote_images: false,
             spellcheck: true,
+            word_goal: 0,
+            word_goal_day: crate::word_goal::Dia::default(),
         }
     }
 }
@@ -111,7 +119,7 @@ impl Page {
             }
             Self::Interface => "interface zoom nível",
             Self::Editor => {
-                "editor spelling spell check corretor ortografia dicionario editing files save autosave default view source live preview inline title readable line length status mode privacy images internet web remote load edição edicao modo padrão título linha largura privacidade imagens salvar salvamento automático"
+                "editor spelling spell check corretor ortografia dicionario editing files save autosave default view source live preview inline title readable line length status mode privacy images internet web remote load edição edicao modo padrão título linha largura privacidade imagens salvar salvamento automático meta palavras dia escrita"
             }
             Self::Files => {
                 "files and links automatically update move folder arquivos links atualizar automaticamente mover pasta lixeira"
@@ -213,6 +221,27 @@ impl NotesApp {
                 "Salva as alterações após 600 ms sem digitar.",
                 "settings-autosave",
                 &mut self.autosave_enabled,
+            );
+        });
+        ui.add_space(crate::theme::space::XL);
+        ui.strong(rustidian::i18n::t("Writing"));
+        ui.add_space(crate::theme::space::S);
+        group(ui, |ui| {
+            changed |= row(
+                ui,
+                rustidian::i18n::t("Daily word goal"),
+                rustidian::i18n::t(
+                    "Words to write per day, across all notes. 0 turns the goal off.",
+                ),
+                |ui| {
+                    let response = ui.add(
+                        egui::DragValue::new(&mut self.editor_preferences.word_goal)
+                            .range(0..=1_000_000)
+                            .speed(5.0),
+                    );
+                    crate::ui_probe::record(ui.ctx(), "settings-word-goal", response.rect);
+                    response.changed()
+                },
             );
         });
         changed

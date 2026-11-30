@@ -8451,12 +8451,8 @@ impl NotesApp {
                                     "{}   {}",
                                     rustidian::i18n::contagem(
                                         // Marcas de Markdown sozinhas ("-", "#", "[ ]")
-                                        // não são palavras.
-                                        document
-                                            .text
-                                            .split_whitespace()
-                                            .filter(|word| word.chars().any(char::is_alphanumeric))
-                                            .count(),
+                                        // não são palavras; a regra mora em `word_goal`.
+                                        crate::word_goal::contar_palavras(&document.text),
                                         "palavra",
                                         "palavras"
                                     ),
@@ -8469,6 +8465,20 @@ impl NotesApp {
                                 .size(11.0)
                                 .weak(),
                             );
+                            // A meta do dia (item 12): desligada (0), não aparece nem é contada.
+                            let meta = self.editor_preferences.word_goal;
+                            if meta > 0 {
+                                let editado =
+                                    self.tabs.get(self.active).and_then(|tab| tab.edited_at);
+                                crate::word_goal::barra(
+                                    ui,
+                                    &mut self.editor_preferences.word_goal_day,
+                                    meta,
+                                    &document.path,
+                                    &document.text,
+                                    editado,
+                                );
+                            }
                             // Com o salvamento automático em dia, a nota suja só espera a
                             // vez de gravar: "Salvando…", discreto. "Não salvo" em destaque
                             // fica para quando é preciso agir (autosave desligado ou falhou).

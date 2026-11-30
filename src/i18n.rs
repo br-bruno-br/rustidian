@@ -138,6 +138,16 @@ pub fn t(english: &str) -> &str {
         "Purple" => "Roxo",
         "Red" => "Vermelho",
         "Yellow" => "Amarelo",
+        // Meta de palavras por dia (barra de status e configurações)
+        "Daily word goal" => "Meta de palavras por dia",
+        "Words to write per day, across all notes. 0 turns the goal off." => {
+            "Palavras para escrever por dia, somando todas as notas. 0 deixa a meta desligada."
+        }
+        "Writing" => "Escrita",
+        "Today" => "Hoje",
+        "of" => "de",
+        "Goal reached" => "Meta atingida",
+        "Words written today in all notes" => "Palavras escritas hoje em todas as notas",
         other => other,
     }
 }
