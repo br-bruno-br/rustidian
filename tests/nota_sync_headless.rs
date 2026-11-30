@@ -1,0 +1,773 @@
+//! O `nota` como aparelho de sincronização (H2 do plano headless): `conectar`, `servico`,
+//! `destravar`, `trancar` e `estado`, contra um `nota-servidor` de verdade em `127.0.0.1`.
+//!
+//! O "outro aparelho" (o PC) é montado como em `tests/sync_behavior.rs`: `connect_vault` e
+//! `start_for_vault` com um cofre de credenciais em memória. O `nota` roda como o executável de
+//! verdade (`CARGO_BIN_EXE_nota`) ou, quando o teste precisa de tempos curtos, pela lib.
+//! Nada aqui usa o token real nem a rede externa.
+
+use std::fs;
+use std::io::{BufRead, BufReader, Write};
+use std::net::TcpStream;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use nota_servidor::{ConfigServidor, ServidorLocal, tokens};
+use rustidian::cli::controle::{self, Canal};
+use rustidian::cli::estado::Estado;
+use rustidian::cli::servico::{EstadoServico, Servico, vigiar};
+use rustidian::sync::config::SyncFiles;
+use rustidian::sync::connect::ConnectError;
+use rustidian::sync::connect::{Credentials, Outcome, connect_vault, load_secrets};
+use rustidian::sync::gate::SaveGate;
+use rustidian::sync::runner::{SyncRunner, Timing, start_for_vault};
+use rustidian::sync::secrets::MemoryStore;
+
+const FRASE: &str = "correct horse battery staple";
+const ESPERA: Duration = Duration::from_secs(60);
+
+struct Servidor {
+    dados: tempfile::TempDir,
+    _rodando: ServidorLocal,
+}
+
+impl Servidor {
+    fn novo() -> Self {
+        let dados = tempfile::tempdir().unwrap();
+        let rodando = ServidorLocal::iniciar(ConfigServidor {
+            dados: dados.path().to_path_buf(),
+            escutar: "127.0.0.1:0".parse().unwrap(),
+            permitir_todas_interfaces: false,
+        })
+        .unwrap();
+        Self {
+            dados,
+            _rodando: rodando,
+        }
+    }
+
+    fn url(&self) -> String {
+        format!("http://{}", self._rodando.endereco())
+    }
+
+    fn token(&self, aparelho: &str) -> String {
+        tokens::novo(self.dados.path(), aparelho).unwrap()
+    }
+}
+
+/// O PC: um aparelho do app, com chave K e um cofre próprio. É quem cria K.
+struct Pc {
+    cofre: tempfile::TempDir,
+    _estado: tempfile::TempDir,
+    store: Arc<MemoryStore>,
+    runner: SyncRunner,
+}
+
+fn rapido() -> Timing {
+    Timing {
+        interval: Duration::from_secs(3600),
+        after_save: Duration::from_millis(200),
+        longest_wait: Duration::from_secs(2),
+    }
+}
+
+impl Pc {
+    fn novo(servidor: &Servidor) -> Self {
+        let cofre = tempfile::tempdir().unwrap();
+        let estado = tempfile::tempdir().unwrap();
+        let arquivos = SyncFiles {
+            config: estado.path().join("sync.json"),
+            database: estado.path().join("sync.redb"),
+        };
+        let store = Arc::new(MemoryStore::default());
+        let resultado = connect_vault(
+            &arquivos,
+            &*store,
+            cofre.path(),
+            &Credentials {
+                server: servidor.url(),
+                device: "pc".into(),
+                token: servidor.token("pc"),
+                passphrase: FRASE.into(),
+            },
+        )
+        .unwrap();
+        assert_eq!(resultado, Outcome::Created);
+        let runner = start_for_vault(
+            &arquivos,
+            &*store,
+            cofre.path(),
+            Arc::new(SaveGate::default()),
+            rapido(),
+            || {},
+        )
+        .unwrap();
+        runner
+            .wait_for_cycle(0, ESPERA)
+            .expect("primeiro ciclo do pc");
+        Self {
+            cofre,
+            _estado: estado,
+            store,
+            runner,
+        }
+    }
+
+    fn escrever(&self, relativo: &str, texto: &str) {
+        let caminho = self.cofre.path().join(relativo);
+        fs::create_dir_all(caminho.parent().unwrap()).unwrap();
+        fs::write(caminho, texto).unwrap();
+    }
+
+    fn ler(&self, relativo: &str) -> Option<String> {
+        fs::read_to_string(self.cofre.path().join(relativo)).ok()
+    }
+
+    fn sincronizar(&self) {
+        let antes = self.runner.status().cycles;
+        self.runner.sync_now();
+        self.runner
+            .wait_for_cycle(antes, ESPERA)
+            .expect("ciclo do pc");
+    }
+
+    /// Os bytes de K, para a varredura do disco.
+    fn chave(&self) -> [u8; 32] {
+        let (chave, _) = load_secrets(&*self.store, self.cofre.path()).unwrap();
+        *chave.bytes()
+    }
+}
+
+/// O que o `nota` imprimiu e como terminou.
+struct Saida {
+    codigo: i32,
+    stdout: String,
+    stderr: String,
+}
+
+fn executavel() -> Command {
+    let mut comando = Command::new(env!("CARGO_BIN_EXE_nota"));
+    comando.env_remove("NOTA_COFRE");
+    comando
+}
+
+fn nota(args: &[&str], stdin: &str) -> Saida {
+    let mut filho = executavel()
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // Um filho que sai sem ler o stdin fecha o pipe: a falha de escrita não é do teste.
+    let _ = filho.stdin.take().unwrap().write_all(stdin.as_bytes());
+    let saida = filho.wait_with_output().unwrap();
+    Saida {
+        codigo: saida.status.code().unwrap_or(-1),
+        stdout: String::from_utf8_lossy(&saida.stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&saida.stderr).into_owned(),
+    }
+}
+
+/// O aparelho headless: um cofre e uma pasta de estado, e o arquivo com o token.
+struct Headless {
+    cofre: tempfile::TempDir,
+    estado: tempfile::TempDir,
+    fora: tempfile::TempDir,
+    token_arquivo: PathBuf,
+}
+
+impl Headless {
+    fn novo(servidor: &Servidor) -> Self {
+        let fora = tempfile::tempdir().unwrap();
+        let token_arquivo = fora.path().join("token.txt");
+        fs::write(
+            &token_arquivo,
+            format!("{}\n", servidor.token("re-servidor")),
+        )
+        .unwrap();
+        Self {
+            cofre: tempfile::tempdir().unwrap(),
+            estado: tempfile::tempdir().unwrap(),
+            fora,
+            token_arquivo,
+        }
+    }
+
+    fn cofre(&self) -> &str {
+        self.cofre.path().to_str().unwrap()
+    }
+
+    fn estado(&self) -> &str {
+        self.estado.path().to_str().unwrap()
+    }
+
+    fn conectar(&self, servidor: &Servidor, frase: &str) -> Saida {
+        nota(
+            &[
+                "conectar",
+                "--cofre",
+                self.cofre(),
+                "--estado",
+                self.estado(),
+                "--servidor",
+                &servidor.url(),
+                "--token-arquivo",
+                self.token_arquivo.to_str().unwrap(),
+                "--aparelho",
+                "re-servidor",
+            ],
+            &format!("{frase}\n"),
+        )
+    }
+}
+
+/// Todo arquivo de uma pasta, com o conteúdo.
+fn arquivos(pasta: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+    let mut achados = Vec::new();
+    for entrada in walkdir::WalkDir::new(pasta).into_iter().flatten() {
+        if entrada.file_type().is_file() {
+            achados.push((
+                entrada.path().to_path_buf(),
+                fs::read(entrada.path()).unwrap_or_default(),
+            ));
+        }
+    }
+    achados
+}
+
+fn contem(palheiro: &[u8], agulha: &[u8]) -> bool {
+    !agulha.is_empty()
+        && palheiro
+            .windows(agulha.len())
+            .any(|janela| janela == agulha)
+}
+
+/// Procura K (bytes, hex minúsculo e maiúsculo, base64) e a frase em todo arquivo das pastas.
+/// Devolve os arquivos que têm algum dos dois.
+fn vazamentos(pastas: &[&Path], chave: &[u8; 32], frase: &str) -> Vec<String> {
+    use base64::Engine as _;
+    let hex: String = chave.iter().map(|b| format!("{b:02x}")).collect();
+    let mut agulhas: Vec<(&str, Vec<u8>)> = vec![
+        ("K em bytes", chave.to_vec()),
+        ("K em hex", hex.clone().into_bytes()),
+        ("K em HEX", hex.to_uppercase().into_bytes()),
+        ("frase", frase.as_bytes().to_vec()),
+    ];
+    for motor in [
+        base64::engine::general_purpose::STANDARD,
+        base64::engine::general_purpose::URL_SAFE,
+        base64::engine::general_purpose::STANDARD_NO_PAD,
+        base64::engine::general_purpose::URL_SAFE_NO_PAD,
+    ] {
+        agulhas.push(("K em base64", motor.encode(chave).into_bytes()));
+    }
+    let mut achados = Vec::new();
+    for pasta in pastas {
+        for (caminho, bytes) in arquivos(pasta) {
+            for (nome, agulha) in &agulhas {
+                if contem(&bytes, agulha) {
+                    achados.push(format!("{}: {nome}", caminho.display()));
+                }
+            }
+        }
+    }
+    achados
+}
+
+#[test]
+fn conectar_com_frase_errada_falha_sem_gravar_nada() {
+    let servidor = Servidor::novo();
+    let _pc = Pc::novo(&servidor);
+    let re = Headless::novo(&servidor);
+
+    let saida = re.conectar(&servidor, "uma frase que nao abre nada");
+    assert_ne!(saida.codigo, 0, "{}", saida.stderr);
+    assert!(
+        saida.stderr.contains("Frase secreta incorreta"),
+        "{}",
+        saida.stderr
+    );
+    assert!(
+        arquivos(re.estado.path()).is_empty(),
+        "nem token nem config: {:?}",
+        arquivos(re.estado.path())
+            .iter()
+            .map(|(p, _)| p)
+            .collect::<Vec<_>>()
+    );
+    assert!(!saida.stderr.contains("uma frase que nao abre nada"));
+    assert!(!saida.stdout.contains("uma frase que nao abre nada"));
+}
+
+#[test]
+fn conectar_com_a_frase_certa_grava_config_e_token_mas_nao_k_nem_a_frase() {
+    let servidor = Servidor::novo();
+    let pc = Pc::novo(&servidor);
+    let re = Headless::novo(&servidor);
+
+    let saida = re.conectar(&servidor, FRASE);
+    assert_eq!(saida.codigo, 0, "{}", saida.stderr);
+    assert!(
+        saida.stdout.contains("não foi guardada"),
+        "{}",
+        saida.stdout
+    );
+
+    let token = fs::read_to_string(re.estado.path().join("token")).unwrap();
+    assert!(token.trim().starts_with("nst_") || !token.trim().is_empty());
+    let config = fs::read_to_string(re.estado.path().join("sync.json")).unwrap();
+    assert!(config.contains(&servidor.url()), "{config}");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let modo = fs::metadata(re.estado.path().join("token"))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(modo & 0o777, 0o600, "o token só para o dono");
+    }
+
+    // Varredura: nem a pasta de estado nem o cofre têm K nem a frase.
+    let achados = vazamentos(&[re.estado.path(), re.cofre.path()], &pc.chave(), FRASE);
+    assert!(achados.is_empty(), "vazou: {achados:?}");
+    // E o token em claro, esse sim, está só no arquivo de estado (e no arquivo de origem).
+    assert!(
+        !arquivos(re.cofre.path())
+            .iter()
+            .any(|(_, bytes)| contem(bytes, token.trim().as_bytes()))
+    );
+    let _ = &re.fora;
+}
+
+#[test]
+fn chave_salva_responde_que_nao_esta_disponivel() {
+    let servidor = Servidor::novo();
+    let re = Headless::novo(&servidor);
+    for comando in ["conectar", "servico", "destravar"] {
+        let saida = nota(
+            &[
+                comando,
+                "--cofre",
+                re.cofre(),
+                "--estado",
+                re.estado(),
+                "--chave-salva",
+            ],
+            "",
+        );
+        assert_ne!(saida.codigo, 0, "{comando}");
+        assert!(
+            saida.stderr.contains("não disponível") && saida.stderr.contains("decisão pendente"),
+            "{comando}: {}",
+            saida.stderr
+        );
+    }
+    assert!(arquivos(re.estado.path()).is_empty());
+}
+
+/// Um aparelho headless já conectado (pelo `nota conectar` de verdade) e o serviço dele, em
+/// processo, com tempos curtos. O serviço nasce trancado.
+fn headless_conectado(servidor: &Servidor) -> (Headless, Servico) {
+    let re = Headless::novo(servidor);
+    let saida = re.conectar(servidor, FRASE);
+    assert_eq!(saida.codigo, 0, "{}", saida.stderr);
+    let servico = Servico::novo(re.cofre.path(), Estado::em(re.estado.path()), rapido()).unwrap();
+    (re, servico)
+}
+
+#[test]
+fn o_servico_sobe_trancado_recusa_frase_errada_e_com_a_certa_baixa_o_que_o_pc_subiu() {
+    let servidor = Servidor::novo();
+    let pc = Pc::novo(&servidor);
+    pc.escrever("Notas/do-pc.md", "vindo do pc");
+    pc.sincronizar();
+    let (re, servico) = headless_conectado(&servidor);
+
+    // Trancado: sem ciclo, sem nota.
+    let estado: EstadoServico = servico.estado();
+    assert!(!estado.destravado);
+    assert_eq!(estado.fase, "trancado");
+    assert_eq!(estado.ciclos, 0);
+    assert!(
+        servico
+            .aguardar_ciclo(0, Duration::from_millis(600))
+            .is_none()
+    );
+    assert!(!re.cofre.path().join("Notas/do-pc.md").exists());
+
+    // Frase errada: recusada, continua trancado, e nada foi baixado.
+    let erro = servico
+        .destravar("uma frase que nao abre nada")
+        .unwrap_err();
+    assert_eq!(erro, ConnectError::WrongPassphrase);
+    assert!(!servico.estado().destravado);
+    assert!(!re.cofre.path().join("Notas/do-pc.md").exists());
+
+    // Frase certa: o primeiro ciclo baixa a nota.
+    servico.destravar(FRASE).unwrap();
+    let ciclo = servico.aguardar_ciclo(0, ESPERA).expect("o primeiro ciclo");
+    assert_eq!(ciclo.error, None);
+    assert_eq!(
+        fs::read_to_string(re.cofre.path().join("Notas/do-pc.md")).unwrap(),
+        "vindo do pc"
+    );
+    let estado = servico.estado();
+    assert!(estado.destravado);
+    assert_eq!(estado.fase, "sincronizado");
+    assert_eq!(estado.notas, 1);
+    assert!(estado.ultimo_ciclo.is_some());
+
+    // Destravado, a pasta de estado e o cofre continuam sem K e sem a frase (o banco da sync
+    // e o token já existem aqui).
+    assert!(re.estado.path().join("sync.redb").exists());
+    let achados = vazamentos(&[re.estado.path(), re.cofre.path()], &pc.chave(), FRASE);
+    assert!(achados.is_empty(), "vazou: {achados:?}");
+
+    // Trancar: os ciclos param e K é esquecida. Uma nota nova do PC não chega.
+    servico.trancar();
+    let trancado = servico.estado();
+    assert!(!trancado.destravado);
+    assert_eq!(trancado.fase, "trancado");
+    assert!(
+        trancado.ultimo_ciclo.is_some(),
+        "o último ciclo continua à vista"
+    );
+    pc.escrever("Notas/depois.md", "depois de trancar");
+    pc.sincronizar();
+    assert!(
+        servico
+            .aguardar_ciclo(0, Duration::from_millis(800))
+            .is_none()
+    );
+    assert!(!re.cofre.path().join("Notas/depois.md").exists());
+    assert!(
+        !servico.ciclo_agora(),
+        "trancado não sincroniza nem sob demanda"
+    );
+
+    // E destrava de novo com a frase certa, sem reiniciar.
+    servico.destravar(FRASE).unwrap();
+    servico
+        .aguardar_ciclo(0, ESPERA)
+        .expect("ciclo depois de destravar de novo");
+    assert_eq!(
+        fs::read_to_string(re.cofre.path().join("Notas/depois.md")).unwrap(),
+        "depois de trancar"
+    );
+    let achados = vazamentos(&[re.estado.path(), re.cofre.path()], &pc.chave(), FRASE);
+    assert!(achados.is_empty(), "vazou: {achados:?}");
+}
+
+/// Espera `tentar` devolver algo, até `ESPERA`.
+fn esperar<T>(mut tentar: impl FnMut() -> Option<T>) -> T {
+    let limite = Instant::now() + ESPERA;
+    loop {
+        if let Some(valor) = tentar() {
+            return valor;
+        }
+        assert!(Instant::now() < limite, "tempo esgotado");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[test]
+fn uma_mudanca_local_na_pasta_dispara_o_watcher_e_o_pc_recebe() {
+    let servidor = Servidor::novo();
+    let pc = Pc::novo(&servidor);
+    let (re, servico) = headless_conectado(&servidor);
+    let servico = Arc::new(servico);
+    servico.destravar(FRASE).unwrap();
+    servico.aguardar_ciclo(0, ESPERA).expect("primeiro ciclo");
+    // O ciclo periódico está a uma hora de distância: só o watcher pode mandar esta nota.
+    let _vigia = vigiar(Arc::clone(&servico)).unwrap();
+    fs::create_dir_all(re.cofre.path().join("Diario")).unwrap();
+    fs::write(
+        re.cofre.path().join("Diario/hoje.md"),
+        "escrito no re-servidor",
+    )
+    .unwrap();
+    let texto = esperar(|| {
+        pc.sincronizar();
+        pc.ler("Diario/hoje.md")
+    });
+    assert_eq!(texto, "escrito no re-servidor");
+
+    // Um arquivo de pasta de ponto (.trash, .obsidian) não pede ciclo.
+    // Antes, espera os ciclos que as mudanças da nota ainda puxam assentarem.
+    let mut ciclos = servico.estado().ciclos;
+    loop {
+        std::thread::sleep(Duration::from_millis(1000));
+        let agora = servico.estado().ciclos;
+        if agora == ciclos {
+            break;
+        }
+        ciclos = agora;
+    }
+    fs::create_dir_all(re.cofre.path().join(".obsidian")).unwrap();
+    fs::write(re.cofre.path().join(".obsidian/app.json"), "{}").unwrap();
+    std::thread::sleep(Duration::from_millis(1200));
+    assert_eq!(
+        servico.estado().ciclos,
+        ciclos,
+        "pasta de ponto não sincroniza"
+    );
+}
+
+/// Uma linha JSON crua no canal, como um cliente qualquer faria.
+fn linha_crua(estado: &Estado, pedido: &str) -> String {
+    let arquivo: serde_json::Value =
+        serde_json::from_slice(&fs::read(&estado.controle).unwrap()).unwrap();
+    let porta = arquivo["porta"].as_u64().unwrap();
+    let mut conexao = TcpStream::connect(("127.0.0.1", porta as u16)).unwrap();
+    conexao.write_all(format!("{pedido}\n").as_bytes()).unwrap();
+    let mut resposta = String::new();
+    BufReader::new(conexao).read_line(&mut resposta).unwrap();
+    resposta
+}
+
+#[test]
+fn o_canal_de_controle_so_atende_com_o_segredo_certo() {
+    let servidor = Servidor::novo();
+    let _pc = Pc::novo(&servidor);
+    let (re, servico) = headless_conectado(&servidor);
+    let servico = Arc::new(servico);
+    let canal = Canal::iniciar(Arc::clone(&servico)).unwrap();
+    let estado = Estado::em(re.estado.path());
+
+    // O arquivo de controle tem a porta e o segredo; o segredo não é K nem a frase.
+    let arquivo = fs::read_to_string(&estado.controle).unwrap();
+    assert!(arquivo.contains(&canal.porta().to_string()));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let modo = fs::metadata(&estado.controle).unwrap().permissions().mode();
+        assert_eq!(modo & 0o777, 0o600);
+    }
+
+    // Sem o segredo, com o errado ou sem o campo: recusado, e nada acontece (nem destravar).
+    for pedido in [
+        r#"{"comando":"estado"}"#.to_owned(),
+        r#"{"segredo":"errado","comando":"estado"}"#.to_owned(),
+        format!(r#"{{"segredo":"errado","comando":"destravar","frase":"{FRASE}"}}"#),
+        "isto não é json".to_owned(),
+    ] {
+        let resposta = linha_crua(&estado, &pedido);
+        assert!(resposta.contains(r#""ok":false"#), "{pedido} -> {resposta}");
+        assert!(!resposta.contains("destravado"), "{resposta}");
+        assert!(!resposta.contains(FRASE));
+    }
+    assert!(!servico.destravado(), "o pedido recusado não destravou");
+
+    // Com o segredo (o cliente da lib lê o arquivo): estado, frase errada, frase certa, trancar.
+    let resposta = controle::pedir(&estado, "estado", None).unwrap();
+    assert!(resposta.ok);
+    assert!(!resposta.estado.unwrap().destravado);
+    let resposta = controle::pedir(&estado, "destravar", Some("frase que nao serve")).unwrap();
+    assert!(!resposta.ok);
+    assert!(
+        resposta.erro.unwrap().contains("Frase secreta incorreta"),
+        "a recusa diz o motivo"
+    );
+    assert!(!servico.destravado());
+    let resposta = controle::pedir(&estado, "destravar", Some(FRASE)).unwrap();
+    assert!(resposta.ok, "{:?}", resposta.erro);
+    assert!(resposta.estado.unwrap().destravado);
+    servico.aguardar_ciclo(0, ESPERA).expect("ciclo");
+    let resposta = controle::pedir(&estado, "trancar", None).unwrap();
+    assert!(resposta.ok && !resposta.estado.unwrap().destravado);
+    assert!(
+        controle::pedir(&estado, "voar", None)
+            .unwrap()
+            .erro
+            .is_some()
+    );
+
+    // Ao sair, o canal apaga o arquivo e ninguém mais responde.
+    drop(canal);
+    assert!(!estado.controle.exists());
+    assert!(controle::pedir(&estado, "estado", None).is_err());
+}
+
+/// O `nota servico` de verdade, num processo.
+struct ProcessoServico(std::process::Child);
+
+impl Drop for ProcessoServico {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+#[test]
+fn o_processo_nota_servico_sobe_trancado_destrava_pelo_canal_e_tranca() {
+    let servidor = Servidor::novo();
+    let pc = Pc::novo(&servidor);
+    pc.escrever("do-pc.md", "do pc para o re-servidor");
+    pc.sincronizar();
+    let re = Headless::novo(&servidor);
+    assert_eq!(re.conectar(&servidor, FRASE).codigo, 0);
+
+    // Sem serviço rodando: `estado` diz isso com clareza.
+    let sem = nota(
+        &["estado", "--cofre", re.cofre(), "--estado", re.estado()],
+        "",
+    );
+    assert_eq!(sem.codigo, 1);
+    assert!(sem.stderr.contains("não está rodando"), "{}", sem.stderr);
+
+    let filho = executavel()
+        .args(["servico", "--cofre", re.cofre(), "--estado", re.estado()])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut filho = ProcessoServico(filho);
+    let controle = re.estado.path().join("controle.json");
+    esperar(|| controle.exists().then_some(()));
+
+    let json = |args: &[&str], stdin: &str| -> (i32, serde_json::Value, String) {
+        let mut todos = vec![args[0], "--cofre", re.cofre(), "--estado", re.estado()];
+        todos.extend_from_slice(&args[1..]);
+        let saida = nota(&todos, stdin);
+        let valor = serde_json::from_str(&saida.stdout).unwrap_or(serde_json::Value::Null);
+        (saida.codigo, valor, saida.stderr)
+    };
+
+    // Sobe trancado.
+    let (codigo, estado, _) = json(&["estado", "--json"], "");
+    assert_eq!(codigo, 0);
+    assert_eq!(estado["destravado"], false);
+    assert_eq!(estado["fase"], "trancado");
+    assert_eq!(estado["ciclos"], 0);
+    let texto = nota(
+        &["estado", "--cofre", re.cofre(), "--estado", re.estado()],
+        "",
+    );
+    assert!(texto.stdout.contains("trancado"), "{}", texto.stdout);
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(!re.cofre.path().join("do-pc.md").exists());
+
+    // Frase errada: recusada. Certa: destrava e o primeiro ciclo baixa a nota.
+    let (codigo, _, erro) = json(&["destravar"], "frase errada\n");
+    assert_eq!(codigo, 1);
+    assert!(erro.contains("Frase secreta incorreta"), "{erro}");
+    assert!(!erro.contains("frase errada"));
+    let (codigo, estado, erro) = json(&["destravar", "--json"], &format!("{FRASE}\n"));
+    assert_eq!(codigo, 0, "{erro}");
+    assert_eq!(estado["destravado"], true);
+    let baixada = esperar(|| fs::read_to_string(re.cofre.path().join("do-pc.md")).ok());
+    assert_eq!(baixada, "do pc para o re-servidor");
+    let (_, estado, _) = json(&["estado", "--json"], "");
+    assert_eq!(estado["destravado"], true);
+    assert_eq!(estado["notas"], 1);
+
+    // K e a frase nunca foram para o disco, nem com o serviço destravado.
+    let achados = vazamentos(&[re.estado.path(), re.cofre.path()], &pc.chave(), FRASE);
+    assert!(achados.is_empty(), "vazou: {achados:?}");
+
+    // Trancar: volta a trancado, o processo continua de pé.
+    let (codigo, estado, _) = json(&["trancar", "--json"], "");
+    assert_eq!(codigo, 0);
+    assert_eq!(estado["destravado"], false);
+    assert!(
+        filho.0.try_wait().unwrap().is_none(),
+        "o serviço continua rodando"
+    );
+    let (_, estado, _) = json(&["estado", "--json"], "");
+    assert_eq!(estado["fase"], "trancado");
+    let achados = vazamentos(&[re.estado.path(), re.cofre.path()], &pc.chave(), FRASE);
+    assert!(achados.is_empty(), "vazou: {achados:?}");
+}
+
+#[test]
+fn a_varredura_acha_o_que_procura() {
+    // A prova de que K e a frase não estão no disco só vale se a varredura enxerga um vazamento.
+    let pasta = tempfile::tempdir().unwrap();
+    let chave = [0xAB_u8; 32];
+    assert!(vazamentos(&[pasta.path()], &chave, FRASE).is_empty());
+    fs::write(pasta.path().join("a"), chave).unwrap();
+    fs::write(pasta.path().join("b"), "abab".repeat(16)).unwrap();
+    fs::write(pasta.path().join("c"), format!("x {FRASE} y")).unwrap();
+    let achados = vazamentos(&[pasta.path()], &chave, FRASE);
+    assert_eq!(achados.len(), 3, "{achados:?}");
+}
+
+#[test]
+fn o_servico_nao_sobe_sem_conectar_e_nao_sobe_dois() {
+    let servidor = Servidor::novo();
+    let _pc = Pc::novo(&servidor);
+    let re = Headless::novo(&servidor);
+    let sem = nota(
+        &["servico", "--cofre", re.cofre(), "--estado", re.estado()],
+        "",
+    );
+    assert_eq!(sem.codigo, 1);
+    assert!(sem.stderr.contains("nota conectar"), "{}", sem.stderr);
+
+    assert_eq!(re.conectar(&servidor, FRASE).codigo, 0);
+    let primeiro = executavel()
+        .args(["servico", "--cofre", re.cofre(), "--estado", re.estado()])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let _primeiro = ProcessoServico(primeiro);
+    let controle = re.estado.path().join("controle.json");
+    esperar(|| controle.exists().then_some(()));
+    let segundo = nota(
+        &["servico", "--cofre", re.cofre(), "--estado", re.estado()],
+        "",
+    );
+    assert_eq!(segundo.codigo, 1);
+    assert!(
+        segundo.stderr.contains("Já existe um serviço"),
+        "{}",
+        segundo.stderr
+    );
+    assert!(
+        controle.exists(),
+        "o segundo não apagou o arquivo do primeiro"
+    );
+}
+
+/// Só Linux: SIGTERM (o que o systemd manda) faz o serviço sair limpo, com código 0 e sem deixar
+/// o arquivo de controle.
+#[cfg(unix)]
+#[test]
+fn sigterm_faz_o_servico_sair_limpo() {
+    let servidor = Servidor::novo();
+    let _pc = Pc::novo(&servidor);
+    let re = Headless::novo(&servidor);
+    assert_eq!(re.conectar(&servidor, FRASE).codigo, 0);
+    let mut filho = executavel()
+        .args(["servico", "--cofre", re.cofre(), "--estado", re.estado()])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let controle = re.estado.path().join("controle.json");
+    esperar(|| controle.exists().then_some(()));
+    // Destravado também, para provar que sair com a sync ligada não trava.
+    assert_eq!(
+        nota(
+            &["destravar", "--cofre", re.cofre(), "--estado", re.estado()],
+            &format!("{FRASE}\n")
+        )
+        .codigo,
+        0
+    );
+    let status = Command::new("kill")
+        .args(["-TERM", &filho.id().to_string()])
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let codigo = esperar(|| filho.try_wait().unwrap());
+    assert!(codigo.success(), "saiu com {codigo:?}");
+    assert!(!controle.exists(), "o arquivo de controle foi apagado");
+}
