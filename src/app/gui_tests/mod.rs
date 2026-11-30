@@ -17,6 +17,7 @@ mod dividir;
 mod dobrar_listas;
 mod edicao;
 mod editor_ux;
+mod grafo_filtros;
 mod historico;
 mod historico_config;
 mod historico_h3h4;

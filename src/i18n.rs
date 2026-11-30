@@ -153,6 +153,14 @@ pub fn t(english: &str) -> &str {
         "Table" => "Tabela",
         "Divider" => "Linha divisória",
         "Callout" => "Callout",
+        // Filtros do grafo (pasta, tipo, autor)
+        "Folder" => "Pasta",
+        "Type" => "Tipo",
+        "Author" => "Autor",
+        "Search…" => "Buscar…",
+        "Clear" => "Limpar",
+        "No values" => "Nenhum valor",
+        "Vault root" => "Raiz do cofre",
         other => other,
     }
 }
