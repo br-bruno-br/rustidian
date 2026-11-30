@@ -281,6 +281,8 @@ pub struct NotesApp {
     replace: replace_ui::Substituir,
     /// A vista das tarefas com data (item 17) e o índice delas.
     pub(crate) tarefas: crate::tasks_ui::State,
+    /// Exportar a nota ativa em HTML ou PDF (item 20).
+    pub(crate) export: crate::export_ui::ExportUi,
     page_preview: crate::page_preview::Manager,
     pub(crate) graph: crate::graph_ui::Manager,
     pub(crate) canvases: crate::canvas_ui::Manager,
@@ -415,6 +417,7 @@ impl NotesApp {
             file_move: Default::default(),
             replace: Default::default(),
             tarefas: Default::default(),
+            export: Default::default(),
             page_preview: Default::default(),
             graph: Default::default(),
             canvases: Default::default(),
@@ -4919,6 +4922,23 @@ impl NotesApp {
                                         self.ask(Dialog::SaveCopy);
                                         ui.close();
                                     }
+                                    if self.export_available() {
+                                        for (label, format) in [
+                                            ("Export as HTML…", crate::export_ui::Format::Html),
+                                            ("Export as PDF…", crate::export_ui::Format::Pdf),
+                                        ] {
+                                            let response = ui.button(rustidian::i18n::t(label));
+                                            crate::ui_probe::record(
+                                                ui.ctx(),
+                                                format!("note-menu:{label}"),
+                                                response.rect,
+                                            );
+                                            if response.clicked() {
+                                                self.start_export(format);
+                                                ui.close();
+                                            }
+                                        }
+                                    }
                                     ui.separator();
                                     for (label, dialog) in [
                                         ("Rename or move…", Dialog::RenameNote),
@@ -6534,6 +6554,11 @@ impl NotesApp {
                             command.name != rustidian::commands::CLOSE_OTHER_TABS
                         });
                     }
+                    if !self.export_available() {
+                        matches.retain(|command| {
+                            !rustidian::commands::is_export_command(command.name)
+                        });
+                    }
                     if !tab.is_some_and(crate::canvas_ui::is_canvas_tab) {
                         matches.retain(|command| {
                             !matches!(
@@ -7614,6 +7639,8 @@ impl NotesApp {
             "Go to previous tab" => self.step_tab(true),
             "File recovery: Open local history" => self.open_recovery(true),
             // Histórico H3/H4
+            rustidian::commands::EXPORT_HTML => self.start_export(crate::export_ui::Format::Html),
+            rustidian::commands::EXPORT_PDF => self.start_export(crate::export_ui::Format::Pdf),
             rustidian::commands::SHOW_TASKS => {
                 if self.vault.is_some() {
                     self.tarefas.open_panel();
@@ -7826,6 +7853,41 @@ impl NotesApp {
                 } else {
                     self.open_note_at(&copy, true);
                 }
+            }
+            Err(error) => self.error = Some(error),
+        }
+    }
+
+    /// A aba ativa é uma nota Markdown de verdade (não imagem, quadro nem grafo): só então exporta.
+    fn export_available(&self) -> bool {
+        self.tabs.get(self.active).is_some_and(|tab| {
+            !tab.document.is_blank()
+                && !tab.document.is_image()
+                && tab.view != View::Graph
+                && rustidian::vault::is_markdown(&tab.document.path)
+        })
+    }
+
+    /// Exportar a nota ativa: o diálogo de salvar, o arquivo e (no PDF) o Edge rodam em threads.
+    fn start_export(&mut self, format: crate::export_ui::Format) {
+        if !self.export_available() {
+            self.error = Some("Abra uma nota Markdown para exportar.".into());
+            return;
+        }
+        let tab = &self.tabs[self.active];
+        let job = crate::export_ui::Job::new(
+            format,
+            self.vault.as_ref(),
+            &tab.document.path,
+            &tab.document.text,
+        );
+        match self.export.start(&self.ctx, job) {
+            Ok(()) => {
+                self.error = None;
+                self.status = match format {
+                    crate::export_ui::Format::Html => "Exportando a nota em HTML…".into(),
+                    crate::export_ui::Format::Pdf => "Exportando a nota em PDF…".into(),
+                };
             }
             Err(error) => self.error = Some(error),
         }
@@ -8536,6 +8598,18 @@ impl eframe::App for NotesApp {
                         "Não foi possível mostrar este item no gerenciador de arquivos do sistema. Tente de novo.".into(),
                     );
                 }
+            }
+        }
+        if let Some(outcome) = self.export.poll(&self.ctx) {
+            match outcome {
+                crate::export_ui::Outcome::Done(path) => {
+                    self.status = format!("Exportado: {}", path.display());
+                }
+                crate::export_ui::Outcome::Failed(error) => {
+                    self.status.clear();
+                    self.error = Some(error);
+                }
+                crate::export_ui::Outcome::Cancelled => self.status.clear(),
             }
         }
         #[cfg(unix)]

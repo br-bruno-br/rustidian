@@ -165,6 +165,11 @@ pub fn t(english: &str) -> &str {
         "At startup and once a day, a Windows notice tells how many dated tasks are due today or overdue. Off by default." => {
             "Ao abrir e uma vez por dia, o Windows avisa quantas tarefas com data vencem hoje ou estão atrasadas. Desligado por padrão."
         }
+        // Exportar a nota (item 20)
+        "Export as HTML…" => "Exportar como HTML…",
+        "Export as PDF…" => "Exportar como PDF…",
+        "Export note as HTML" => "Exportar nota como HTML",
+        "Export note as PDF" => "Exportar nota como PDF",
         other => other,
     }
 }
