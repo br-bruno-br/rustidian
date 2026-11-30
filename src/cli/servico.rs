@@ -10,6 +10,7 @@
 //! (`controle`) e, na H3, o endpoint HTTP da Tailscale chamam as mesmas.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -271,6 +272,65 @@ impl Drop for Servico {
     fn drop(&mut self) {
         self.trancar();
     }
+}
+
+/// O vigia da pasta do cofre: quando um arquivo muda ali, pede ao serviço um ciclo (o serviço
+/// espera `Timing::after_save` sem outra mudança, o debounce, e não passa de `longest_wait`).
+/// Mudanças dentro de pastas de ponto (`.trash`, `.obsidian`, `.git`) e arquivos temporários do
+/// motor (que começam com ponto) não pedem ciclo. Vale enquanto o `Vigia` existir.
+pub struct Vigia {
+    _watcher: notify::RecommendedWatcher,
+}
+
+pub fn vigiar(servico: Arc<Servico>) -> Result<Vigia, String> {
+    use notify::{EventKind, RecursiveMode, Watcher};
+    let raiz = servico.cofre().to_path_buf();
+    let base = raiz.clone();
+    let mut watcher = notify::recommended_watcher(move |evento: notify::Result<notify::Event>| {
+        let Ok(evento) = evento else { return };
+        if matches!(evento.kind, EventKind::Access(_)) {
+            return;
+        }
+        if evento.paths.iter().any(|caminho| conta(&base, caminho)) {
+            servico.mudou_localmente();
+        }
+    })
+    .map_err(|e| format!("Não foi possível vigiar a pasta do cofre: {e}"))?;
+    watcher
+        .watch(&raiz, RecursiveMode::Recursive)
+        .map_err(|e| format!("Não foi possível vigiar a pasta do cofre: {e}"))?;
+    Ok(Vigia { _watcher: watcher })
+}
+
+/// O caminho muda o que se sincroniza? Não, se alguma parte dele (dentro do cofre) começa com ponto.
+fn conta(raiz: &Path, caminho: &Path) -> bool {
+    let Ok(relativo) = caminho.strip_prefix(raiz) else {
+        return true;
+    };
+    !relativo
+        .components()
+        .any(|parte| parte.as_os_str().to_string_lossy().starts_with('.'))
+}
+
+/// O processo de longa duração (`nota servico`): o canal de controle e o vigia no ar, o serviço
+/// trancado até alguém destravar. Volta quando `parar` vira `true` (SIGTERM, Ctrl+C), depois de
+/// tranca-lo: a sync para, K é zerada e o `controle.json` some.
+pub fn rodar(servico: Arc<Servico>, parar: &AtomicBool) -> Result<(), String> {
+    let canal = super::controle::Canal::iniciar(Arc::clone(&servico))?;
+    let vigia = vigiar(Arc::clone(&servico))?;
+    eprintln!(
+        "nota servico: cofre {}; canal de controle em 127.0.0.1:{}; TRANCADO (destrave com \"nota destravar\").",
+        servico.cofre().display(),
+        canal.porta()
+    );
+    while !parar.load(Ordering::Relaxed) {
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    eprintln!("nota servico: saindo (trancando, K esquecida).");
+    drop(vigia);
+    drop(canal);
+    servico.trancar();
+    Ok(())
 }
 
 fn fase(fase: Phase) -> &'static str {

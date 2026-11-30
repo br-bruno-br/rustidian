@@ -1,10 +1,19 @@
 //! Os comandos de sincronização do `nota`: acha o cofre e a pasta de estado e chama cada um.
+//!
+//! `conectar` e `servico` trabalham sozinhos; `destravar`, `trancar` e `estado` são clientes do
+//! serviço pelo canal de controle (`controle`).
 
 use std::path::PathBuf;
+use std::sync::Arc;
+
+use crate::sync::runner::Timing;
 
 use super::args::{Comando, Opcoes};
+use super::controle::{self, Resposta};
+use super::entrada::apagar;
 use super::estado::Estado;
-use super::{Contexto, Saida, conectar, uso_errado};
+use super::servico::{EstadoServico, Servico, rodar};
+use super::{Contexto, Saida, conectar, sinal, uso_errado};
 
 const CHAVE_SALVA: &str = "--chave-salva: ainda não disponível; decisão pendente do dono. Por ora a chave do cofre só fica na memória do serviço: depois de cada reinício, destrave com \"nota destravar\".";
 
@@ -36,16 +45,23 @@ pub(super) fn executar(
         Err(mensagem) => return uso_errado(&mensagem),
     };
     let resultado = match comando {
-        Comando::Conectar => match cofre.as_deref() {
-            Some(cofre) => conectar::conectar(opcoes, cofre, &estado, contexto.ler_frase),
-            None => return uso_errado("Informe o cofre com --cofre <pasta> ou com NOTA_COFRE."),
-        },
-        _ => Err("Este comando ainda não está pronto.".to_owned()),
+        Comando::Conectar | Comando::Servico => {
+            let Some(cofre) = cofre.as_deref() else {
+                return uso_errado("Informe o cofre com --cofre <pasta> ou com NOTA_COFRE.");
+            };
+            if comando == Comando::Conectar {
+                conectar::conectar(opcoes, cofre, &estado, contexto.ler_frase)
+            } else {
+                servico(cofre, estado, contexto)
+            }
+        }
+        Comando::Estado => pedir(&estado, "estado", None, opcoes.json, formatar_estado),
+        Comando::Trancar => pedir(&estado, "trancar", None, opcoes.json, |_| {
+            "Trancado: o serviço esqueceu a chave e parou de sincronizar.\n".into()
+        }),
+        Comando::Destravar => destravar(&estado, opcoes.json, contexto),
+        _ => Err("Este comando não é da sincronização.".to_owned()),
     };
-    saida(resultado)
-}
-
-fn saida(resultado: Result<String, String>) -> Saida {
     match resultado {
         Ok(stdout) => Saida {
             codigo: 0,
@@ -58,4 +74,82 @@ fn saida(resultado: Result<String, String>) -> Saida {
             stderr: format!("nota: {mensagem}\n"),
         },
     }
+}
+
+fn servico(cofre: &std::path::Path, estado: Estado, contexto: &Contexto) -> Result<String, String> {
+    let servico = Arc::new(Servico::novo(cofre, estado, Timing::default())?);
+    if contexto.tratar_sinais {
+        sinal::instalar();
+    }
+    rodar(servico, contexto.parar)?;
+    Ok(String::new())
+}
+
+fn destravar(estado: &Estado, json: bool, contexto: &Contexto) -> Result<String, String> {
+    let frase = (contexto.ler_frase)()?;
+    let resposta = controle::pedir(estado, "destravar", Some(&frase));
+    apagar(frase);
+    resultado(resposta?, json, |_| {
+        "Destravado: o serviço guarda a chave só na memória e já está sincronizando.\n".into()
+    })
+}
+
+fn pedir(
+    estado: &Estado,
+    comando: &str,
+    frase: Option<&str>,
+    json: bool,
+    texto: impl Fn(&EstadoServico) -> String,
+) -> Result<String, String> {
+    resultado(controle::pedir(estado, comando, frase)?, json, texto)
+}
+
+fn resultado(
+    resposta: Resposta,
+    json: bool,
+    texto: impl Fn(&EstadoServico) -> String,
+) -> Result<String, String> {
+    if !resposta.ok {
+        return Err(resposta
+            .erro
+            .unwrap_or_else(|| "O serviço recusou o pedido.".to_owned()));
+    }
+    let estado = resposta.estado.ok_or("O serviço respondeu sem o estado.")?;
+    if json {
+        let mut saida = serde_json::to_string(&estado).map_err(|e| e.to_string())?;
+        saida.push('\n');
+        return Ok(saida);
+    }
+    Ok(texto(&estado))
+}
+
+/// O texto de `nota estado`.
+fn formatar_estado(estado: &EstadoServico) -> String {
+    let mut saida = if estado.destravado {
+        format!("estado: destravado ({})\n", estado.fase)
+    } else {
+        "estado: trancado\n".to_owned()
+    };
+    match &estado.ultimo_ciclo {
+        Some(hora) => saida.push_str(&format!("último ciclo: {hora}\n")),
+        None => saida.push_str("último ciclo: nenhum ainda\n"),
+    }
+    saida.push_str(&format!(
+        "ciclos: {}\nnotas: {}\n",
+        estado.ciclos, estado.notas
+    ));
+    saida.push_str(&format!("conflitos: {}\n", estado.conflitos.len()));
+    for conflito in &estado.conflitos {
+        saida.push_str(&format!("  {conflito}\n"));
+    }
+    if let Some(erro) = &estado.erro {
+        saida.push_str(&format!("erro: {erro}\n"));
+    }
+    if let Some(motivo) = &estado.offline {
+        saida.push_str(&format!("sem conexão: {motivo}\n"));
+    }
+    for recusado in &estado.recusados {
+        saida.push_str(&format!("recusado: {recusado}\n"));
+    }
+    saida
 }

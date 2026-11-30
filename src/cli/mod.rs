@@ -1,18 +1,33 @@
-//! O `nota`: um CLI só de leitura sobre um cofre em pasta (H1 do plano headless).
+//! O `nota`: um CLI sobre um cofre em pasta, sem tela (H1 e H2 do plano headless).
 //!
 //! `executar` recebe os argumentos e devolve o código de saída e os textos de stdout e stderr,
 //! sem imprimir nada: o binário (`src/bin/nota.rs`) só escreve e sai, e a H3 (HTTP e MCP) pode
 //! chamar os mesmos comandos. Os textos são em pt-BR, direto no código.
 //!
-//! Códigos de saída: 0 deu certo; 1 nada encontrado ou nota inexistente; 2 uso errado.
+//! Códigos de saída: 0 deu certo; 1 nada encontrado, nota inexistente ou falha da sincronização;
+//! 2 uso errado.
 //!
-//! O índice é o do app: `Vault::open_with_photo` com a foto do índice na pasta de estado
-//! (`paths::state_file`), a mesma que o app usa, então o app e o CLI se aquecem um ao outro.
-//! Nada é gravado dentro do cofre.
+//! **Leitura (H1)**: buscar, ler, listar, backlinks, menções e consulta. O índice é o do app:
+//! `Vault::open_with_photo` com a foto do índice na pasta de estado (`paths::state_file`), a
+//! mesma que o app usa, então o app e o CLI se aquecem um ao outro. Nada é gravado dentro do cofre.
+//!
+//! **Sincronização (H2)**: o aparelho headless é mais um aparelho da sync.
+//! - `conectar` (`conectar.rs`): o primeiro pareamento; grava a config e o token, nunca K.
+//! - `servico` (`servico.rs`): o processo de longa duração (systemd). Sobe TRANCADO e vigia a
+//!   pasta; destravado, roda o `SyncRunner` do app.
+//! - `destravar`, `trancar`, `estado`: clientes do serviço pelo canal de controle (`controle.rs`).
+//! - Em disco, fora do cofre (`estado.rs`): `sync.json`, `sync.redb`, `token` (0600) e
+//!   `controle.json` (0600). Só na memória (`segredos.rs`): a chave K e, por um instante, a frase.
+//!
+//! Exemplo de unidade do systemd (a H3 acrescenta o HTTP):
+//! `ExecStart=/usr/local/bin/nota servico --cofre /srv/cofre --estado /var/lib/nota`, com
+//! `KillSignal=SIGTERM` (o padrão) e `Restart=on-failure`. Depois de cada início:
+//! `nota destravar --cofre /srv/cofre --estado /var/lib/nota`.
 
 mod args;
 mod comandos;
 mod conectar;
+pub mod controle;
 pub mod entrada;
 pub mod estado;
 pub mod segredos;

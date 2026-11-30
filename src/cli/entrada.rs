@@ -75,8 +75,6 @@ impl Drop for SemEco {
 /// `nota` controla).
 pub fn apagar(frase: String) {
     let mut bytes = frase.into_bytes();
-    for byte in &mut bytes {
-        *byte = 0;
-    }
+    bytes.fill(0);
     std::hint::black_box(&bytes);
 }

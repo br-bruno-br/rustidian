@@ -1,4 +1,4 @@
-//! `nota`: lê um cofre de notas em pasta, sem tela e sem escrever nada. Veja `nota --ajuda`.
+//! `nota`: lê um cofre de notas em pasta e o mantém em sincronia (H1 e H2), sem tela. Veja `nota --ajuda`.
 //!
 //! Compila com `--no-default-features`. O trabalho está em `rustidian::cli`; aqui só se escreve
 //! o que ele devolveu e se sai com o código dele (0, 1 ou 2).

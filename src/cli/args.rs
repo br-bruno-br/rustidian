@@ -104,6 +104,8 @@ pub struct Opcoes {
 }
 
 #[derive(Debug, PartialEq, Eq)]
+// Um `Pedido` existe uma vez por execução: o tamanho das opções não importa.
+#[allow(clippy::large_enum_variant)]
 pub enum Pedido {
     Ajuda,
     Executar {
