@@ -3,6 +3,8 @@ mod conflito;
 pub(crate) mod escritor_ui;
 #[path = "historico_ui.rs"]
 pub(crate) mod historico_ui;
+#[path = "replace_ui.rs"]
+pub(crate) mod replace_ui;
 #[path = "settings_ui.rs"]
 pub(crate) mod settings_ui;
 #[path = "sync_ui.rs"]
@@ -276,6 +278,7 @@ pub struct NotesApp {
     /// H3/H4: galhos do desfazer, achar o que apaguei, histórico do trecho.
     escritor: escritor_ui::Manager,
     file_move: crate::file_move_ui::Manager,
+    replace: replace_ui::Substituir,
     page_preview: crate::page_preview::Manager,
     pub(crate) graph: crate::graph_ui::Manager,
     pub(crate) canvases: crate::canvas_ui::Manager,
@@ -408,6 +411,7 @@ impl NotesApp {
             recovery_manager: Default::default(),
             escritor: Default::default(),
             file_move: Default::default(),
+            replace: Default::default(),
             page_preview: Default::default(),
             graph: Default::default(),
             canvases: Default::default(),
@@ -956,6 +960,7 @@ impl NotesApp {
                     }
                     if opening {
                         self.file_move = Default::default();
+                        self.replace = Default::default();
                         self.page_preview.close();
                         self.closed_tabs.clear();
                         self.always_update_links = rustidian::paths::read_obsidian::<
@@ -2337,6 +2342,7 @@ impl NotesApp {
             || self.recovery_manager.active()
             || self.escritor.active()
             || self.file_move.active()
+            || self.replace.active()
         {
             return;
         }
@@ -3133,6 +3139,7 @@ impl NotesApp {
                         input.request_focus();
                         self.search_focus = false;
                     }
+                    self.replace.panel(ui, &self.search);
                     ui.add_space(theme::space::S);
                     if let Some(vault) = &self.vault {
                         self.search_cache.update(&self.search, vault);
@@ -4198,6 +4205,7 @@ impl NotesApp {
             || self.recovery_manager.active()
             || self.escritor.active()
             || self.file_move.active()
+            || self.replace.active()
     }
 
     fn graph_view(&mut self, ui: &mut egui::Ui, local: bool) {
@@ -4969,6 +4977,7 @@ impl NotesApp {
                 && !self.recovery_manager.active()
                 && !self.escritor.active()
                 && !self.file_move.active()
+                && !self.replace.active()
                 && ui.is_enabled()
                 && ui.memory(|memory| memory.allows_interaction(ui.layer_id()))
                 && (self.editor.has_focus(ui.ctx(), id)
@@ -5991,6 +6000,9 @@ impl NotesApp {
                 }
                 self.focus_editor();
             }
+            return;
+        }
+        if self.replace_dialog(ctx) {
             return;
         }
         if self.file_move.active() {
@@ -8574,6 +8586,7 @@ impl NotesApp {
             || self.recovery_manager.active()
             || self.escritor.active()
             || self.file_move.active()
+            || self.replace.active()
             || self.find.open
             || egui::Popup::is_any_open(&ctx);
         self.editor.typewriter = self.focus_mode;
@@ -8607,7 +8620,8 @@ impl NotesApp {
             && !self.workspace_manager.open
             && !self.recovery_manager.active()
             && !self.escritor.active()
-            && !self.file_move.active();
+            && !self.file_move.active()
+            && !self.replace.active();
         if let Some(kind) = crate::window::title_bar(ui, &self.window_title, file_actions_enabled) {
             self.start_open_picker(kind);
         }
@@ -8730,6 +8744,7 @@ impl NotesApp {
                 });
             });
         });
+        self.replace_notice(&ctx);
         crate::ui_probe::record(ui.ctx(), "status-bar", status.response.rect);
         if self.dialog.is_none()
             && let Some(error) = self.error.clone()
@@ -8831,6 +8846,7 @@ impl NotesApp {
             && !self.recovery_manager.active()
             && !self.escritor.active()
             && !self.file_move.active()
+            && !self.replace.active()
             && ctx.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, Key::S))
         {
             self.save(self.active);
