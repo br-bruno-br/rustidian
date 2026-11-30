@@ -26,6 +26,8 @@ pub mod install_linux;
 pub mod math;
 pub mod metadata;
 pub mod multicursor;
+/// Diálogo de arquivo do sistema (rfd no Windows): coisa de tela, fora do build sem `desktop`.
+#[cfg(feature = "desktop")]
 pub mod native_picker;
 pub mod navigation;
 pub mod note_aids;
