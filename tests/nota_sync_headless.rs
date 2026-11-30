@@ -642,6 +642,38 @@ fn o_canal_de_controle_so_atende_com_o_segredo_certo() {
     assert!(controle::pedir(&estado, "estado", None).is_err());
 }
 
+#[test]
+fn cinco_frases_erradas_no_canal_travam_o_destravar_ate_a_certa_espera() {
+    let servidor = Servidor::novo();
+    let _pc = Pc::novo(&servidor);
+    let (re, servico) = headless_conectado(&servidor);
+    let servico = Arc::new(servico);
+    let canal = Canal::iniciar(Arc::clone(&servico)).unwrap();
+    let estado = Estado::em(re.estado.path());
+
+    for tentativa in 1..=5 {
+        let resposta = controle::pedir(&estado, "destravar", Some("frase errada")).unwrap();
+        assert!(!resposta.ok);
+        let erro = resposta.erro.unwrap();
+        assert!(
+            erro.contains("Frase secreta incorreta"),
+            "{tentativa}: {erro}"
+        );
+    }
+    // A sexta, mesmo com a frase CERTA, espera: o limite vale para quem chuta e para quem acerta.
+    let resposta = controle::pedir(&estado, "destravar", Some(FRASE)).unwrap();
+    assert!(!resposta.ok);
+    let erro = resposta.erro.unwrap();
+    assert!(erro.contains("Muitas frases erradas"), "{erro}");
+    assert!(erro.contains("espere"), "{erro}");
+    assert!(!erro.contains(FRASE) && !erro.contains("frase errada"));
+    assert!(!servico.destravado());
+    // O resto do canal segue atendendo.
+    assert!(controle::pedir(&estado, "estado", None).unwrap().ok);
+    assert!(controle::pedir(&estado, "trancar", None).unwrap().ok);
+    drop(canal);
+}
+
 /// O `nota servico` de verdade, num processo.
 struct ProcessoServico(std::process::Child);
 

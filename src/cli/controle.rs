@@ -11,17 +11,21 @@
 //! - A frase só passa pela conexão local, num campo do pedido. Nenhuma estrutura daqui
 //!   deriva `Debug`, e nenhuma mensagem de erro repete o pedido: a frase não vai para log.
 //!
-//! `Servico::destravar` é a função que faz o trabalho; o canal só a chama. A H3 (o endpoint HTTP
-//! na Tailscale) chama a mesma função, sem este canal.
+//! `Servico::destravar` é a função que faz o trabalho; o canal só a chama. O HTTP da Tailscale
+//! (H3a) é só de leitura e nunca destrava: a frase só entra por aqui.
+//! - Frase errada tem freio: 5 erros seguidos travam o `destravar` por 60 s (nem a frase certa
+//!   passa nesse tempo), e cada nova rodada de 5 erros dobra a espera, até 15 min. O freio só
+//!   conta `WrongPassphrase` (rede fora do ar não é chute) e vive na memória do serviço.
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use crate::sync::connect::ConnectError;
 use nota_cripto::ChaveCofre;
 use serde::{Deserialize, Serialize};
 
@@ -35,6 +39,45 @@ const MAIOR_PEDIDO: u64 = 64 * 1024;
 const ESPERA_DO_PEDIDO: Duration = Duration::from_secs(10);
 /// O cliente espera até isto pela resposta: destravar baixa a chave e roda o Argon2id.
 const ESPERA_DA_RESPOSTA: Duration = Duration::from_secs(150);
+
+/// Quantas frases erradas seguidas travam o `destravar`, e a primeira espera (ela dobra a cada
+/// nova rodada de erros, até o teto). Quem chuta a frase pelo canal local esbarra aqui.
+const ERROS_ATE_ESPERAR: u32 = 5;
+const ESPERA_INICIAL: Duration = Duration::from_secs(60);
+const ESPERA_MAXIMA: Duration = Duration::from_secs(15 * 60);
+
+/// O freio do `destravar` com frase errada, só na memória do serviço.
+#[derive(Default)]
+struct Freio {
+    erros: u32,
+    rodadas: u32,
+    ate: Option<Instant>,
+}
+
+impl Freio {
+    /// Quanto falta para poder tentar de novo, se está travado.
+    fn espera(&self, agora: Instant) -> Option<Duration> {
+        self.ate
+            .filter(|ate| agora < *ate)
+            .map(|ate| ate.duration_since(agora))
+    }
+
+    fn errou(&mut self, agora: Instant) {
+        self.erros += 1;
+        if self.erros >= ERROS_ATE_ESPERAR {
+            let espera = ESPERA_INICIAL
+                .saturating_mul(1u32 << self.rodadas.min(10))
+                .min(ESPERA_MAXIMA);
+            self.ate = Some(agora + espera);
+            self.rodadas += 1;
+            self.erros = 0;
+        }
+    }
+
+    fn acertou(&mut self) {
+        *self = Self::default();
+    }
+}
 
 #[derive(Serialize, Deserialize)]
 struct Arquivo {
@@ -126,6 +169,7 @@ impl Canal {
         gravar_privado(&estado.controle, &conteudo)
             .map_err(|e| format!("Não foi possível gravar o arquivo de controle: {e}"))?;
 
+        let freio = Arc::new(Mutex::new(Freio::default()));
         let parar = Arc::new(AtomicBool::new(false));
         let parar_da_thread = Arc::clone(&parar);
         let thread = std::thread::Builder::new()
@@ -136,9 +180,10 @@ impl Canal {
                         Ok((conexao, _)) => {
                             let servico = Arc::clone(&servico);
                             let segredo = segredo.clone();
+                            let freio = Arc::clone(&freio);
                             let _ = std::thread::Builder::new()
                                 .name("nota-controle-pedido".into())
-                                .spawn(move || atender(conexao, &servico, &segredo));
+                                .spawn(move || atender(conexao, &servico, &segredo, &freio));
                         }
                         Err(_) => std::thread::sleep(Duration::from_millis(50)),
                     }
@@ -168,11 +213,11 @@ impl Drop for Canal {
     }
 }
 
-fn atender(mut conexao: TcpStream, servico: &Servico, segredo: &str) {
+fn atender(mut conexao: TcpStream, servico: &Servico, segredo: &str, freio: &Mutex<Freio>) {
     let _ = conexao.set_nonblocking(false);
     let _ = conexao.set_read_timeout(Some(ESPERA_DO_PEDIDO));
     let resposta = match ler_pedido(&conexao) {
-        Some(pedido) => responder(pedido, servico, segredo),
+        Some(pedido) => responder(pedido, servico, segredo, freio),
         None => Resposta::erro("Pedido inválido."),
     };
     if let Ok(mut linha) = serde_json::to_vec(&resposta) {
@@ -192,18 +237,19 @@ fn ler_pedido(conexao: &TcpStream) -> Option<PedidoBruto> {
     pedido
 }
 
-fn responder(pedido: PedidoBruto, servico: &Servico, segredo: &str) -> Resposta {
+fn responder(
+    pedido: PedidoBruto,
+    servico: &Servico,
+    segredo: &str,
+    freio: &Mutex<Freio>,
+) -> Resposta {
     if !iguais(&pedido.segredo, segredo) {
         return Resposta::erro("Segredo do canal de controle incorreto.");
     }
     let resposta = match pedido.comando.as_str() {
         "estado" => Ok(()),
         "destravar" => match pedido.frase {
-            Some(frase) => {
-                let resultado = servico.destravar(&frase);
-                apagar(frase);
-                resultado.map_err(|e| e.to_string())
-            }
+            Some(frase) => destravar_com_freio(servico, frase, freio),
             None => Err("O pedido de destravar veio sem a frase.".to_owned()),
         },
         "trancar" => {
@@ -227,6 +273,36 @@ fn responder(pedido: PedidoBruto, servico: &Servico, segredo: &str) -> Resposta 
         },
         Err(mensagem) => Resposta::erro(mensagem),
     }
+}
+
+/// `destravar` com o freio das frases erradas: depois de 5 erros seguidos o serviço nem tenta
+/// (nem com a frase certa) até a espera acabar. Só `WrongPassphrase` conta: servidor fora do
+/// ar ou token recusado não são chute.
+fn destravar_com_freio(
+    servico: &Servico,
+    frase: String,
+    freio: &Mutex<Freio>,
+) -> Result<(), String> {
+    let travar = || freio.lock().unwrap_or_else(PoisonError::into_inner);
+    // Já destravado, a frase nem é conferida: não há o que proteger nem o que contar.
+    let confere = !servico.destravado();
+    if confere && let Some(falta) = travar().espera(Instant::now()) {
+        apagar(frase);
+        return Err(format!(
+            "Muitas frases erradas seguidas: espere {} s antes de tentar destravar de novo.",
+            falta.as_secs() + 1
+        ));
+    }
+    let resultado = servico.destravar(&frase);
+    apagar(frase);
+    if confere {
+        match &resultado {
+            Ok(()) => travar().acertou(),
+            Err(ConnectError::WrongPassphrase) => travar().errou(Instant::now()),
+            Err(_) => {}
+        }
+    }
+    resultado.map_err(|e| e.to_string())
 }
 
 fn lido(estado: &Estado) -> Result<Arquivo, String> {
@@ -276,4 +352,78 @@ pub fn pedir(estado: &Estado, comando: &str, frase: Option<&str>) -> Result<Resp
         .read_line(&mut linha)
         .map_err(|e| format!("O serviço não respondeu: {e}"))?;
     serde_json::from_str(&linha).map_err(|_| "O serviço respondeu algo ilegível.".to_owned())
+}
+
+#[cfg(test)]
+mod testes {
+    use super::*;
+
+    #[test]
+    fn cinco_erros_seguidos_travam_o_destravar_e_a_espera_cresce() {
+        let mut freio = Freio::default();
+        let t0 = Instant::now();
+        for _ in 0..4 {
+            freio.errou(t0);
+        }
+        assert_eq!(freio.espera(t0), None, "4 erros ainda deixam tentar");
+        freio.errou(t0);
+        assert_eq!(freio.espera(t0), Some(Duration::from_secs(60)));
+        assert_eq!(
+            freio.espera(t0 + Duration::from_secs(59)),
+            Some(Duration::from_secs(1))
+        );
+        assert_eq!(freio.espera(t0 + Duration::from_secs(60)), None);
+
+        // Passada a espera, mais 5 erros dobram o castigo (120 s); depois 240 s...
+        let t1 = t0 + Duration::from_secs(61);
+        for _ in 0..5 {
+            freio.errou(t1);
+        }
+        assert_eq!(freio.espera(t1), Some(Duration::from_secs(120)));
+        let t2 = t1 + Duration::from_secs(121);
+        for _ in 0..5 {
+            freio.errou(t2);
+        }
+        assert_eq!(freio.espera(t2), Some(Duration::from_secs(240)));
+    }
+
+    #[test]
+    fn a_espera_tem_teto_de_15_minutos() {
+        let mut freio = Freio::default();
+        let mut agora = Instant::now();
+        for _ in 0..20 {
+            for _ in 0..5 {
+                freio.errou(agora);
+            }
+            assert!(freio.espera(agora).unwrap() <= Duration::from_secs(15 * 60));
+            agora += Duration::from_secs(16 * 60);
+        }
+        assert_eq!(
+            freio.espera(agora - Duration::from_secs(16 * 60)),
+            Some(Duration::from_secs(15 * 60))
+        );
+    }
+
+    #[test]
+    fn um_acerto_zera_os_erros_e_a_espera() {
+        let mut freio = Freio::default();
+        let agora = Instant::now();
+        for _ in 0..4 {
+            freio.errou(agora);
+        }
+        freio.acertou();
+        for _ in 0..4 {
+            freio.errou(agora);
+        }
+        assert_eq!(freio.espera(agora), None, "a contagem recomeçou do zero");
+        freio.errou(agora);
+        assert!(freio.espera(agora).is_some());
+        freio.acertou();
+        assert_eq!(freio.espera(agora), None);
+        // E a espera volta a ser a de 60 s, não a de uma rodada mais alta.
+        for _ in 0..5 {
+            freio.errou(agora);
+        }
+        assert_eq!(freio.espera(agora), Some(Duration::from_secs(60)));
+    }
 }
