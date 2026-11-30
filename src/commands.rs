@@ -28,6 +28,14 @@ pub const FIND_ERASED: &str = "History: Find what I erased";
 pub const PASSAGE_HISTORY: &str = "History: History of this passage";
 /// A vista das tarefas com data (item 17). Sem atalho: a paleta basta.
 pub const SHOW_TASKS: &str = "Tasks: Show tasks with dates";
+/// Exportar a nota da aba ativa (item 20). Sem atalho: a paleta e o menu "⋯" da nota bastam.
+pub const EXPORT_HTML: &str = "Export note as HTML";
+pub const EXPORT_PDF: &str = "Export note as PDF";
+
+/// Se o comando é um dos de exportar a nota (só aparece e só roda numa nota Markdown).
+pub fn is_export_command(name: &str) -> bool {
+    matches!(name, EXPORT_HTML | EXPORT_PDF)
+}
 pub const UNDO_CLOSE_TAB: &str = "Undo close tab";
 pub const SPLIT_RIGHT: &str = "Split right";
 pub const SPLIT_DOWN: &str = "Split down";
@@ -373,6 +381,16 @@ pub const ALL: &[Command] = &[
         scope: Scope::Global,
     },
     Command {
+        name: EXPORT_HTML,
+        shortcut: "",
+        scope: Scope::Document,
+    },
+    Command {
+        name: EXPORT_PDF,
+        shortcut: "",
+        scope: Scope::Document,
+    },
+    Command {
         name: "File recovery: Open local history",
         shortcut: "",
         scope: Scope::Global,
@@ -623,6 +641,8 @@ pub fn label(name: &str) -> &str {
         DUPLICATE_FILE => "Fazer uma cópia do arquivo atual",
         MOVE_FILE => "Mover o arquivo atual para outra pasta",
         SHOW_TASKS => "Tarefas: Mostrar tarefas com data",
+        EXPORT_HTML => "Exportar nota como HTML",
+        EXPORT_PDF => "Exportar nota como PDF",
         UNDO_CLOSE_TAB => "Reabrir aba fechada",
         SPLIT_RIGHT => "Dividir à direita",
         SPLIT_DOWN => "Dividir abaixo",

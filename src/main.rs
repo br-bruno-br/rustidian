@@ -7,6 +7,7 @@ mod code_ui;
 mod diagrams;
 mod editor_ui;
 mod explorer_selection;
+mod export_ui;
 mod file_move_ui;
 mod file_tree;
 mod format_bar_ui;
