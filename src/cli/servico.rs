@@ -385,7 +385,7 @@ fn fase(fase: Phase) -> &'static str {
 }
 
 /// As notas `.md` da pasta, sem entrar em pastas de ponto (`.trash`, `.obsidian`, `.git`).
-fn contar_notas(cofre: &Path) -> usize {
+pub(super) fn contar_notas(cofre: &Path) -> usize {
     walkdir::WalkDir::new(cofre)
         .into_iter()
         .filter_entry(|e| e.depth() == 0 || !e.file_name().to_string_lossy().starts_with('.'))

@@ -168,15 +168,22 @@ impl Tentativas {
     }
 }
 
-struct Interno {
+/// O que as consultas precisam, sem rede nem token: o cofre, o índice aberto e de onde vem o estado.
+/// O HTTP (`/v1/*` e `/mcp`) e o `nota mcp` por stdio usam o mesmo `Nucleo`, então a busca, a leitura
+/// e a recusa de caminho fora do cofre são sempre as mesmas.
+pub(super) struct Nucleo {
     cofre: PathBuf,
-    foto: PathBuf,
-    tokens: Tokens,
+    foto: IndexPhoto,
     fonte: FonteDoEstado,
-    limites: Limites,
-    tentativas: Mutex<Tentativas>,
     /// O índice aberto e quando. Um pedido por vez abre ou usa o índice (a memória do HP é curta).
     vault: Mutex<Option<(Instant, Vault)>>,
+}
+
+struct Interno {
+    nucleo: Nucleo,
+    tokens: Tokens,
+    limites: Limites,
+    tentativas: Mutex<Tentativas>,
     ativas: AtomicUsize,
 }
 
@@ -205,13 +212,14 @@ impl ServidorHttp {
             .map(PathBuf::from)
             .unwrap_or_default();
         let interno = Arc::new(Interno {
-            cofre: config.cofre,
-            foto: pasta.join("indice-http.photo"),
+            nucleo: Nucleo::novo(
+                config.cofre,
+                IndexPhoto::At(pasta.join("indice-http.photo")),
+                fonte,
+            ),
             tokens: Tokens::em(&config.estado),
-            fonte,
             limites: config.limites,
             tentativas: Mutex::new(Tentativas::default()),
-            vault: Mutex::new(None),
             ativas: AtomicUsize::new(0),
         });
         let parar = Arc::new(AtomicBool::new(false));
@@ -277,13 +285,7 @@ fn aceitar(escuta: &TcpListener, interno: &Arc<Interno>, parar: &AtomicBool) {
         // O índice parado ocupa memória à toa: solta depois de um tempo sem uso.
         if ultima_limpeza.elapsed() >= Duration::from_millis(500) {
             ultima_limpeza = Instant::now();
-            if let Ok(mut vault) = interno.vault.try_lock()
-                && vault
-                    .as_ref()
-                    .is_some_and(|(quando, _)| quando.elapsed() > VALIDADE_DO_INDICE)
-            {
-                *vault = None;
-            }
+            interno.nucleo.soltar_o_indice_parado();
         }
     }
 }
@@ -296,9 +298,9 @@ fn recusar_ocupado(mut conexao: TcpStream) {
     let _ = conexao.shutdown(Shutdown::Both);
 }
 
-struct Resposta {
-    codigo: u16,
-    corpo: String,
+pub(super) struct Resposta {
+    pub(super) codigo: u16,
+    pub(super) corpo: String,
     extras: Vec<(&'static str, String)>,
 }
 
@@ -540,80 +542,139 @@ fn tratar(interno: &Interno, pedido: &Pedido, ip: IpAddr, agora: Instant) -> Res
     if pedido.metodo != "GET" {
         return Resposta::erro(405, "Só GET: este servidor é somente leitura.").com("Allow", "GET");
     }
-    rotear(interno, &pedido.alvo)
+    rotear(&interno.nucleo, &pedido.alvo)
 }
 
-fn rotear(interno: &Interno, alvo: &str) -> Resposta {
+fn rotear(nucleo: &Nucleo, alvo: &str) -> Resposta {
     let (caminho, consulta) = alvo.split_once('?').unwrap_or((alvo, ""));
     let parametros = match parametros(consulta) {
         Ok(parametros) => parametros,
         Err(mensagem) => return Resposta::erro(400, &mensagem),
     };
-    match rota(interno, caminho, &parametros) {
+    match nucleo.rota(caminho, &parametros) {
         Ok(resposta) | Err(resposta) => resposta,
     }
 }
 
-fn rota(
-    interno: &Interno,
-    caminho: &str,
-    parametros: &HashMap<String, String>,
-) -> Result<Resposta, Resposta> {
-    let obrigatorio = |nome: &str| -> Result<&str, Resposta> {
-        parametros
-            .get(nome)
-            .map(|valor| valor.trim())
-            .filter(|valor| !valor.is_empty())
-            .ok_or_else(|| Resposta::erro(400, &format!("Faltou o parâmetro {nome}.")))
-    };
-    let limite = |padrao: Option<usize>| -> Result<Option<usize>, Resposta> {
-        match parametros.get("limite") {
-            None => Ok(padrao),
-            Some(texto) => match texto.trim().parse::<usize>() {
-                Ok(limite) if limite > 0 => Ok(Some(limite.min(MAIOR_LIMITE))),
-                _ => Err(Resposta::erro(
-                    400,
-                    &format!("limite pede um número inteiro maior que zero, não \"{texto}\"."),
-                )),
-            },
+impl Nucleo {
+    pub(super) fn novo(cofre: PathBuf, foto: IndexPhoto, fonte: FonteDoEstado) -> Self {
+        Self {
+            cofre,
+            foto,
+            fonte,
+            vault: Mutex::new(None),
         }
-    };
-    let opcoes = |limite| Opcoes {
-        json: true,
-        limite,
-        ..Opcoes::default()
-    };
-    match caminho {
-        "/v1/estado" => {
-            let estado = (interno.fonte)();
-            Ok(Resposta::json(
-                200,
-                serde_json::to_string(&estado).unwrap_or_else(|_| "{}".into()),
-            ))
+    }
+
+    /// As rotas de leitura, pelo caminho (`/v1/buscar`...) e os parâmetros já decodificados. O
+    /// `/mcp` chama isto mesmo com os argumentos da ferramenta, para valer as mesmas regras.
+    pub(super) fn rota(
+        &self,
+        caminho: &str,
+        parametros: &HashMap<String, String>,
+    ) -> Result<Resposta, Resposta> {
+        let obrigatorio = |nome: &str| -> Result<&str, Resposta> {
+            parametros
+                .get(nome)
+                .map(|valor| valor.trim())
+                .filter(|valor| !valor.is_empty())
+                .ok_or_else(|| Resposta::erro(400, &format!("Faltou o parâmetro {nome}.")))
+        };
+        let limite = |padrao: Option<usize>| -> Result<Option<usize>, Resposta> {
+            match parametros.get("limite") {
+                None => Ok(padrao),
+                Some(texto) => match texto.trim().parse::<usize>() {
+                    Ok(limite) if limite > 0 => Ok(Some(limite.min(MAIOR_LIMITE))),
+                    _ => Err(Resposta::erro(
+                        400,
+                        &format!("limite pede um número inteiro maior que zero, não \"{texto}\"."),
+                    )),
+                },
+            }
+        };
+        let opcoes = |limite| Opcoes {
+            json: true,
+            limite,
+            ..Opcoes::default()
+        };
+        match caminho {
+            "/v1/estado" => {
+                let estado = (self.fonte)();
+                Ok(Resposta::json(
+                    200,
+                    serde_json::to_string(&estado).unwrap_or_else(|_| "{}".into()),
+                ))
+            }
+            "/v1/buscar" => {
+                let q = obrigatorio("q")?;
+                Ok(self.consultar(Comando::Buscar, q, &opcoes(limite(None)?)))
+            }
+            "/v1/ler" => {
+                let nota = nota_dentro_do_cofre(obrigatorio("caminho")?)?;
+                Ok(self.consultar(Comando::Ler, nota, &opcoes(None)))
+            }
+            "/v1/backlinks" => {
+                let nota = nota_dentro_do_cofre(obrigatorio("caminho")?)?;
+                Ok(self.consultar(
+                    Comando::Backlinks,
+                    nota,
+                    &opcoes(limite(Some(LIMITE_PADRAO))?),
+                ))
+            }
+            "/v1/listar" => {
+                let mut opcoes = opcoes(limite(Some(MAIOR_LIMITE))?);
+                opcoes.pasta = parametros.get("pasta").cloned();
+                opcoes.tag = parametros.get("tag").cloned();
+                Ok(self.consultar(Comando::Listar, "", &opcoes))
+            }
+            _ => Err(Resposta::erro(404, "Rota desconhecida.")),
         }
-        "/v1/buscar" => {
-            let q = obrigatorio("q")?;
-            Ok(interno.consultar(Comando::Buscar, q, &opcoes(limite(None)?)))
+    }
+
+    /// Roda o comando do CLI sobre o índice e traduz o resultado: `[]` é 200, "não achei" é 404
+    /// e uso errado (uma busca que o app recusa) é 400.
+    fn consultar(&self, comando: Comando, texto: &str, opcoes: &Opcoes) -> Resposta {
+        let resultado = self.com_vault(|vault| comandos::executar(comando, texto, opcoes, vault));
+        match resultado {
+            Err(mensagem) => Resposta::erro(500, &mensagem),
+            Ok(Ok(saida)) => Resposta::json(200, saida.trim_end().to_owned()),
+            Ok(Err(Falha::Uso(mensagem))) => Resposta::erro(400, &mensagem),
+            Ok(Err(Falha::Nada { mensagem, stdout })) => {
+                if stdout.trim().is_empty() {
+                    Resposta::erro(404, &mensagem)
+                } else {
+                    Resposta::json(200, stdout.trim_end().to_owned())
+                }
+            }
         }
-        "/v1/ler" => {
-            let nota = nota_dentro_do_cofre(obrigatorio("caminho")?)?;
-            Ok(interno.consultar(Comando::Ler, nota, &opcoes(None)))
+    }
+
+    fn com_vault<T>(&self, usar: impl FnOnce(&Vault) -> T) -> Result<T, String> {
+        let mut guarda = self.vault.lock().unwrap_or_else(PoisonError::into_inner);
+        if guarda
+            .as_ref()
+            .is_none_or(|(quando, _)| quando.elapsed() > VALIDADE_DO_INDICE)
+        {
+            // Solta o índice velho antes de abrir o novo: dois juntos estourariam a memória.
+            *guarda = None;
+            let vault = Vault::open_with_photo(&self.cofre, self.foto.clone())?;
+            *guarda = Some((Instant::now(), vault));
         }
-        "/v1/backlinks" => {
-            let nota = nota_dentro_do_cofre(obrigatorio("caminho")?)?;
-            Ok(interno.consultar(
-                Comando::Backlinks,
-                nota,
-                &opcoes(limite(Some(LIMITE_PADRAO))?),
-            ))
+        match guarda.as_ref() {
+            Some((_, vault)) => Ok(usar(vault)),
+            None => Err("O índice do cofre não abriu.".into()),
         }
-        "/v1/listar" => {
-            let mut opcoes = opcoes(limite(Some(MAIOR_LIMITE))?);
-            opcoes.pasta = parametros.get("pasta").cloned();
-            opcoes.tag = parametros.get("tag").cloned();
-            Ok(interno.consultar(Comando::Listar, "", &opcoes))
+    }
+
+    /// O índice parado ocupa memória à toa: solta depois de um tempo sem uso.
+    pub(super) fn soltar_o_indice_parado(&self) {
+        if let Ok(mut vault) = self.vault.try_lock()
+            && vault
+                .as_ref()
+                .is_some_and(|(quando, _)| quando.elapsed() > VALIDADE_DO_INDICE)
+        {
+            *vault = None;
         }
-        _ => Err(Resposta::erro(404, "Rota desconhecida.")),
     }
 }
 
@@ -653,43 +714,6 @@ fn decodificar(texto: &str) -> Result<String, String> {
         return Err("Um parâmetro tem um caractere nulo.".into());
     }
     Ok(decodificado.into_owned())
-}
-
-impl Interno {
-    /// Roda o comando do CLI sobre o índice e traduz o resultado: `[]` é 200, "não achei" é 404
-    /// e uso errado (uma busca que o app recusa) é 400.
-    fn consultar(&self, comando: Comando, texto: &str, opcoes: &Opcoes) -> Resposta {
-        let resultado = self.com_vault(|vault| comandos::executar(comando, texto, opcoes, vault));
-        match resultado {
-            Err(mensagem) => Resposta::erro(500, &mensagem),
-            Ok(Ok(saida)) => Resposta::json(200, saida.trim_end().to_owned()),
-            Ok(Err(Falha::Uso(mensagem))) => Resposta::erro(400, &mensagem),
-            Ok(Err(Falha::Nada { mensagem, stdout })) => {
-                if stdout.trim().is_empty() {
-                    Resposta::erro(404, &mensagem)
-                } else {
-                    Resposta::json(200, stdout.trim_end().to_owned())
-                }
-            }
-        }
-    }
-
-    fn com_vault<T>(&self, usar: impl FnOnce(&Vault) -> T) -> Result<T, String> {
-        let mut guarda = self.vault.lock().unwrap_or_else(PoisonError::into_inner);
-        if guarda
-            .as_ref()
-            .is_none_or(|(quando, _)| quando.elapsed() > VALIDADE_DO_INDICE)
-        {
-            // Solta o índice velho antes de abrir o novo: dois juntos estourariam a memória.
-            *guarda = None;
-            let vault = Vault::open_with_photo(&self.cofre, IndexPhoto::At(self.foto.clone()))?;
-            *guarda = Some((Instant::now(), vault));
-        }
-        match guarda.as_ref() {
-            Some((_, vault)) => Ok(usar(vault)),
-            None => Err("O índice do cofre não abriu.".into()),
-        }
-    }
 }
 
 #[cfg(test)]
