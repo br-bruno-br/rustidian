@@ -54,4 +54,4 @@ Sem merge na main sem o dono pedir.
 ## Situação em 30/11, 13h30
 
 - Feitos todos os itens, menos o 9 (Excalidraw), que precisa de um desenho `.excalidraw.md` feito no Obsidian do dono.
-- Última bateria (23bf136): fmt, clippy, 580 testes do app, 428 da lib e `spacing_scale` passando. A suíte de integração (`cargo test --tests`) passou em 9f772c1 (antes da captura rápida); com a captura ainda não rodou, por falta de disco (12 GB): falta limpar o `target-ux`.
+- Última bateria (23bf136): fmt, clippy, 580 testes do app, 428 da lib e `spacing_scale` passando. A suíte de integração (`cargo test --tests`) passou em 9f772c1 (antes da captura rápida); com a captura rodou depois do `cargo clean`: todos os testes de integração passaram. No mesmo `cargo test --tests`, o teste de tela `calendario::clique_no_dia_vazio_cria_a_pasta_das_diarias_quando_nao_existe` falhou uma vez sob carga (a suíte levou 728 s, com outra compilação ao lado) e passou 3 de 3 sozinho: instável sob carga, como o do autosave do quadro.
