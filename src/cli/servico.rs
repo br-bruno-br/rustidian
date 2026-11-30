@@ -7,7 +7,8 @@
 //! K. A frase nunca é gravada nem registrada; K nunca vai para o disco.
 //!
 //! `destravar`, `trancar` e `estado` são funções da lib, sem TCP: o canal de controle local
-//! (`controle`) e, na H3, o endpoint HTTP da Tailscale chamam as mesmas.
+//! (`controle`) as chama. O HTTP da Tailscale (`http`, H3a) é só de leitura e só chama `estado`:
+//! destravar e trancar nunca passam por ele.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -328,18 +329,45 @@ fn conta(raiz: &Path, caminho: &Path) -> bool {
 /// O processo de longa duração (`nota servico`): o canal de controle e o vigia no ar, o serviço
 /// trancado até alguém destravar. Volta quando `parar` vira `true` (SIGTERM, Ctrl+C), depois de
 /// tranca-lo: a sync para, K é zerada e o `controle.json` some.
-pub fn rodar(servico: Arc<Servico>, parar: &AtomicBool) -> Result<(), String> {
+pub fn rodar(
+    servico: Arc<Servico>,
+    parar: &AtomicBool,
+    http: Option<std::net::SocketAddr>,
+) -> Result<(), String> {
     let canal = super::controle::Canal::iniciar(Arc::clone(&servico))?;
     let vigia = vigiar(Arc::clone(&servico))?;
+    // O HTTP somente leitura (H3a): sobe junto, lê o cofre em claro e o estado do serviço.
+    let servidor_http = match http {
+        Some(endereco) => {
+            let fonte = Arc::clone(&servico);
+            Some(super::http::ServidorHttp::iniciar(
+                super::http::ConfigHttp {
+                    endereco,
+                    cofre: servico.cofre().to_path_buf(),
+                    estado: servico.estado_arquivos().clone(),
+                    limites: super::http::Limites::default(),
+                },
+                Arc::new(move || fonte.estado()),
+            )?)
+        }
+        None => None,
+    };
     eprintln!(
         "nota servico: cofre {}; canal de controle em 127.0.0.1:{}; TRANCADO (destrave com \"nota destravar\").",
         servico.cofre().display(),
         canal.porta()
     );
+    if let Some(servidor) = &servidor_http {
+        eprintln!(
+            "nota servico: HTTP somente leitura em {} (tokens: nota http-token).",
+            servidor.endereco()
+        );
+    }
     while !parar.load(Ordering::Relaxed) {
         std::thread::sleep(Duration::from_millis(200));
     }
     eprintln!("nota servico: saindo (trancando, K esquecida).");
+    drop(servidor_http);
     drop(vigia);
     drop(canal);
     servico.trancar();

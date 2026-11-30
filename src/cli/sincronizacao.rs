@@ -14,10 +14,12 @@ use super::entrada::apagar;
 use super::estado::Estado;
 use super::servico::{EstadoServico, Servico, rodar};
 use super::token::TokenServico;
+use super::tokens_http::Tokens;
 use super::{Contexto, Saida, conectar, sinal, uso_errado};
 
 pub(super) fn executar(
     comando: Comando,
+    texto: &str,
     opcoes: &Opcoes,
     cofre_do_ambiente: Option<PathBuf>,
     contexto: &Contexto,
@@ -56,6 +58,7 @@ pub(super) fn executar(
             "Trancado: o serviço esqueceu a chave e parou de sincronizar.\n".into()
         }),
         Comando::Destravar => destravar(&estado, opcoes.json, contexto),
+        Comando::HttpToken => http_token(&estado, texto, opcoes),
         _ => Err("Este comando não é da sincronização.".to_owned()),
     };
     match resultado {
@@ -95,8 +98,55 @@ fn servico(
     if contexto.tratar_sinais {
         sinal::instalar();
     }
-    rodar(servico, contexto.parar)?;
+    rodar(servico, contexto.parar, opcoes.http)?;
     Ok(String::new())
+}
+
+/// `nota http-token novo|listar|revogar`: os tokens do HTTP somente leitura (`tokens_http.rs`).
+/// O token novo vai para o stdout (e só para lá); o aviso, para o stderr.
+fn http_token(estado: &Estado, sub: &str, opcoes: &Opcoes) -> Result<String, String> {
+    let tokens = Tokens::em(estado);
+    let nome = opcoes.nome.as_deref().unwrap_or_default();
+    match sub {
+        "novo" => {
+            let token = tokens.novo(nome)?;
+            eprintln!(
+                "nota: token do aparelho \"{}\" criado. Ele aparece só desta vez e só o hash fica em {}; entregue-o ao aparelho agora (Authorization: Bearer <token>).",
+                nome.trim(),
+                estado.http_tokens.display()
+            );
+            if opcoes.json {
+                Ok(format!(
+                    "{}\n",
+                    serde_json::json!({ "nome": nome.trim(), "token": token })
+                ))
+            } else {
+                Ok(format!("{token}\n"))
+            }
+        }
+        "revogar" => {
+            tokens.revogar(nome)?;
+            Ok(format!("Token de \"{}\" revogado.\n", nome.trim()))
+        }
+        _ => {
+            let lista = tokens.listar()?;
+            if opcoes.json {
+                let mut saida = serde_json::to_string(&lista).map_err(|e| e.to_string())?;
+                saida.push('\n');
+                return Ok(saida);
+            }
+            if lista.is_empty() {
+                return Ok(
+                    "Nenhum token do HTTP. Crie um: nota http-token novo --nome <aparelho>.\n"
+                        .into(),
+                );
+            }
+            Ok(lista
+                .iter()
+                .map(|token| format!("{}  (criado em {})\n", token.nome, token.criado))
+                .collect())
+        }
+    }
 }
 
 fn destravar(estado: &Estado, json: bool, contexto: &Contexto) -> Result<String, String> {

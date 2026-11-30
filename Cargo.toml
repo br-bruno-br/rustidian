@@ -94,6 +94,9 @@ base64 = "0.22"
 ed25519-dalek = { version = "2.2", default-features = false, features = ["std"] }
 sha2 = "0.10"
 percent-encoding = "2.3"
+# O servidor HTTP só de leitura do `nota servico` (H3a): só o parser de requisição; o resto é std.
+# Já estava no lock (hyper, do nota-servidor); MIT OR Apache-2.0.
+httparse = "1.10"
 serde_yaml_ng = "0.10"
 serde-saphyr = { version = "2.0", default-features = false, features = ["deserialize"] }
 regex = "1.12"

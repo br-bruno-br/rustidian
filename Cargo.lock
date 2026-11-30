@@ -4610,6 +4610,7 @@ dependencies = [
  "epaint",
  "fastrand",
  "htmd",
+ "httparse",
  "image",
  "imara-diff",
  "keyring",

@@ -87,8 +87,9 @@ fn segredo_novo() -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-/// Comparação que não para no primeiro byte diferente.
-fn iguais(a: &str, b: &str) -> bool {
+/// Comparação que não para no primeiro byte diferente (a do canal de controle e a dos tokens do
+/// HTTP, que comparam os hashes de mesmo tamanho).
+pub(super) fn iguais(a: &str, b: &str) -> bool {
     a.len() == b.len()
         && a.bytes()
             .zip(b.bytes())

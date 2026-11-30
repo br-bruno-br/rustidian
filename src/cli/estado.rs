@@ -3,7 +3,8 @@
 //! - `sync.json`: a configuração da sync (servidor, nome do aparelho), sem segredo;
 //! - `sync.redb`: o banco de estado do motor `nota-sync`;
 //! - `controle.json`: a porta TCP do canal de controle e o segredo local (0600), gravados
-//!   pelo serviço enquanto ele roda.
+//!   pelo serviço enquanto ele roda;
+//! - `http-tokens.json`: os tokens do HTTP somente leitura, só como SHA-256 (0600; `tokens_http.rs`).
 //!
 //! Nenhum segredo vive aqui: nem K nem o token do aparelho. O token vem do systemd (`token.rs`) e
 //! fica só na memória do serviço. Um arquivo `token` que uma versão antiga deixou nesta pasta é
@@ -23,6 +24,8 @@ pub struct Estado {
     /// O arquivo `token` de versões antigas. NUNCA é lido; só se avisa que ele existe.
     token_antigo: PathBuf,
     pub controle: PathBuf,
+    /// Os tokens do HTTP somente leitura (só hashes): `http-tokens.json`, 0600.
+    pub http_tokens: PathBuf,
 }
 
 impl Estado {
@@ -39,6 +42,8 @@ impl Estado {
                 .ok_or_else(sem_pasta)?,
             controle: crate::paths::state_file(cofre, "nota-controle", "json")
                 .ok_or_else(sem_pasta)?,
+            http_tokens: crate::paths::state_file(cofre, "nota-http-tokens", "json")
+                .ok_or_else(sem_pasta)?,
         })
     }
 
@@ -50,6 +55,7 @@ impl Estado {
             },
             token_antigo: pasta.join("token"),
             controle: pasta.join("controle.json"),
+            http_tokens: pasta.join("http-tokens.json"),
         }
     }
 

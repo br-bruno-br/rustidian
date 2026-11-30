@@ -29,6 +29,20 @@ Sincronização (o aparelho headless; a chave do cofre só fica na memória do s
   trancar              o serviço esquece a chave e para de sincronizar
   estado               trancado ou destravado, último ciclo, erros, conflitos e número de notas (--json)
 
+HTTP somente leitura (para os outros aparelhos da Tailscale consultarem o cofre; o MCP e a escrita vêm depois):
+  servico --http <IP:PORTA>
+                       liga o HTTP dentro do serviço. Só o IP da Tailscale deste computador
+                       (100.64.0.0/10 ou fd7a:115c:a1e0::/48) ou 127.0.0.1/::1; 0.0.0.0 e :: são
+                       recusados. Rotas GET, em JSON, com \"Authorization: Bearer <token>\":
+                       /v1/estado, /v1/buscar?q=&limite=, /v1/ler?caminho=, /v1/listar?pasta=&tag=&limite=,
+                       /v1/backlinks?caminho=&limite=. Funciona com o serviço trancado.
+  http-token novo --nome <aparelho>
+                       gera o token deste aparelho e o mostra UMA vez; só o hash fica em
+                       http-tokens.json, na pasta de estado (--estado)
+  http-token listar    nomes e datas dos tokens (--json); nunca o hash
+  http-token revogar --nome <aparelho>
+                       apaga o token; o serviço deixa de aceitá-lo na hora
+
 Opções:
   --cofre <pasta>      a pasta do cofre (ou a variável de ambiente NOTA_COFRE)
   --json               saída em JSON (uma lista; ler devolve um objeto)
@@ -40,6 +54,8 @@ Opções:
   --token-arquivo <F>  conectar: o arquivo com o token deste aparelho (emitido pelo servidor);
                        servico: o token, quando não há CREDENTIALS_DIRECTORY (teste e desenvolvimento)
   --aparelho <nome>    conectar: o nome deste aparelho nas cópias de conflito (padrão: o do computador)
+  --http <IP:PORTA>    servico: liga o HTTP somente leitura (veja acima)
+  --nome <aparelho>    http-token novo e revogar: o nome do aparelho dono do token
   --sem-foto           não lê nem grava a foto do índice
   --verboso            mostra no stderr o que o índice fez (notas lidas e reaproveitadas)
   -h, --ajuda          esta ajuda
@@ -61,6 +77,7 @@ pub enum Comando {
     Destravar,
     Trancar,
     Estado,
+    HttpToken,
 }
 
 impl Comando {
@@ -68,7 +85,12 @@ impl Comando {
     pub fn e_de_sincronizacao(self) -> bool {
         matches!(
             self,
-            Self::Conectar | Self::Servico | Self::Destravar | Self::Trancar | Self::Estado
+            Self::Conectar
+                | Self::Servico
+                | Self::Destravar
+                | Self::Trancar
+                | Self::Estado
+                | Self::HttpToken
         )
     }
 
@@ -85,6 +107,7 @@ impl Comando {
             "destravar" => Self::Destravar,
             "trancar" => Self::Trancar,
             "estado" => Self::Estado,
+            "http-token" => Self::HttpToken,
             _ => return None,
         })
     }
@@ -103,6 +126,10 @@ pub struct Opcoes {
     pub servidor: Option<String>,
     pub token_arquivo: Option<String>,
     pub aparelho: Option<String>,
+    /// `servico --http`: o endereço já conferido (Tailscale ou loopback).
+    pub http: Option<std::net::SocketAddr>,
+    /// `http-token`: o nome do aparelho.
+    pub nome: Option<String>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -157,6 +184,8 @@ pub fn interpretar(args: &[String]) -> Result<Pedido, String> {
             "--servidor" => opcoes.servidor = Some(valor(nome)?),
             "--token-arquivo" => opcoes.token_arquivo = Some(valor(nome)?),
             "--aparelho" => opcoes.aparelho = Some(valor(nome)?),
+            "--http" => opcoes.http = Some(super::http::validar_endereco(&valor(nome)?)?),
+            "--nome" => opcoes.nome = Some(valor(nome)?),
             "--cofre" => opcoes.cofre = Some(valor(nome)?),
             "--pasta" => opcoes.pasta = Some(valor(nome)?),
             "--tag" => opcoes.tag = Some(valor(nome)?),
@@ -182,6 +211,15 @@ pub fn interpretar(args: &[String]) -> Result<Pedido, String> {
     };
     let comando = Comando::de(nome).ok_or_else(|| format!("Comando desconhecido: {nome}."))?;
     let texto = texto.join(" ").trim().to_owned();
+    if comando == Comando::HttpToken {
+        return http_token(texto, opcoes);
+    }
+    if opcoes.http.is_some() && comando != Comando::Servico {
+        return Err("--http só vale para o comando servico.".into());
+    }
+    if opcoes.nome.is_some() {
+        return Err("--nome só vale para o comando http-token.".into());
+    }
     if comando.e_de_sincronizacao() {
         if !texto.is_empty() {
             return Err(format!("O comando {nome} não recebe texto."));
@@ -232,6 +270,46 @@ pub fn interpretar(args: &[String]) -> Result<Pedido, String> {
     Ok(Pedido::Executar {
         comando,
         texto,
+        opcoes,
+    })
+}
+
+/// `nota http-token novo|listar|revogar`: o subcomando vem no texto e `--nome` só vale em dois deles.
+fn http_token(sub: String, opcoes: Opcoes) -> Result<Pedido, String> {
+    let nome_dado = opcoes.nome.as_deref().map(str::trim);
+    match sub.as_str() {
+        "novo" | "revogar" => {
+            if nome_dado.is_none_or(str::is_empty) {
+                return Err(format!(
+                    "O comando http-token {sub} precisa de --nome <aparelho>."
+                ));
+            }
+        }
+        "listar" => {
+            if opcoes.nome.is_some() {
+                return Err("http-token listar não recebe --nome.".into());
+            }
+        }
+        _ => {
+            return Err(
+                "Use: nota http-token novo --nome <aparelho> | listar | revogar --nome <aparelho>."
+                    .into(),
+            );
+        }
+    }
+    if opcoes.http.is_some()
+        || opcoes.servidor.is_some()
+        || opcoes.aparelho.is_some()
+        || opcoes.token_arquivo.is_some()
+        || opcoes.pasta.is_some()
+        || opcoes.tag.is_some()
+        || opcoes.limite.is_some()
+    {
+        return Err("O comando http-token só aceita --nome, --estado, --cofre e --json.".into());
+    }
+    Ok(Pedido::Executar {
+        comando: Comando::HttpToken,
+        texto: sub,
         opcoes,
     })
 }

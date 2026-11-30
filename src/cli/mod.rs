@@ -31,11 +31,13 @@ mod conectar;
 pub mod controle;
 pub mod entrada;
 pub mod estado;
+pub mod http;
 pub mod segredos;
 pub mod servico;
 pub mod sinal;
 mod sincronizacao;
 pub mod token;
+mod tokens_http;
 
 use crate::{index_photo::IndexPhoto, vault::Vault};
 use std::path::{Path, PathBuf};
@@ -113,7 +115,7 @@ pub fn executar_com(
         Err(mensagem) => return uso_errado(&mensagem),
     };
     if comando.e_de_sincronizacao() {
-        return sincronizacao::executar(comando, &opcoes, cofre_do_ambiente, contexto);
+        return sincronizacao::executar(comando, &texto, &opcoes, cofre_do_ambiente, contexto);
     }
     let Some(cofre) = opcoes
         .cofre
