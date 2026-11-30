@@ -1,8 +1,8 @@
 //! O `nota`: um CLI sobre um cofre em pasta, sem tela (H1 e H2 do plano headless).
 //!
 //! `executar` recebe os argumentos e devolve o código de saída e os textos de stdout e stderr,
-//! sem imprimir nada: o binário (`src/bin/nota.rs`) só escreve e sai, e a H3 (HTTP e MCP) pode
-//! chamar os mesmos comandos. Os textos são em pt-BR, direto no código.
+//! sem imprimir nada: o binário (`src/bin/nota.rs`) só escreve e sai, e o HTTP (H3a) e, depois, o MCP
+//! (H3b) chamam os mesmos comandos. Os textos são em pt-BR, direto no código.
 //!
 //! Códigos de saída: 0 deu certo; 1 nada encontrado, nota inexistente ou falha da sincronização;
 //! 2 uso errado.
@@ -20,6 +20,11 @@
 //! - `destravar`, `trancar`, `estado`: clientes do serviço pelo canal de controle (`controle.rs`).
 //! - Em disco, fora do cofre (`estado.rs`): `sync.json`, `sync.redb` e `controle.json` (0600).
 //!   Só na memória (`segredos.rs`): a chave K, o token e, por um instante, a frase.
+//!
+//! **HTTP somente leitura (H3a)**: `nota servico --http <IP:PORTA>` (`http.rs`) deixa os outros
+//! aparelhos da Tailscale consultarem o cofre (`/v1/estado`, `buscar`, `ler`, `listar`,
+//! `backlinks`), com um token por aparelho (`nota http-token novo|listar|revogar`,
+//! `tokens_http.rs`). Só o IP da Tailscale ou o loopback; nunca destrava, tranca nem escreve.
 //!
 //! Exemplo completo de unidade do systemd (token por `LoadCredentialEncrypted`, endurecimento,
 //! `Restart=on-failure`, `MemoryMax`): `packaging/headless/nota.service`. Depois de cada início:
