@@ -28,16 +28,16 @@ Sem merge na main sem o dono pedir.
 | 1 | SVG blindado: limites de tamanho e de pixels, sem DTD/entidades, poucas threads fixas | **feito** (antes: 1 thread por SVG, sem limites; entidades simples do Illustrator seguem aceitas) | ddb53b1, be20bf0, 83c02cc |
 | 2 | Arquivo de fora do cofre continua salvável depois de reindexar o cofre | **feito** (a releitura automática ao abrir já perdia o convidado) | 829bb50 |
 | 3 | Fonte do sistema que não abre cai na fonte padrão | **feito** (antes derrubava o app; patch `FontData::check`) | 7559a4f, 4ae4ccc |
-| M | Medir qual é mais rápido, o original ou o nosso (pedido do dono): mesmo cofre e mesma máquina, sem abrir janela. Tempo por quadro ao digitar em nota grande (`examples/editor_benchmark`, que os dois têm), tempo para abrir e indexar um cofre grande, memória. Original compilado numa worktree à parte, só para rodar, sem ler o código. Fazer depois dos 3 primeiros itens | pendente | |
+| M | Medir qual é mais rápido, o original ou o nosso | **feito, com ressalva**: o original de hoje não compila no Windows (`terminal.rs` só Unix); medido contra a base comum de 28/10. Cofre ~17× mais rápido, editor +45 a 80% ao digitar e ~3,5× parado. Ver `MEDICAO-ORIGINAL-X-NOSSO.md` | af38043 |
 | 4 | Quebra de linha dentro de célula de tabela (Shift+Enter, `<br>` no arquivo) | **feito** (antes o Shift+Enter só tirava o foco) | c572bc1, f794b9b |
-| 5 | Links de saída contam também `[texto](nota.md)` | pendente: depois do item 2 (mesmos arquivos) | |
-| 6 | Link para um dia que não existe cria a nota diária (com o modelo do dono) | aprovado pelo dono (29/11) | |
+| 5 | Links de saída contam também `[texto](nota.md)` | em andamento (worktree `rustidian-conceitos-links`) | |
+| 6 | Link para um dia que não existe cria a nota diária (com o modelo do dono) | em andamento (worktree `rustidian-conceitos-dia`) | |
 | 7 | Conflito: arquivo mudou fora do app durante a edição → salvar a minha como cópia ou sobrescrever | aprovado pelo dono (29/11) | |
 | 8 | Filtros no grafo (autor, tipo, pasta; seleção múltipla com busca), sem perder `[[links]]` das propriedades | aprovado pelo dono (29/11) | |
 | 9 | Desenho Excalidraw (`.excalidraw.md` do plugin do Obsidian): primeiro testar com um desenho feito no Obsidian do dono; não regravar a cada traço | aprovado pelo dono (29/11) | |
 | 10 | Recursos novos nossos: o dono escolheu os 12 abaixo (29/11), a partir do levantamento do que já existe | escolhidos | |
 | 11 | Notas recentes (Ctrl+O com busca vazia e comando "Abrir nota recente") | **feito** (lista no estado do cofre; o app não mexe no workspace.json) | d47c7c4, 2bedbfd |
-| 12 | Meta de palavras do dia na barra de status | em andamento (worktree `rustidian-conceitos-meta`) | |
+| 12 | Meta de palavras do dia na barra de status | **feito** (pendente: no escuro a parte vazia da barrinha quase some; não há cor de sucesso no tema) | 5151fef, c957426 |
 | 13 | Modo foco: esconde painéis e abas, linha atual no meio (máquina de escrever) | em andamento (worktree `rustidian-conceitos-foco`) | |
 | 14 | Dobrar itens de lista com os subitens (como já dobra seção) | **feito** | 2945e43, 24cd026 |
 | 15 | Menu "/" de blocos no começo da linha (título, listas, tarefa, tabela, código, citação) | em andamento (worktree `rustidian-conceitos-barra`) | |
