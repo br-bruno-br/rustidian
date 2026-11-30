@@ -198,4 +198,19 @@ mod tests {
         assert_eq!(link_text("Projeto", "Projeto"), "[[Projeto]]");
         assert_eq!(link_text("Projeto", "projeto"), "[[Projeto|projeto]]");
     }
+
+    #[test]
+    fn skips_markdown_link_and_reference_definition_ranges() {
+        let text = "Veja [Projeto](Projeto.md) e o Projeto.
+
+[ref]: Projeto.md
+";
+        let link = 5..26;
+        assert_eq!(&text[link.clone()], "[Projeto](Projeto.md)");
+        let start = text.find("[ref]").unwrap();
+        let definition = start..text.len() - 1;
+        let ranges = spans(text, &names(&["Projeto"]), &[link, definition]);
+        assert_eq!(ranges.len(), 1);
+        assert_eq!(ranges[0].start, text.find("o Projeto.").unwrap() + 2);
+    }
 }

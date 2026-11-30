@@ -1304,9 +1304,11 @@ impl Vault {
             if from == path {
                 continue;
             }
-            let links: Vec<_> = reference_spans(text)
+            let (references, definitions) = reference_parse(text);
+            let links: Vec<_> = references
                 .into_iter()
-                .map(|(range, _)| range)
+                .map(|link| link.range)
+                .chain(definitions)
                 .collect();
             for range in crate::unlinked::spans(text, &names, &links) {
                 mentions.push(LinkedMention::at(&from, text, range));
@@ -1331,6 +1333,49 @@ impl Vault {
             path.to_owned()
         };
         relative.to_string_lossy().replace('\\', "/")
+    }
+
+    /// The notes `text`, as the text of the note at `from`, links to, as targets a reader can
+    /// follow, in order: wikilinks as written, and Markdown links to notes (`[a](b.md#c)`,
+    /// `[a](<b c.md>)`, `[a](b%20c.md)`) decoded, with their `#section`, as `target|label`
+    /// where the label is the note name (`b#c`), the way a wikilink alias is. Left out: external
+    /// URLs, images, links to the note itself (`[a](#c)`), links in code, and targets that are
+    /// not a `.md` note nor resolve to one.
+    pub fn outgoing_links(&self, from: &Path, text: &str) -> Vec<String> {
+        let mut targets = Vec::new();
+        for link in reference_parse(text).0 {
+            match link.kind {
+                LinkKind::Wiki => targets.push(link.target),
+                LinkKind::Image => {}
+                LinkKind::Markdown => {
+                    let target = link.target.trim();
+                    let name = target.split('#').next().unwrap_or("");
+                    if name.is_empty() || is_external_target(target) {
+                        continue;
+                    }
+                    let decoded = crate::paths::decode(target).unwrap_or_else(|| target.to_owned());
+                    let is_note = is_markdown(Path::new(decoded.split('#').next().unwrap_or("")))
+                        || self
+                            .resolve(from, target)
+                            .is_some_and(|path| is_markdown(&path));
+                    if is_note {
+                        // `target|label`, like a wikilink alias: the panel shows the label.
+                        let (path, section) = decoded
+                            .split_once('#')
+                            .map_or((decoded.as_str(), None), |(path, section)| {
+                                (path, Some(section))
+                            });
+                        let mut label = file_title(Path::new(path));
+                        if let Some(section) = section {
+                            label.push('#');
+                            label.push_str(section);
+                        }
+                        targets.push(format!("{decoded}|{label}"));
+                    }
+                }
+            }
+        }
+        targets
     }
 
     pub fn backlinks(&self, path: &Path) -> Vec<&Note> {
@@ -1585,37 +1630,97 @@ pub(crate) fn prose_lines(text: &str) -> impl Iterator<Item = &str> {
     })
 }
 
+/// What a link in a note is written as.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LinkKind {
+    /// `[[note]]` and `![[note]]`.
+    Wiki,
+    /// `[text](note.md)`, `[text][ref]`, `<https://...>`.
+    Markdown,
+    /// `![alt](file)`.
+    Image,
+}
+
+struct Reference {
+    range: std::ops::Range<usize>,
+    target: String,
+    kind: LinkKind,
+}
+
 fn reference_spans(text: &str) -> Vec<(std::ops::Range<usize>, String)> {
+    reference_parse(text)
+        .0
+        .into_iter()
+        .map(|link| (link.range, link.target))
+        .collect()
+}
+
+/// Every link of `text`, wiki and Markdown, in order, outside code, math and front matter; and
+/// the ranges of the `[label]: destination` definitions that Markdown links by label use.
+fn reference_parse(text: &str) -> (Vec<Reference>, Vec<std::ops::Range<usize>>) {
     use pulldown_cmark::{Event, Options, Parser, Tag};
     let maths = crate::math::spans(text);
-    let mut links = wiki_spans_outside(text, &maths);
-    let wiki_ranges: Vec<_> = links.iter().map(|(range, _)| range.clone()).collect();
+    let mut links: Vec<Reference> = wiki_spans_outside(text, &maths)
+        .into_iter()
+        .map(|(range, target)| Reference {
+            range,
+            target,
+            kind: LinkKind::Wiki,
+        })
+        .collect();
+    let wiki_count = links.len();
     let body = crate::metadata::frontmatter(text)
         .ok()
         .flatten()
         .map_or(0, |properties| properties.range.end);
-    for (event, range) in Parser::new_ext(
+    let parser = Parser::new_ext(
         &text[body..],
         Options::ENABLE_TABLES | Options::ENABLE_TASKLISTS | Options::ENABLE_FOOTNOTES,
-    )
-    .into_offset_iter()
-    {
-        if let Event::Start(Tag::Link { dest_url, .. } | Tag::Image { dest_url, .. }) = event {
-            let range = body + range.start..body + range.end;
-            if maths
+    );
+    let definitions = parser
+        .reference_definitions()
+        .iter()
+        .map(|(_, definition)| body + definition.span.start..body + definition.span.end)
+        .collect();
+    for (event, range) in parser.into_offset_iter() {
+        let (dest_url, kind) = match event {
+            Event::Start(Tag::Link { dest_url, .. }) => (dest_url, LinkKind::Markdown),
+            Event::Start(Tag::Image { dest_url, .. }) => (dest_url, LinkKind::Image),
+            _ => continue,
+        };
+        let range = body + range.start..body + range.end;
+        if maths
+            .iter()
+            .any(|math| math.range.start < range.end && math.range.end > range.start)
+            || links[..wiki_count]
                 .iter()
-                .any(|math| math.range.start < range.end && math.range.end > range.start)
-                || wiki_ranges
-                    .iter()
-                    .any(|wiki| wiki.start < range.end && wiki.end > range.start)
-            {
-                continue;
-            }
-            links.push((range, dest_url.into_string()));
+                .any(|wiki| wiki.range.start < range.end && wiki.range.end > range.start)
+        {
+            continue;
         }
+        links.push(Reference {
+            range,
+            target: dest_url.into_string(),
+            kind,
+        });
     }
-    links.sort_by_key(|(range, _)| (range.start, range.end));
-    links
+    links.sort_by_key(|link| (link.range.start, link.range.end));
+    (links, definitions)
+}
+
+/// Whether `target` names something outside the vault: `https:`, `mailto:`, `obsidian:`...
+fn is_external_target(target: &str) -> bool {
+    let target = target.trim();
+    target.starts_with("//")
+        || target.split_once(':').is_some_and(|(scheme, _)| {
+            scheme
+                .as_bytes()
+                .first()
+                .is_some_and(u8::is_ascii_alphabetic)
+                && scheme
+                    .bytes()
+                    .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, b'+' | b'-' | b'.'))
+        })
 }
 
 pub fn wiki_spans(text: &str) -> Vec<(std::ops::Range<usize>, String)> {
@@ -1712,6 +1817,85 @@ mod guest_tests {
         assert_eq!(
             fs::read_to_string(&open).unwrap(),
             "typed after the re-scan\n"
+        );
+    }
+}
+
+#[cfg(test)]
+mod markdown_link_tests {
+    use super::*;
+
+    fn kinds(text: &str) -> Vec<(&str, bool)> {
+        reference_parse(text)
+            .0
+            .into_iter()
+            .map(|link| (&text[link.range], link.kind == LinkKind::Image))
+            .collect()
+    }
+
+    #[test]
+    fn reference_parse_reads_wiki_markdown_and_image_links_but_not_code() {
+        let text = "[a](Nota.md) ![b](x.png) [[Wiki]] `[c](Nota.md)`\n\n```\n[d](Nota.md)\n```\n";
+        assert_eq!(
+            kinds(text),
+            [
+                ("[a](Nota.md)", false),
+                ("![b](x.png)", true),
+                ("[[Wiki]]", false)
+            ]
+        );
+    }
+
+    #[test]
+    fn reference_parse_keeps_the_destination_unwrapped_and_the_section() {
+        let text = "[a](<Nota com espaço.md#Seção>) [b](Nota%20x.md#S)";
+        let targets: Vec<_> = reference_parse(text)
+            .0
+            .into_iter()
+            .map(|link| link.target)
+            .collect();
+        assert_eq!(targets, ["Nota com espaço.md#Seção", "Nota%20x.md#S"]);
+    }
+
+    #[test]
+    fn reference_parse_reports_label_definitions_apart_from_the_links() {
+        let text = "[a][r]\n\n[r]: <Nota x.md> \"t\"\n";
+        let (links, definitions) = reference_parse(text);
+        assert_eq!(links.len(), 1);
+        assert_eq!(definitions.len(), 1);
+        assert!(text[definitions[0].clone()].starts_with("[r]: "));
+    }
+
+    #[test]
+    fn external_targets_are_the_ones_with_a_scheme_or_a_double_slash() {
+        for external in [
+            "https://a.b/Nota.md",
+            "http://a.b",
+            "mailto:a@b.c",
+            "obsidian://open",
+            "//a.b/c.md",
+        ] {
+            assert!(is_external_target(external), "{external}");
+        }
+        for local in [
+            "Nota.md",
+            "../Nota.md#Seção",
+            "Pasta/a:b.md",
+            "Nota com espaço.md",
+        ] {
+            assert!(!is_external_target(local), "{local}");
+        }
+    }
+
+    #[test]
+    fn outgoing_links_decode_markdown_targets_and_skip_what_is_not_a_note() {
+        let home = tempfile::tempdir().unwrap();
+        fs::write(home.path().join("Nota x.md"), "").unwrap();
+        let vault = Vault::open(home.path()).unwrap();
+        let text = "[a](Nota%20x.md#S) [b](<Nota x.md>) [c](x.png) ![d](Nota%20x.md) [e](#S) [f](https://a.b/c.md) [[Wiki|alias]]";
+        assert_eq!(
+            vault.outgoing_links(Path::new("Home.md"), text),
+            ["Nota x.md#S|Nota x#S", "Nota x.md|Nota x", "Wiki|alias"]
         );
     }
 }
