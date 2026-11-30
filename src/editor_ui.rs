@@ -235,6 +235,14 @@ pub struct Editor {
     multi: crate::multicursor_ui::MultiCursor,
     /// UX v1: a barra de formatação que flutua acima do texto selecionado.
     format_bar: crate::format_bar_ui::FormatBar,
+    /// Modo foco (máquina de escrever): ao digitar ou mover o cursor pelo teclado, a rolagem leva a
+    /// linha do cursor ao meio da área do editor. O app liga isto a cada quadro.
+    pub typewriter: bool,
+    /// Pede um único centramento (ao entrar no foco), assim que o editor tiver o foco.
+    pub typewriter_enter: bool,
+    /// Onde o cursor estava no quadro anterior: só um cursor que andou puxa a rolagem, então a roda
+    /// do mouse solta a linha até a próxima digitação.
+    typewriter_cursor: Option<usize>,
 }
 
 /// O que o editor guarda do texto que desenhou por último (R15). Com duas notas na tela, o painel
@@ -251,6 +259,28 @@ pub struct DocCaches {
 }
 
 impl Editor {
+    /// Máquina de escrever do modo foco: leva a linha do cursor ao meio da área do editor quando o
+    /// cursor andou pelo teclado (digitar, setas, desfazer) e no centramento pedido ao entrar.
+    /// Clicar, arrastar a seleção e rolar com a roda não puxam nada. A rolagem é a animação normal
+    /// do egui até um alvo fixo na coordenada do texto, então não há ida e volta entre quadros.
+    fn typewriter_scroll(&mut self, ui: &egui::Ui, output: &egui::text_edit::TextEditOutput) {
+        let cursor = output.cursor_range.map(|range| range.primary.index.0);
+        let focused = output.response.has_focus();
+        let pointer = ui.input(|input| input.pointer.any_down() || input.pointer.any_released());
+        let moved = cursor.is_some() && cursor != self.typewriter_cursor;
+        if focused && (self.typewriter_enter || (moved && !pointer)) {
+            self.typewriter_enter = false;
+            if let Some(range) = output.cursor_range {
+                let caret = output
+                    .galley
+                    .pos_from_cursor(range.primary)
+                    .translate(output.galley_pos.to_vec2());
+                ui.scroll_to_rect(caret, Some(egui::Align::Center));
+            }
+        }
+        self.typewriter_cursor = cursor;
+    }
+
     /// R17: quantos cursores o editor tem agora (só os testes de tela olham).
     #[cfg(test)]
     pub fn multi_cursor_count(&self) -> usize {
@@ -3500,6 +3530,11 @@ impl Editor {
                 .pos_from_cursor(CCursor::new(character))
                 .translate(output.galley_pos.to_vec2());
             ui.scroll_to_rect(rect, Some(egui::Align::Center));
+        }
+        if self.typewriter {
+            self.typewriter_scroll(ui, &output);
+        } else {
+            self.typewriter_cursor = None;
         }
         cp.at(2543);
         // Alt+clique acrescenta um cursor (R17); não segue o link sob ele.

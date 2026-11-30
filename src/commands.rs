@@ -80,6 +80,9 @@ pub fn is_board_command(name: &str) -> bool {
     BOARD_COMMANDS.contains(&name)
 }
 
+/// Modo foco: só o texto numa coluna, sem painéis, abas nem faixa de ícones. Sem atalho: F11 e as
+/// combinações com Ctrl já têm dono, e a paleta basta para um modo que se usa de vez em quando.
+pub const TOGGLE_FOCUS_MODE: &str = "Toggle focus mode";
 pub const CLOSE_OTHER_TABS: &str = "Close all other tabs";
 pub const OPEN_FILE: &str = "Open file…";
 pub const OPEN_RECENT_NOTE: &str = "Open recent note";
@@ -584,6 +587,11 @@ pub const ALL: &[Command] = &[
         scope: Scope::Global,
     },
     Command {
+        name: TOGGLE_FOCUS_MODE,
+        shortcut: "",
+        scope: Scope::Global,
+    },
+    Command {
         name: "Switch appearance",
         shortcut: "",
         scope: Scope::Global,
@@ -706,6 +714,7 @@ pub fn label(name: &str) -> &str {
         "Show bookmarks" => "Mostrar favoritos",
         "Toggle left sidebar" => "Alternar painel lateral esquerdo",
         "Toggle right sidebar" => "Alternar painel lateral direito",
+        TOGGLE_FOCUS_MODE => "Alternar modo foco",
         "Switch appearance" => "Alternar tema claro/escuro",
         "Refresh vault" => "Atualizar cofre",
         "Open settings" => "Abrir configurações",

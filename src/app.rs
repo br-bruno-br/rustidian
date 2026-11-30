@@ -149,6 +149,14 @@ pub struct NotesApp {
     search_focus: bool,
     pub(crate) show_left: bool,
     pub(crate) show_right: bool,
+    /// Modo foco: só o texto, numa coluna centralizada. Nunca vai para a sessão nem para o espaço
+    /// de trabalho, e não mexe em `show_left`/`show_right`: ao sair, os painéis estão como estavam.
+    pub(crate) focus_mode: bool,
+    /// Quando (tempo do egui) o modo foco ligou: o aviso "Esc para sair" fica claro uns segundos.
+    focus_started: f64,
+    /// A altura da área do texto no último quadro: o modo foco deixa meia altura de folga no fim
+    /// da nota, para as últimas linhas também poderem ir ao meio da tela.
+    focus_viewport_height: f32,
     pub(crate) dark: bool,
     #[cfg(feature = "agente")]
     agent: crate::terminal_ui::Panel,
@@ -305,6 +313,9 @@ impl NotesApp {
             search_focus: false,
             show_left: true,
             show_right: false,
+            focus_mode: false,
+            focus_started: 0.0,
+            focus_viewport_height: 0.0,
             dark: cc.egui_ctx.theme() == egui::Theme::Dark,
             #[cfg(feature = "agente")]
             agent: Default::default(),
@@ -436,6 +447,20 @@ impl NotesApp {
         self.focus_editor();
     }
 
+    /// Liga ou desliga o modo foco. Só liga o desenho enxuto: `show_left`, `show_right`, as larguras
+    /// e as abas não são tocados, então ao sair tudo está como estava.
+    fn set_focus_mode(&mut self, on: bool) {
+        if self.focus_mode == on {
+            return;
+        }
+        self.focus_mode = on;
+        self.editor.typewriter_enter = on;
+        if on {
+            self.focus_started = self.ctx.input(|input| input.time);
+        }
+        self.focus_editor();
+    }
+
     fn focus_editor(&mut self) {
         self.editor.focus = self.tabs.get(self.active).is_some_and(|tab| {
             !matches!(tab.view, View::Read | View::Graph)
@@ -443,6 +468,69 @@ impl NotesApp {
                 && !tab.document.is_image()
         });
         self.ctx.request_repaint();
+    }
+
+    /// A barra de status do modo foco: o aviso de como sair, claro nos primeiros segundos e depois
+    /// bem fraco, e, à direita, só o que pede atenção (a nota ainda não gravada).
+    fn focus_status(&mut self, ui: &mut egui::Ui) {
+        const CLARO: f64 = 5.0;
+        const DESBOTAR: f64 = 1.5;
+        let elapsed = ui.input(|input| input.time) - self.focus_started;
+        let fade = ((elapsed - CLARO) / DESBOTAR).clamp(0.0, 1.0) as f32;
+        if fade < 1.0 {
+            ui.ctx().request_repaint_after(Duration::from_millis(100));
+        }
+        let aviso = ui
+            .visuals()
+            .weak_text_color()
+            .gamma_multiply(1.0 - 0.65 * fade);
+        ui.horizontal_centered(|ui| {
+            ui.add_space(theme::space::M);
+            ui.label(
+                RichText::new("Modo foco · Esc para sair")
+                    .size(11.0)
+                    .color(aviso),
+            );
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.add_space(theme::space::M);
+                let Some(tab) = self.tabs.get(self.active) else {
+                    return;
+                };
+                if !tab.document.dirty() {
+                    return;
+                }
+                if self.autosave_enabled && self.error.is_none() && !tab.autosave_failed {
+                    ui.label(RichText::new("Salvando…").size(11.0).weak());
+                } else {
+                    ui.label(
+                        RichText::new("Não salvo")
+                            .size(11.0)
+                            .strong()
+                            .color(ui.visuals().warn_fg_color),
+                    );
+                }
+            });
+        });
+    }
+
+    /// Esc sai do modo foco, mas só se ninguém mais o usou neste quadro: o editor, a busca, os
+    /// menus e os diálogos tiram o Esc da fila quando o usam (`consume_key`), e o que estava aberto
+    /// quando o quadro começou (`busy`) também fica com ele. Chamado no fim do quadro.
+    fn leave_focus_on_escape(&mut self, ctx: &egui::Context, busy: bool) {
+        if !self.focus_mode || busy {
+            return;
+        }
+        // O quadro e a tela de grafo têm o seu Esc (desmarcar, fechar): ficam com ele.
+        if self
+            .tabs
+            .get(self.active)
+            .is_some_and(|tab| tab.view == View::Graph || crate::canvas_ui::is_canvas_tab(tab))
+        {
+            return;
+        }
+        if ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, Key::Escape)) {
+            self.set_focus_mode(false);
+        }
     }
 
     fn show_view_mode(&mut self, ui: &mut egui::Ui) {
@@ -2245,6 +2333,7 @@ impl NotesApp {
             if ctx.input_mut(|i| {
                 i.consume_key(egui::Modifiers::CTRL | egui::Modifiers::SHIFT, Key::F)
             }) {
+                self.set_focus_mode(false);
                 self.show_left = true;
                 self.searching = true;
                 self.show_bookmarks = false;
@@ -2316,6 +2405,9 @@ impl NotesApp {
     }
 
     fn ribbon(&mut self, ui: &mut egui::Ui) {
+        if self.focus_mode {
+            return;
+        }
         egui::Panel::left("ribbon")
             .exact_size(theme::space::CONTROL + 2.0 * theme::space::S)
             .resizable(false)
@@ -2823,7 +2915,7 @@ impl NotesApp {
     }
 
     fn sidebar(&mut self, ui: &mut egui::Ui) {
-        if !self.show_left {
+        if !self.show_left || self.focus_mode {
             return;
         }
         // The explorer follows the active note when it changes (open, tab switch,
@@ -3414,7 +3506,11 @@ impl NotesApp {
         let agent_tab = cfg!(feature = "agente") && self.right_tab == 3;
         // The user opened the Agent on purpose; it stays until the editor would lose its minimum.
         let minimum = if agent_tab { 480.0 } else { 700.0 };
-        if !self.show_right || ui.available_width() < minimum || self.view() == View::Graph {
+        if !self.show_right
+            || self.focus_mode
+            || ui.available_width() < minimum
+            || self.view() == View::Graph
+        {
             return;
         }
         let document = self.tabs.get(self.active).map(|tab| &tab.document);
@@ -4072,6 +4168,7 @@ impl NotesApp {
                 rustidian::graph::Kind::Tag => {
                     self.search = format!("tag:{}", path.display());
                     self.searching = true;
+                    self.set_focus_mode(false);
                     self.show_left = true;
                     self.show_bookmarks = false;
                     self.search_focus = true;
@@ -4409,7 +4506,12 @@ impl NotesApp {
                     });
                     return;
                 }
-                if self.panes.is_split() {
+                if self.focus_mode && self.panes.is_split() {
+                    // O foco mostra um painel só: o que tem o cursor.
+                    self.pane_rects.clear();
+                    let focused = self.panes.focus();
+                    self.pane_scope(focused, |app| app.pane_body(ui, focused));
+                } else if self.panes.is_split() {
                     self.split_content(ui);
                 } else {
                     self.pane_rects.clear();
@@ -4422,7 +4524,9 @@ impl NotesApp {
     fn pane_body(&mut self, ui: &mut egui::Ui, pane: usize) {
         {
             {
-                self.tab_strip(ui, pane);
+                if !self.focus_mode {
+                    self.tab_strip(ui, pane);
+                }
                 if self.view() == View::Graph {
                     egui::Frame::NONE
                         .inner_margin(theme::space::margin(theme::space::M, theme::space::M))
@@ -4458,6 +4562,7 @@ impl NotesApp {
                     return;
                 }
                 if self.graph.local_open
+                    && !self.focus_mode
                     && self.local_graph_available()
                     && pane == self.panes.focus()
                 {
@@ -4478,6 +4583,10 @@ impl NotesApp {
                 egui::Frame::NONE
                     .inner_margin(theme::space::margin(theme::space::M, 0.0))
                     .show(ui, |ui| {
+                        // O foco esconde também a faixa de voltar, avançar e modo da nota.
+                        if self.focus_mode {
+                            return;
+                        }
                         ui.allocate_ui_with_layout(
                             egui::vec2(
                                 ui.available_width(),
@@ -4834,10 +4943,18 @@ impl NotesApp {
         }
         let scroll_id =
             ui.make_persistent_id(egui::IdSalt::new(("document", tab.id(), tab.editor_path())));
+        let focus = self.focus_mode;
+        // No foco, meia altura de folga no fim: as últimas linhas também sobem ao meio da tela.
+        let end_padding = if focus {
+            (self.focus_viewport_height * 0.5).max(80.0)
+        } else {
+            80.0
+        };
         let scroll = self.page_pan.scroll_area(scroll_id, area).show(ui, |ui| {
             theme::document_style(ui, self.document_font_size);
             let width = ui.available_width();
-            let content_width = if self.editor_preferences.readable_line_length {
+            // O foco usa sempre a largura de leitura, mesmo com ela desligada nas configurações.
+            let content_width = if self.editor_preferences.readable_line_length || focus {
                 width.min(920.0)
             } else {
                 width
@@ -4922,13 +5039,14 @@ impl NotesApp {
                                     )
                                 });
                             }
-                            ui.add_space(ui.available_height().max(80.0));
+                            ui.add_space(ui.available_height().max(end_padding));
                         },
                     );
                 });
             }
         });
         crate::ui_probe::record(ui.ctx(), "document-viewport", scroll.inner_rect);
+        self.focus_viewport_height = scroll.inner_rect.height();
         self.page_pan.viewport(&scroll);
         crate::ui_probe::metric(
             ui.ctx(),
@@ -7428,6 +7546,7 @@ impl NotesApp {
                 }
             }
             "Show bookmarks" => {
+                self.set_focus_mode(false);
                 self.show_left = true;
                 self.show_bookmarks = true;
             }
@@ -7440,8 +7559,13 @@ impl NotesApp {
             "Reading view" => self.set_view(View::Read),
             "Source editing" => self.set_view(View::Source),
             "Split source and preview" => self.set_view(View::Split),
+            // No modo foco os painéis já estão escondidos: pedir um deles sai do foco, em vez de
+            // trocar um estado que ninguém vê.
+            "Toggle left sidebar" if self.focus_mode => self.set_focus_mode(false),
+            "Toggle right sidebar" if self.focus_mode => self.set_focus_mode(false),
             "Toggle left sidebar" => self.show_left = !self.show_left,
             "Toggle right sidebar" => self.show_right = !self.show_right,
+            rustidian::commands::TOGGLE_FOCUS_MODE => self.set_focus_mode(!self.focus_mode),
             "Switch appearance" => {
                 self.dark = !self.dark;
                 self.appearance = theme::Appearance::from_dark(self.dark);
@@ -8372,6 +8496,20 @@ impl NotesApp {
                 _ => false,
             })
         });
+        // O que já usava o Esc antes deste quadro (diálogo, menu, busca...) fica com ele; o modo
+        // foco só sai com um Esc que ninguém usou.
+        let escape_busy = self.dialog.is_some()
+            || self.pending.is_some()
+            || self.loading_root.is_some()
+            || self.open_picker.active()
+            || self.vault_manager.open
+            || self.workspace_manager.open
+            || self.recovery_manager.active()
+            || self.escritor.active()
+            || self.file_move.active()
+            || self.find.open
+            || egui::Popup::is_any_open(&ctx);
+        self.editor.typewriter = self.focus_mode;
         self.sync_panes();
         self.background(&ctx);
         if crate::table_layout::take_changed(&ctx)
@@ -8405,109 +8543,116 @@ impl NotesApp {
         if let Some(kind) = crate::window::title_bar(ui, &self.window_title, file_actions_enabled) {
             self.start_open_picker(kind);
         }
-        let status = egui::Panel::bottom("status")
-            .exact_size(28.0)
-            .resizable(false)
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
+        let mut status_panel = egui::Panel::bottom("status")
+            .exact_size(if self.focus_mode { 22.0 } else { 28.0 })
+            .resizable(false);
+        if self.focus_mode {
+            // Sem faixa de cor: a barra some no fundo da nota e só o texto fraco fica.
+            status_panel = status_panel.frame(egui::Frame::NONE.fill(ui.visuals().window_fill));
+        }
+        let status = status_panel.show(ui, |ui| {
+            if self.focus_mode {
+                self.focus_status(ui);
+                return;
+            }
+            ui.horizontal(|ui| {
+                ui.add_space(theme::space::S);
+                if let Some(mode) = self.board_mode() {
+                    let chip = ui.label(
+                        // Discreto, como o resto da barra: na cor de destaque parecia um link.
+                        RichText::new(mode.label()).size(11.0).weak(),
+                    );
+                    crate::ui_probe::record(ui.ctx(), "board-mode", chip.rect);
                     ui.add_space(theme::space::S);
-                    if let Some(mode) = self.board_mode() {
-                        let chip = ui.label(
-                            // Discreto, como o resto da barra: na cor de destaque parecia um link.
-                            RichText::new(mode.label()).size(11.0).weak(),
+                }
+                // "<nota> salvo" sai do rodapé assim que a nota muda de novo: com "Não salvo" à
+                // direita, as duas mensagens se contradiziam.
+                let stale_saved = self.status.ends_with(" salvo")
+                    && self
+                        .tabs
+                        .get(self.active)
+                        .is_some_and(|tab| tab.document.dirty());
+                if !stale_saved {
+                    ui.label(RichText::new(&self.status).size(11.0).weak());
+                }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.add_space(theme::space::M);
+                    self.sync_status_label(ui);
+                    if self
+                        .tabs
+                        .get(self.active)
+                        .is_some_and(|tab| tab.document.is_image() && tab.view != View::Graph)
+                    {
+                        ui.label(RichText::new("Imagem").size(11.0).weak());
+                        return;
+                    }
+                    if self.editor_preferences.show_mode {
+                        self.show_view_mode(ui);
+                    }
+                    if let Some(document) = self.tabs.get(self.active).map(|tab| &tab.document)
+                        && self.view() != View::Graph
+                    {
+                        ui.label(
+                            RichText::new(format!(
+                                "{}   {}",
+                                rustidian::i18n::contagem(
+                                    // Marcas de Markdown sozinhas ("-", "#", "[ ]")
+                                    // não são palavras; a regra mora em `word_goal`.
+                                    crate::word_goal::contar_palavras(&document.text),
+                                    "palavra",
+                                    "palavras"
+                                ),
+                                rustidian::i18n::contagem(
+                                    document.text.chars().count(),
+                                    "caractere",
+                                    "caracteres"
+                                )
+                            ))
+                            .size(11.0)
+                            .weak(),
                         );
-                        crate::ui_probe::record(ui.ctx(), "board-mode", chip.rect);
-                        ui.add_space(theme::space::S);
-                    }
-                    // "<nota> salvo" sai do rodapé assim que a nota muda de novo: com "Não salvo" à
-                    // direita, as duas mensagens se contradiziam.
-                    let stale_saved = self.status.ends_with(" salvo")
-                        && self
-                            .tabs
-                            .get(self.active)
-                            .is_some_and(|tab| tab.document.dirty());
-                    if !stale_saved {
-                        ui.label(RichText::new(&self.status).size(11.0).weak());
-                    }
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        ui.add_space(theme::space::M);
-                        self.sync_status_label(ui);
-                        if self
-                            .tabs
-                            .get(self.active)
-                            .is_some_and(|tab| tab.document.is_image() && tab.view != View::Graph)
-                        {
-                            ui.label(RichText::new("Imagem").size(11.0).weak());
-                            return;
-                        }
-                        if self.editor_preferences.show_mode {
-                            self.show_view_mode(ui);
-                        }
-                        if let Some(document) = self.tabs.get(self.active).map(|tab| &tab.document)
-                            && self.view() != View::Graph
-                        {
-                            ui.label(
-                                RichText::new(format!(
-                                    "{}   {}",
-                                    rustidian::i18n::contagem(
-                                        // Marcas de Markdown sozinhas ("-", "#", "[ ]")
-                                        // não são palavras; a regra mora em `word_goal`.
-                                        crate::word_goal::contar_palavras(&document.text),
-                                        "palavra",
-                                        "palavras"
-                                    ),
-                                    rustidian::i18n::contagem(
-                                        document.text.chars().count(),
-                                        "caractere",
-                                        "caracteres"
-                                    )
-                                ))
-                                .size(11.0)
-                                .weak(),
+                        // A meta do dia (item 12): desligada (0), não aparece nem é contada.
+                        let meta = self.editor_preferences.word_goal;
+                        if meta > 0 {
+                            let editado = self.tabs.get(self.active).and_then(|tab| tab.edited_at);
+                            crate::word_goal::barra(
+                                ui,
+                                &mut self.editor_preferences.word_goal_day,
+                                meta,
+                                &document.path,
+                                &document.text,
+                                editado,
                             );
-                            // A meta do dia (item 12): desligada (0), não aparece nem é contada.
-                            let meta = self.editor_preferences.word_goal;
-                            if meta > 0 {
-                                let editado =
-                                    self.tabs.get(self.active).and_then(|tab| tab.edited_at);
-                                crate::word_goal::barra(
-                                    ui,
-                                    &mut self.editor_preferences.word_goal_day,
-                                    meta,
-                                    &document.path,
-                                    &document.text,
-                                    editado,
-                                );
-                            }
-                            // Com o salvamento automático em dia, a nota suja só espera a
-                            // vez de gravar: "Salvando…", discreto. "Não salvo" em destaque
-                            // fica para quando é preciso agir (autosave desligado ou falhou).
-                            let salva_sozinha = self.autosave_enabled
-                                && self.error.is_none()
-                                && !self
-                                    .tabs
-                                    .get(self.active)
-                                    .is_some_and(|tab| tab.autosave_failed);
-                            if document.dirty() && salva_sozinha {
-                                ui.label(RichText::new("Salvando…").size(11.0).weak());
-                            } else if document.dirty() {
-                                ui.label(
-                                    // Depois de uma gravação que falhou, o aviso pode ser
-                                    // fechado; o rodapé continua dizendo, em destaque.
-                                    RichText::new("Não salvo")
-                                        .size(if self.error.is_some() { 12.0 } else { 11.0 })
-                                        .strong()
-                                        .color(if self.error.is_some() {
-                                            ui.visuals().error_fg_color
-                                        } else {
-                                            ui.visuals().warn_fg_color
-                                        }),
-                                );
-                            }
                         }
-                    });
+                        // Com o salvamento automático em dia, a nota suja só espera a
+                        // vez de gravar: "Salvando…", discreto. "Não salvo" em destaque
+                        // fica para quando é preciso agir (autosave desligado ou falhou).
+                        let salva_sozinha = self.autosave_enabled
+                            && self.error.is_none()
+                            && !self
+                                .tabs
+                                .get(self.active)
+                                .is_some_and(|tab| tab.autosave_failed);
+                        if document.dirty() && salva_sozinha {
+                            ui.label(RichText::new("Salvando…").size(11.0).weak());
+                        } else if document.dirty() {
+                            ui.label(
+                                // Depois de uma gravação que falhou, o aviso pode ser
+                                // fechado; o rodapé continua dizendo, em destaque.
+                                RichText::new("Não salvo")
+                                    .size(if self.error.is_some() { 12.0 } else { 11.0 })
+                                    .strong()
+                                    .color(if self.error.is_some() {
+                                        ui.visuals().error_fg_color
+                                    } else {
+                                        ui.visuals().warn_fg_color
+                                    }),
+                            );
+                        }
+                    }
                 });
             });
+        });
         crate::ui_probe::record(ui.ctx(), "status-bar", status.response.rect);
         if self.dialog.is_none()
             && let Some(error) = self.error.clone()
@@ -8578,6 +8723,7 @@ impl NotesApp {
         }
         if let Some(query) = self.editor.search_request.take() {
             self.search = query;
+            self.set_focus_mode(false);
             self.show_left = true;
             self.searching = true;
             self.show_bookmarks = false;
@@ -8613,6 +8759,7 @@ impl NotesApp {
             self.save(self.active);
             self.save_cards();
         }
+        self.leave_focus_on_escape(&ctx, escape_busy);
         crate::ui_probe::frame_time(&ctx, frame_started);
         if rustidian::perf::enabled() {
             let size = || self.vault.as_ref().map(Vault::perf_size);
@@ -8656,6 +8803,7 @@ impl NotesApp {
             self.error = Some("Abra um cofre antes de usar o agente.".into());
             return;
         }
+        self.set_focus_mode(false);
         self.show_right = true;
         self.right_tab = 3;
         if self.sidebar_widths[1] < 360.0 {
