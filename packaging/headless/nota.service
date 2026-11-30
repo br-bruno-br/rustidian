@@ -1,0 +1,77 @@
+# Exemplo de unit do systemd para o `nota servico` (o Rustidian sem tela) no re-servidor.
+# Copie para /etc/systemd/system/nota.service, troque USUARIO (3 lugares) e rode
+# `sudo systemctl daemon-reload`. NADA aqui foi instalado: é só o modelo.
+#
+# Antes de subir o serviço, uma vez só (veja também o que `nota conectar` imprime no fim):
+#
+#   1. Pareie o aparelho (como USUARIO). O token vai num arquivo temporário e NÃO é guardado:
+#        nota conectar --cofre /home/USUARIO/cofre --estado /var/lib/nota \
+#             --servidor http://100.x.y.z:PORTA --token-arquivo /tmp/nota-token.txt
+#
+#   2. Cifre o token para este computador (a chave fica em /var/lib/systemd/credential.secret
+#      ou no TPM2) e apague o arquivo em claro:
+#        sudo install -d -m 0700 /etc/credstore.encrypted
+#        sudo systemd-creds encrypt --name=nota-token /tmp/nota-token.txt /etc/credstore.encrypted/nota-token
+#        shred -u /tmp/nota-token.txt
+#      O nome embutido (--name=nota-token) tem de ser igual ao ID abaixo, senão o systemd recusa.
+#
+#   3. Suba e destrave com a frase-senha (a chave K só fica na memória: faça isto a cada reinício):
+#        sudo systemctl enable --now nota.service
+#        sudo -u USUARIO nota destravar --cofre /home/USUARIO/cofre --estado /var/lib/nota
+#        sudo -u USUARIO nota estado    --cofre /home/USUARIO/cofre --estado /var/lib/nota
+#      (`nota estado` mostra "token: systemd" quando a credencial foi entregue.)
+#
+# Precisa de systemd 250 ou mais novo (o Ubuntu 24.04 traz o 255).
+
+[Unit]
+Description=Rustidian sem tela (nota servico): copia sincronizada do cofre
+After=network-online.target tailscaled.service
+Wants=network-online.target
+
+[Service]
+Type=exec
+User=USUARIO
+
+# O token do aparelho: o arquivo em /etc/credstore.encrypted está cifrado; o systemd o decifra
+# e o entrega ao serviço em $CREDENTIALS_DIRECTORY/nota-token (memória, só legível por este
+# serviço). O `nota servico` lê dali; nenhum token em claro fica no disco.
+LoadCredentialEncrypted=nota-token:/etc/credstore.encrypted/nota-token
+
+# A pasta de estado (sync.json, sync.redb, controle.json): /var/lib/nota, dono USUARIO, modo 0700.
+# O `nota destravar`/`estado`/`trancar` rodam como USUARIO e usam a mesma pasta com --estado.
+StateDirectory=nota
+StateDirectoryMode=0700
+Environment=NOTA_ESTADO=/var/lib/nota
+
+ExecStart=/usr/local/bin/nota servico --cofre /home/USUARIO/cofre
+
+# SIGTERM (o padrão): o serviço tranca, esquece a chave e sai com código 0.
+KillSignal=SIGTERM
+TimeoutStopSec=30
+Restart=on-failure
+RestartSec=5
+
+# Endurecimento básico.
+NoNewPrivileges=yes
+ProtectSystem=strict
+# O cofre está em /home: fica visível só para leitura, e só as duas pastas abaixo são graváveis.
+ProtectHome=read-only
+ReadWritePaths=/home/USUARIO/cofre /var/lib/nota
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+# O canal de controle é TCP em 127.0.0.1 e a sync é HTTP(S) pela Tailscale.
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+UMask=0077
+
+# Teto de memória, com folga: o serviço é leve (o índice do cofre e um ciclo de sync), mas um
+# vazamento ou uma nota gigante não pode derrubar o notebook. Ajuste depois de medir com
+# `systemctl status nota` (linha "Memory:").
+MemoryMax=128M
+
+[Install]
+WantedBy=multi-user.target

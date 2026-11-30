@@ -996,3 +996,35 @@ fn token_vazio_ou_arquivo_que_nao_existe_e_erro() {
         saida.stderr
     );
 }
+
+/// O unit de exemplo diz o que o código espera (não dá para rodar o systemd aqui).
+#[test]
+fn o_unit_de_exemplo_tem_as_diretivas_combinadas() {
+    let unit = fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/packaging/headless/nota.service"
+    ))
+    .unwrap();
+    let linhas: Vec<&str> = unit
+        .lines()
+        .map(str::trim)
+        .filter(|linha| !linha.starts_with('#'))
+        .collect();
+    for esperada in [
+        "LoadCredentialEncrypted=nota-token:/etc/credstore.encrypted/nota-token",
+        "ExecStart=/usr/local/bin/nota servico --cofre /home/USUARIO/cofre",
+        "Restart=on-failure",
+        "NoNewPrivileges=yes",
+        "ProtectSystem=strict",
+        "PrivateTmp=yes",
+        "MemoryMax=128M",
+    ] {
+        assert!(linhas.contains(&esperada), "faltou {esperada}");
+    }
+    assert!(linhas.iter().any(|l| l.starts_with("User=")));
+    assert!(linhas.iter().any(|l| l.starts_with("ReadWritePaths=")
+        && l.contains("/home/USUARIO/cofre")
+        && l.contains("/var/lib/nota")));
+    // O nome da credencial no unit é o que o serviço procura.
+    assert_eq!(rustidian::cli::token::NOME_DA_CREDENCIAL, "nota-token");
+}
