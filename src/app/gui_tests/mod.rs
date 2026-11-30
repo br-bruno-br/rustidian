@@ -9,6 +9,7 @@ use super::*;
 use egui_kittest::{Harness, kittest::Queryable};
 use std::time::Duration;
 
+mod atalhos;
 mod barra_formatacao;
 mod canvas;
 mod conflito;
@@ -17,8 +18,8 @@ mod dividir;
 mod dobrar_listas;
 mod edicao;
 mod editor_ux;
-mod grafo_filtros;
 mod exportar;
+mod grafo_filtros;
 mod historico;
 mod historico_config;
 mod historico_h3h4;
