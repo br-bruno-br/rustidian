@@ -10,6 +10,7 @@ pub mod canvas_index;
 pub mod canvas_layout;
 pub mod canvas_mini;
 pub mod canvas_section;
+pub mod cli;
 pub mod commands;
 pub mod editor;
 pub mod folding;

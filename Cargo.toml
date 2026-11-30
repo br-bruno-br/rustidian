@@ -50,6 +50,11 @@ name = "rustidian"
 path = "src/main.rs"
 required-features = ["desktop"]
 
+# CLI do cofre (H1 do plano headless): só leitura, sem tela. Compila com `--no-default-features`.
+[[bin]]
+name = "nota"
+path = "src/bin/nota.rs"
+
 # Estes usam o egui (eframe) para medir ou testar a tela; sem `desktop` não compilam.
 [[test]]
 name = "panel_clip_behavior"

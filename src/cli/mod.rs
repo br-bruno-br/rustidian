@@ -1,0 +1,112 @@
+//! O `nota`: um CLI só de leitura sobre um cofre em pasta (H1 do plano headless).
+//!
+//! `executar` recebe os argumentos e devolve o código de saída e os textos de stdout e stderr,
+//! sem imprimir nada: o binário (`src/bin/nota.rs`) só escreve e sai, e a H3 (HTTP e MCP) pode
+//! chamar os mesmos comandos. Os textos são em pt-BR, direto no código.
+//!
+//! Códigos de saída: 0 deu certo; 1 nada encontrado ou nota inexistente; 2 uso errado.
+//!
+//! O índice é o do app: `Vault::open_with_photo` com a foto do índice na pasta de estado
+//! (`paths::state_file`), a mesma que o app usa, então o app e o CLI se aquecem um ao outro.
+//! Nada é gravado dentro do cofre.
+
+mod args;
+mod comandos;
+
+use crate::{index_photo::IndexPhoto, vault::Vault};
+use std::path::{Path, PathBuf};
+
+pub use args::{AJUDA, Comando, Opcoes, Pedido, interpretar};
+
+/// O resultado de uma execução: o que ir para stdout e stderr e o código de saída.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Saida {
+    pub codigo: i32,
+    pub stdout: String,
+    pub stderr: String,
+}
+
+/// Por que um comando não deu certo.
+pub(crate) enum Falha {
+    /// Uso errado (código 2).
+    Uso(String),
+    /// Nada encontrado (código 1): a mensagem do stderr e o que ainda vai para stdout (`[]`).
+    Nada { mensagem: String, stdout: String },
+}
+
+impl Falha {
+    pub(crate) fn nada(mensagem: impl Into<String>) -> Self {
+        Self::Nada {
+            mensagem: mensagem.into(),
+            stdout: String::new(),
+        }
+    }
+}
+
+/// Roda o `nota` com `args` (sem o nome do programa) e o cofre da variável `NOTA_COFRE`, se houver.
+pub fn executar(args: &[String], cofre_do_ambiente: Option<PathBuf>) -> Saida {
+    let (comando, texto, opcoes) = match interpretar(args) {
+        Ok(Pedido::Ajuda) => {
+            return Saida {
+                stdout: AJUDA.into(),
+                ..Saida::default()
+            };
+        }
+        Ok(Pedido::Executar {
+            comando,
+            texto,
+            opcoes,
+        }) => (comando, texto, opcoes),
+        Err(mensagem) => return uso_errado(&mensagem),
+    };
+    let Some(cofre) = opcoes
+        .cofre
+        .as_deref()
+        .map(PathBuf::from)
+        .or(cofre_do_ambiente)
+        .filter(|cofre| !cofre.as_os_str().is_empty())
+    else {
+        return uso_errado("Informe o cofre com --cofre <pasta> ou com a variável NOTA_COFRE.");
+    };
+    // A foto do índice entra no commit B.
+    let vault = match abrir(&cofre, IndexPhoto::Off) {
+        Ok(vault) => vault,
+        Err(mensagem) => return uso_errado(&mensagem),
+    };
+    let stderr = String::new();
+    match comandos::executar(comando, &texto, &opcoes, &vault) {
+        Ok(stdout) => Saida {
+            codigo: 0,
+            stdout,
+            stderr,
+        },
+        Err(Falha::Uso(mensagem)) => {
+            let mut saida = uso_errado(&mensagem);
+            saida.stderr.insert_str(0, &stderr);
+            saida
+        }
+        Err(Falha::Nada { mensagem, stdout }) => Saida {
+            codigo: 1,
+            stdout,
+            stderr: format!("{stderr}nota: {mensagem}\n"),
+        },
+    }
+}
+
+fn abrir(cofre: &Path, foto: IndexPhoto) -> Result<Vault, String> {
+    if !cofre.is_dir() {
+        return Err(format!(
+            "O cofre \"{}\" não é uma pasta que existe.",
+            cofre.display()
+        ));
+    }
+    Vault::open_with_photo(cofre, foto)
+}
+
+fn uso_errado(mensagem: &str) -> Saida {
+    Saida {
+        codigo: 2,
+        stdout: String::new(),
+        stderr: format!("nota: {mensagem}\nUse \"nota --ajuda\" para ver os comandos.\n"),
+    }
+}
