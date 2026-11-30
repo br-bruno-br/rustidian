@@ -138,6 +138,11 @@ pub fn t(english: &str) -> &str {
         "Purple" => "Roxo",
         "Red" => "Vermelho",
         "Yellow" => "Amarelo",
+        // Menu "/" de blocos
+        "Task" => "Tarefa",
+        "Table" => "Tabela",
+        "Divider" => "Linha divisória",
+        "Callout" => "Callout",
         other => other,
     }
 }

@@ -1393,6 +1393,216 @@ pub fn clear_inline_formatting(text: &mut String, selection: Range<usize>) -> Ra
     kept..kept + length
 }
 
+/// Um bloco do menu "/" (item 15): o que a linha vira ao escolher.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SlashItem {
+    Heading(u8),
+    Bullet,
+    Numbered,
+    Task,
+    Quote,
+    CodeBlock,
+    Table,
+    Rule,
+    Callout,
+}
+
+impl SlashItem {
+    /// Todos os itens, na ordem em que o menu os mostra.
+    pub const ALL: [SlashItem; 11] = [
+        SlashItem::Heading(1),
+        SlashItem::Heading(2),
+        SlashItem::Heading(3),
+        SlashItem::Bullet,
+        SlashItem::Numbered,
+        SlashItem::Task,
+        SlashItem::Quote,
+        SlashItem::CodeBlock,
+        SlashItem::Table,
+        SlashItem::Rule,
+        SlashItem::Callout,
+    ];
+
+    /// O nome em inglês: a chave do `i18n::t` e a identidade do item nos testes de tela.
+    pub fn english(self) -> &'static str {
+        match self {
+            Self::Heading(1) => "Heading 1",
+            Self::Heading(2) => "Heading 2",
+            Self::Heading(_) => "Heading 3",
+            Self::Bullet => "Bulleted list",
+            Self::Numbered => "Numbered list",
+            Self::Task => "Task",
+            Self::Quote => "Quote",
+            Self::CodeBlock => "Code block",
+            Self::Table => "Table",
+            Self::Rule => "Divider",
+            Self::Callout => "Callout",
+        }
+    }
+
+    /// O nome mostrado na tela.
+    pub fn label(self) -> &'static str {
+        crate::i18n::t(self.english())
+    }
+
+    /// A marca Markdown que o item escreve, em letra miúda ao lado do nome.
+    pub fn hint(self) -> &'static str {
+        match self {
+            Self::Heading(1) => "#",
+            Self::Heading(2) => "##",
+            Self::Heading(_) => "###",
+            Self::Bullet => "-",
+            Self::Numbered => "1.",
+            Self::Task => "- [ ]",
+            Self::Quote => ">",
+            Self::CodeBlock => "```",
+            Self::Table => "| |",
+            Self::Rule => "---",
+            Self::Callout => "> [!note]",
+        }
+    }
+}
+
+/// O `/` digitado e o filtro que veio depois dele, na linha do cursor.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SlashQuery {
+    /// Do `/` ao cursor, em caracteres.
+    pub range: Range<usize>,
+    /// O que foi digitado depois da barra.
+    pub filter: String,
+}
+
+/// Minúsculas e sem acento (só o que o português usa), para casar o filtro com o nome do item.
+fn fold_label(text: &str) -> String {
+    text.chars()
+        .flat_map(char::to_lowercase)
+        .map(|character| match character {
+            'á' | 'à' | 'â' | 'ã' | 'ä' => 'a',
+            'é' | 'è' | 'ê' | 'ë' => 'e',
+            'í' | 'ì' | 'î' | 'ï' => 'i',
+            'ó' | 'ò' | 'ô' | 'õ' | 'ö' => 'o',
+            'ú' | 'ù' | 'û' | 'ü' => 'u',
+            'ç' => 'c',
+            other => other,
+        })
+        .collect()
+}
+
+/// O menu "/" aberto no cursor: a linha só tem espaços de recuo, a barra e o filtro, o cursor está
+/// no fim dela e a linha não é do front matter nem de código cercado. `cursor` em caracteres.
+pub fn slash_query(text: &str, cursor: usize) -> Option<SlashQuery> {
+    let byte = char_byte(text, cursor)?;
+    let line_start = text[..byte].rfind('\n').map_or(0, |index| index + 1);
+    let typed = text[line_start..byte].trim_start_matches([' ', '\t']);
+    let filter = typed.strip_prefix('/')?;
+    // Espaço logo depois da barra: a barra é só texto.
+    if filter.starts_with(char::is_whitespace) {
+        return None;
+    }
+    let line_end = text[byte..]
+        .find('\n')
+        .map_or(text.len(), |index| byte + index);
+    if !text[byte..line_end].trim().is_empty() {
+        return None;
+    }
+    let front = front_matter_end(text);
+    if line_start < front
+        || code_blocks(text, front)
+            .iter()
+            .any(|&(open, close)| open <= line_start && line_start < close)
+    {
+        return None;
+    }
+    let start = text[..byte - typed.len()].chars().count();
+    Some(SlashQuery {
+        range: start..cursor,
+        filter: filter.to_owned(),
+    })
+}
+
+/// Os itens que casam com o filtro, sem diferenciar maiúsculas nem acentos.
+pub fn slash_items(filter: &str) -> Vec<SlashItem> {
+    let wanted = fold_label(filter.trim());
+    SlashItem::ALL
+        .into_iter()
+        .filter(|item| fold_label(item.label()).contains(&wanted))
+        .collect()
+}
+
+/// Troca a barra e o filtro pelo bloco `item`. Devolve o cursor novo (em caracteres), ou `None`
+/// (e o texto intacto) se `query` não bate com o texto.
+pub fn apply_slash(text: &mut String, query: &SlashQuery, item: SlashItem) -> Option<usize> {
+    let start = char_byte(text, query.range.start)?;
+    let end = char_byte(text, query.range.end)?;
+    if start >= end || text[start..end].strip_prefix('/')? != query.filter {
+        return None;
+    }
+    let line_start = text[..start].rfind('\n').map_or(0, |index| index + 1);
+    let indent = text[line_start..start].to_owned();
+    if !indent.chars().all(|c| c == ' ' || c == '\t') {
+        return None;
+    }
+    // A linha de cima, para não colar o bloco novo nela (título "setext", citação que continua).
+    let previous = line_start
+        .checked_sub(1)
+        .map_or("", |at| text[..at].rsplit('\n').next().unwrap_or(""));
+    let previous_has_text = !previous.trim().is_empty();
+    let previous_is_quote = previous.trim_start().starts_with('>');
+    let original = text.clone();
+    let caret = match item {
+        SlashItem::Heading(_)
+        | SlashItem::Bullet
+        | SlashItem::Numbered
+        | SlashItem::Task
+        | SlashItem::Quote => {
+            let kind = match item {
+                SlashItem::Heading(level) => BlockKind::Heading(level),
+                SlashItem::Bullet => BlockKind::Bullet,
+                SlashItem::Numbered => BlockKind::Numbered,
+                SlashItem::Task => BlockKind::Task,
+                _ => BlockKind::Quote,
+            };
+            // As marcas ficam com `set_block_kind`, o mesmo da barra de formatação: a linha ganha
+            // um texto provisório, vira o bloco e o texto provisório (o último caractere) sai.
+            text.replace_range(start..end, "x");
+            let at = text[..start].chars().count();
+            let Some(range) = set_block_kind(text, at..at, kind) else {
+                *text = original;
+                return None;
+            };
+            let last = char_byte(text, range.end.checked_sub(1)?)?;
+            text.replace_range(last..last + 1, "");
+            return Some(range.end - 1);
+        }
+        SlashItem::CodeBlock => {
+            text.replace_range(start..end, &format!("```\n{indent}\n{indent}```"));
+            start + 4 + indent.len()
+        }
+        SlashItem::Table => {
+            let table = crate::tables::blank_table(2, 2)?;
+            let (before, after) = crate::tables::block_padding(text, line_start, end);
+            text.replace_range(line_start..end, &format!("{before}{table}{after}"));
+            // O cursor entra na primeira célula do cabeçalho.
+            line_start + before.len() + 2
+        }
+        SlashItem::Rule => {
+            // `---` na primeira linha abriria um front matter.
+            let marker = if line_start == 0 { "***" } else { "---" };
+            let before = if previous_has_text { "\n" } else { "" };
+            let block = format!("{before}{marker}\n");
+            text.replace_range(line_start..end, &block);
+            line_start + block.len()
+        }
+        SlashItem::Callout => {
+            let before = if previous_is_quote { "\n" } else { "" };
+            let block = format!("{before}{indent}> [!note]\n{indent}> ");
+            text.replace_range(line_start..end, &block);
+            line_start + block.len()
+        }
+    };
+    Some(text[..caret].chars().count())
+}
+
 /// Fim do front matter YAML (depois da linha `---` de fechamento), ou `0` sem front matter.
 fn front_matter_end(text: &str) -> usize {
     let Some(body) = text
@@ -2234,5 +2444,187 @@ mod format_tests {
             clear(&source, sel(&source, target)),
             (target.into(), sel(target, target))
         );
+    }
+}
+
+#[cfg(test)]
+mod slash_tests {
+    use super::*;
+
+    /// O cursor nos textos de exemplo: `¦` (o `|` já é de tabela).
+    const MARK: char = '¦';
+
+    /// O texto de exemplo sem a marca do cursor e o cursor em caracteres.
+    fn caret(marked: &str) -> (String, usize) {
+        let byte = marked.find(MARK).expect("marca do cursor");
+        let text = marked.replacen(MARK, "", 1);
+        let cursor = marked[..byte].chars().count();
+        (text, cursor)
+    }
+
+    fn query(marked: &str) -> Option<SlashQuery> {
+        let (text, cursor) = caret(marked);
+        slash_query(&text, cursor)
+    }
+
+    /// Aplica `item` à barra do texto de exemplo e devolve o texto com `¦` no cursor novo.
+    fn apply(marked: &str, item: SlashItem) -> String {
+        let (mut text, cursor) = caret(marked);
+        let found = slash_query(&text, cursor).expect("a barra abre o menu");
+        let at = apply_slash(&mut text, &found, item).expect("o bloco aplica");
+        let byte = char_byte(&text, at).expect("cursor dentro do texto");
+        text.insert(byte, MARK);
+        text
+    }
+
+    #[test]
+    fn a_barra_no_comeco_da_linha_vazia_abre_o_menu() {
+        let found = query("/¦").unwrap();
+        assert_eq!((found.range, found.filter.as_str()), (0..1, ""));
+        let found = query("Texto\n\n/tit¦").unwrap();
+        assert_eq!((found.range, found.filter.as_str()), (7..11, "tit"));
+        // Linha de recuo (dentro de uma lista): o recuo fica de fora da faixa.
+        let found = query("- item\n  /¦").unwrap();
+        assert_eq!((found.range, found.filter.as_str()), (9..10, ""));
+        let found = query("- item\n\t/ta¦").unwrap();
+        assert_eq!((found.range, found.filter.as_str()), (8..11, "ta"));
+        // Espaço no meio de um filtro já começado não fecha.
+        assert_eq!(query("/lista c¦").unwrap().filter, "lista c");
+        // Final de linha CRLF.
+        assert!(query("a\r\n/¦\r\nb").is_some());
+    }
+
+    #[test]
+    fn a_barra_fora_do_comeco_da_linha_nao_abre_o_menu() {
+        for marked in [
+            "e/¦ou",
+            "sim /¦",
+            "caminho/¦",
+            "pasta/arquivo¦",
+            "- /¦",
+            "1. /¦",
+            "> /¦",
+            "# /¦",
+            "¦/",
+            "a/¦\n",
+        ] {
+            assert_eq!(query(marked), None, "{marked:?}");
+        }
+        // Espaço logo depois da barra, sem filtro: a barra é só texto.
+        assert_eq!(query("/ ¦"), None);
+        assert_eq!(query("/ x¦"), None);
+        // Texto depois do cursor: não é o começo de uma linha vazia.
+        assert_eq!(query("/¦abc"), None);
+    }
+
+    #[test]
+    fn dentro_de_codigo_ou_do_front_matter_a_barra_nao_abre_o_menu() {
+        assert_eq!(query("```\n/¦\n```\n"), None);
+        assert_eq!(query("```rust\ncodigo\n/ta¦"), None);
+        assert_eq!(query("---\ntitulo: x\n/¦\n---\nCorpo\n"), None);
+        // Depois da cerca fechada e do front matter, abre.
+        assert!(query("```\ncodigo\n```\n/¦").is_some());
+        assert!(query("---\ntitulo: x\n---\n/¦").is_some());
+    }
+
+    #[test]
+    fn o_filtro_ignora_maiusculas_e_acentos() {
+        use SlashItem::*;
+        assert_eq!(slash_items("").len(), 11);
+        assert_eq!(slash_items("tit"), [Heading(1), Heading(2), Heading(3)]);
+        assert_eq!(slash_items("TÍT"), [Heading(1), Heading(2), Heading(3)]);
+        assert_eq!(slash_items("titulo 2"), [Heading(2)]);
+        assert_eq!(slash_items("tab"), [Table]);
+        assert_eq!(slash_items("Tabela"), [Table]);
+        assert_eq!(slash_items("lista"), [Bullet, Numbered]);
+        assert_eq!(slash_items("lista n"), [Numbered]);
+        assert_eq!(slash_items("citacao"), [Quote]);
+        assert_eq!(slash_items("CITAÇÃO"), [Quote]);
+        assert_eq!(slash_items("codigo"), [CodeBlock]);
+        assert_eq!(slash_items("tarefa"), [Task]);
+        assert_eq!(slash_items("divisoria"), [Rule]);
+        assert_eq!(slash_items("call"), [Callout]);
+        assert_eq!(slash_items("zzz"), Vec::<SlashItem>::new());
+    }
+
+    #[test]
+    fn titulos_e_listas_viram_o_bloco_com_o_cursor_no_fim_da_linha() {
+        use SlashItem::*;
+        assert_eq!(apply("/¦", Heading(1)), "# ¦");
+        assert_eq!(apply("/tit¦", Heading(2)), "## ¦");
+        assert_eq!(apply("antes\n\n/¦", Heading(3)), "antes\n\n### ¦");
+        assert_eq!(apply("/lis¦", Bullet), "- ¦");
+        assert_eq!(apply("/lis¦", Numbered), "1. ¦");
+        assert_eq!(apply("/ta¦", Task), "- [ ] ¦");
+        assert_eq!(apply("/ci¦", Quote), "> ¦");
+        // O resto da nota fica como estava.
+        assert_eq!(apply("a\n/ta¦\nb\n", Task), "a\n- [ ] ¦\nb\n");
+        // O recuo de uma lista aninhada é mantido.
+        assert_eq!(apply("- a\n  /¦", Bullet), "- a\n  - ¦");
+        assert_eq!(apply("- a\n  /¦", Task), "- a\n  - [ ] ¦");
+        assert_eq!(apply("- a\n  /¦", Quote), "- a\n  > ¦");
+    }
+
+    #[test]
+    fn o_bloco_de_codigo_deixa_o_cursor_dentro_dele() {
+        assert_eq!(apply("/cod¦", SlashItem::CodeBlock), "```\n¦\n```");
+        assert_eq!(apply("a\n/¦\nb", SlashItem::CodeBlock), "a\n```\n¦\n```\nb");
+        assert_eq!(
+            apply("- a\n  /¦", SlashItem::CodeBlock),
+            "- a\n  ```\n  ¦\n  ```"
+        );
+    }
+
+    #[test]
+    fn a_tabela_nasce_2x2_com_cabecalho_e_o_cursor_na_primeira_celula() {
+        assert_eq!(
+            apply("/tab¦", SlashItem::Table),
+            "| ¦    |     |\n| --- | --- |\n|     |     |\n"
+        );
+        // Texto antes e depois: uma linha em branco separa a tabela dos dois.
+        assert_eq!(
+            apply("antes\n/¦\ndepois", SlashItem::Table),
+            "antes\n\n| ¦    |     |\n| --- | --- |\n|     |     |\n\ndepois"
+        );
+        // O recuo da linha da barra não sobra antes da tabela.
+        assert_eq!(
+            apply("- a\n\n  /¦", SlashItem::Table),
+            "- a\n\n| ¦    |     |\n| --- | --- |\n|     |     |\n"
+        );
+    }
+
+    #[test]
+    fn a_linha_divisoria_nao_vira_titulo_nem_front_matter() {
+        // Depois de um parágrafo, uma linha em branco evita o título "setext".
+        assert_eq!(apply("texto\n/¦", SlashItem::Rule), "texto\n\n---\n¦");
+        assert_eq!(apply("texto\n\n/¦", SlashItem::Rule), "texto\n\n---\n¦");
+        assert_eq!(apply("a\n\n/¦\nb", SlashItem::Rule), "a\n\n---\n¦\nb");
+        // Na primeira linha da nota `---` abriria um front matter: usa `***`.
+        assert_eq!(apply("/¦", SlashItem::Rule), "***\n¦");
+    }
+
+    #[test]
+    fn o_callout_abre_a_linha_de_texto_dele() {
+        assert_eq!(apply("/cal¦", SlashItem::Callout), "> [!note]\n> ¦");
+        assert_eq!(
+            apply("a\n/¦\nb", SlashItem::Callout),
+            "a\n> [!note]\n> ¦\nb"
+        );
+        // Depois de uma citação, uma linha em branco para não virar parte dela.
+        assert_eq!(
+            apply("> x\n/¦", SlashItem::Callout),
+            "> x\n\n> [!note]\n> ¦"
+        );
+    }
+
+    #[test]
+    fn query_que_nao_bate_com_o_texto_nao_muda_nada() {
+        let mut text = "abc".to_owned();
+        let query = SlashQuery {
+            range: 0..2,
+            filter: "x".into(),
+        };
+        assert_eq!(apply_slash(&mut text, &query, SlashItem::Bullet), None);
+        assert_eq!(text, "abc");
     }
 }
