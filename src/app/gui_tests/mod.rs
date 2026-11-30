@@ -11,6 +11,7 @@ use std::time::Duration;
 
 mod barra_formatacao;
 mod canvas;
+mod conflito;
 mod convidado;
 mod dividir;
 mod dobrar_listas;
