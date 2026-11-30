@@ -13,7 +13,7 @@ Sem merge na main sem o dono pedir.
 - Barreira por item: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`,
   `cargo test --bin rustidian` e `cargo test --lib` (`CARGO_TARGET_DIR=C:/dev/_wt/target-ux`,
   `CARGO_BUILD_JOBS=1`, uma compilação por vez). `tests/folder_move_behavior.rs` é instável
-  e anterior.
+  e anterior; `canvas::autosave_grava_o_quadro_sem_ctrl_s` falha às vezes sob carga (passa sozinho).
 - Commits como br-bruno-br (`git -c user.name=... -c user.email=...`): não há identidade
   global do git nesta máquina (o dono removeu a `probe` que um teste deixou no `.git/config`).
 - Nenhuma dependência nova sem licença conferida e registrada em `THIRD_PARTY_NOTICES`.
@@ -30,10 +30,10 @@ Sem merge na main sem o dono pedir.
 | 3 | Fonte do sistema que não abre cai na fonte padrão | **feito** (antes derrubava o app; patch `FontData::check`) | 7559a4f, 4ae4ccc |
 | M | Medir qual é mais rápido, o original ou o nosso | **feito, com ressalva**: o original de hoje não compila no Windows (`terminal.rs` só Unix); medido contra a base comum de 28/10. Cofre ~17× mais rápido, editor +45 a 80% ao digitar e ~3,5× parado. Ver `MEDICAO-ORIGINAL-X-NOSSO.md` | af38043 |
 | 4 | Quebra de linha dentro de célula de tabela (Shift+Enter, `<br>` no arquivo) | **feito** (antes o Shift+Enter só tirava o foco) | c572bc1, f794b9b |
-| 5 | Links de saída contam também `[texto](nota.md)` | em andamento (worktree `rustidian-conceitos-links`) | |
+| 5 | Links de saída contam também `[texto](nota.md)` | **feito** (o índice já resolvia quase tudo; faltavam o painel de saída, as definições `[ref]:` e o formato ao renomear) | 742cc29, 5629dde, 9d76e4b, ef49824 |
 | 6 | Link para um dia que não existe cria a nota diária (com o modelo do dono) | **feito** (só com `.obsidian/daily-notes.json`; sem ele o link quebrado segue como antes) | 3773fa0, 2828750 |
-| 7 | Conflito: arquivo mudou fora do app durante a edição → salvar a minha como cópia ou sobrescrever | em andamento (worktree `rustidian-conceitos-conflito`) | |
-| 8 | Filtros no grafo (autor, tipo, pasta; seleção múltipla com busca), sem perder `[[links]]` das propriedades | aprovado pelo dono (29/11) | |
+| 7 | Conflito: arquivo mudou fora do app durante a edição → salvar a minha como cópia ou sobrescrever | **feito** (antes só o erro cru e o autosave travado) | 4913abf, 0d84120 |
+| 8 | Filtros no grafo (autor, tipo, pasta; seleção múltipla com busca), sem perder `[[links]]` das propriedades | em andamento (worktree `rustidian-conceitos-grafo`) | |
 | 9 | Desenho Excalidraw (`.excalidraw.md` do plugin do Obsidian): primeiro testar com um desenho feito no Obsidian do dono; não regravar a cada traço | aprovado pelo dono (29/11) | |
 | 10 | Recursos novos nossos: o dono escolheu os 12 abaixo (29/11), a partir do levantamento do que já existe | escolhidos | |
 | 11 | Notas recentes (Ctrl+O com busca vazia e comando "Abrir nota recente") | **feito** (lista no estado do cofre; o app não mexe no workspace.json) | d47c7c4, 2bedbfd |
@@ -41,9 +41,9 @@ Sem merge na main sem o dono pedir.
 | 13 | Modo foco: esconde painéis e abas, linha atual no meio (máquina de escrever) | **feito** (comando da paleta, sem atalho; Esc sai quando nada mais o usa) | 561878d, da82bad |
 | 14 | Dobrar itens de lista com os subitens (como já dobra seção) | **feito** | 2945e43, 24cd026 |
 | 15 | Menu "/" de blocos no começo da linha (título, listas, tarefa, tabela, código, citação) | **feito** (popup sempre dentro do editor, com rolagem) | e1e8d0f, f11c2d4, 64a34c8 |
-| 16 | Calendário das notas diárias no painel lateral (marca os dias; clicar abre/cria) | aprovado (29/11) | |
-| 17 | Tarefas com data (`📅 AAAA-MM-DD`, formato do plugin Tasks), painel de atrasadas/hoje, aviso do Windows | aprovado (29/11) | |
-| 18 | Substituir no cofre inteiro, com prévia e desfazer | aprovado (29/11) | |
+| 16 | Calendário das notas diárias no painel lateral (marca os dias; clicar abre/cria) | em andamento (worktree `rustidian-conceitos-calendario`) | |
+| 17 | Tarefas com data (`📅 AAAA-MM-DD`, formato do plugin Tasks), painel de atrasadas/hoje, aviso do Windows | em andamento (worktree `rustidian-conceitos-tarefas`) | |
+| 18 | Substituir no cofre inteiro, com prévia e desfazer | em andamento (worktree `rustidian-conceitos-substituir`) | |
 | 19 | Arrastar blocos com o mouse (parágrafo, item de lista) | aprovado (29/11) | |
 | 20 | Exportar nota em HTML e PDF (imagens e tabelas) | aprovado (29/11) | |
 | 21 | Atalhos configuráveis nas configurações (sem quebrar os atuais; conflito avisado) | aprovado (29/11) | |
