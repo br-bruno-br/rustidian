@@ -31,8 +31,8 @@ Sem merge na main sem o dono pedir.
 | M | Medir qual é mais rápido, o original ou o nosso | **feito, com ressalva**: o original de hoje não compila no Windows (`terminal.rs` só Unix); medido contra a base comum de 28/10. Cofre ~17× mais rápido, editor +45 a 80% ao digitar e ~3,5× parado. Ver `MEDICAO-ORIGINAL-X-NOSSO.md` | af38043 |
 | 4 | Quebra de linha dentro de célula de tabela (Shift+Enter, `<br>` no arquivo) | **feito** (antes o Shift+Enter só tirava o foco) | c572bc1, f794b9b |
 | 5 | Links de saída contam também `[texto](nota.md)` | em andamento (worktree `rustidian-conceitos-links`) | |
-| 6 | Link para um dia que não existe cria a nota diária (com o modelo do dono) | em andamento (worktree `rustidian-conceitos-dia`) | |
-| 7 | Conflito: arquivo mudou fora do app durante a edição → salvar a minha como cópia ou sobrescrever | aprovado pelo dono (29/11) | |
+| 6 | Link para um dia que não existe cria a nota diária (com o modelo do dono) | **feito** (só com `.obsidian/daily-notes.json`; sem ele o link quebrado segue como antes) | 3773fa0, 2828750 |
+| 7 | Conflito: arquivo mudou fora do app durante a edição → salvar a minha como cópia ou sobrescrever | em andamento (worktree `rustidian-conceitos-conflito`) | |
 | 8 | Filtros no grafo (autor, tipo, pasta; seleção múltipla com busca), sem perder `[[links]]` das propriedades | aprovado pelo dono (29/11) | |
 | 9 | Desenho Excalidraw (`.excalidraw.md` do plugin do Obsidian): primeiro testar com um desenho feito no Obsidian do dono; não regravar a cada traço | aprovado pelo dono (29/11) | |
 | 10 | Recursos novos nossos: o dono escolheu os 12 abaixo (29/11), a partir do levantamento do que já existe | escolhidos | |
@@ -40,7 +40,7 @@ Sem merge na main sem o dono pedir.
 | 12 | Meta de palavras do dia na barra de status | **feito** (pendente: no escuro a parte vazia da barrinha quase some; não há cor de sucesso no tema) | 5151fef, c957426 |
 | 13 | Modo foco: esconde painéis e abas, linha atual no meio (máquina de escrever) | **feito** (comando da paleta, sem atalho; Esc sai quando nada mais o usa) | 561878d, da82bad |
 | 14 | Dobrar itens de lista com os subitens (como já dobra seção) | **feito** | 2945e43, 24cd026 |
-| 15 | Menu "/" de blocos no começo da linha (título, listas, tarefa, tabela, código, citação) | em andamento (worktree `rustidian-conceitos-barra`) | |
+| 15 | Menu "/" de blocos no começo da linha (título, listas, tarefa, tabela, código, citação) | **feito** (popup sempre dentro do editor, com rolagem) | e1e8d0f, f11c2d4, 64a34c8 |
 | 16 | Calendário das notas diárias no painel lateral (marca os dias; clicar abre/cria) | aprovado (29/11) | |
 | 17 | Tarefas com data (`📅 AAAA-MM-DD`, formato do plugin Tasks), painel de atrasadas/hoje, aviso do Windows | aprovado (29/11) | |
 | 18 | Substituir no cofre inteiro, com prévia e desfazer | aprovado (29/11) | |
