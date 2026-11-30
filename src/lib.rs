@@ -36,6 +36,7 @@ pub mod perf;
 pub mod query;
 pub mod recovery;
 pub mod recovery_capture;
+pub mod replace;
 pub mod search;
 pub mod spell;
 pub mod structure;
