@@ -19,6 +19,7 @@ mod editor_ux;
 mod historico;
 mod historico_config;
 mod historico_h3h4;
+mod link_dia;
 mod meta_palavras;
 mod migrados_janela;
 mod modo_foco;

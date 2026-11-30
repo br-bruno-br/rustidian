@@ -1621,6 +1621,28 @@ impl NotesApp {
         {
             return;
         }
+        // Link que não resolve para nota nenhuma, com a data do formato da diária: cria a diária
+        // daquele dia (com o modelo) em vez do link quebrado comum.
+        if let Some(date) = self
+            .vault
+            .as_ref()
+            .filter(|vault| vault.resolve_destination(from, target).is_none())
+            .and_then(|vault| self.note_aids.daily_link_date(vault, target))
+        {
+            self.open_created_note(
+                move |config, vault, now| {
+                    let now = rustidian::note_aids::on_date(now, date)
+                        .ok_or("A data do link não existe neste calendário.")?;
+                    config.create_daily(vault, now)
+                },
+                new_tab,
+                other_pane,
+            );
+            if self.error.is_none() {
+                self.jump_to_link_fragment(target);
+            }
+            return;
+        }
         let result = self
             .vault
             .as_mut()
@@ -7435,7 +7457,7 @@ impl NotesApp {
             }
             "Daily notes: Open today's daily note" => self.open_daily(),
             "Unique note creator: Create new unique note" => {
-                self.open_created_note(rustidian::note_aids::Config::create_unique);
+                self.open_created_note(rustidian::note_aids::Config::create_unique, false, false);
             }
             rustidian::commands::ADD_UNIQUE_LINK if self.editable_note() => {
                 if let Some(vault) = &self.vault {
@@ -8209,9 +8231,10 @@ impl NotesApp {
     }
 
     fn open_daily(&mut self) {
-        self.open_created_note(rustidian::note_aids::Config::create_daily);
+        self.open_created_note(rustidian::note_aids::Config::create_daily, false, false);
     }
 
+    /// Cria a nota com `create` e a abre no lugar, em aba nova ou no outro painel.
     fn open_created_note(
         &mut self,
         create: impl FnOnce(
@@ -8219,6 +8242,8 @@ impl NotesApp {
             &mut Vault,
             chrono::DateTime<chrono::FixedOffset>,
         ) -> rustidian::vault::Result<PathBuf>,
+        new_tab: bool,
+        other_pane: bool,
     ) {
         if self
             .tabs
@@ -8237,7 +8262,11 @@ impl NotesApp {
                 self.files = rustidian::search::FileMatcher::from_vault(vault);
                 self.search_cache.invalidate();
                 self.error = None;
-                self.open_note(&path);
+                if other_pane {
+                    self.open_note_in_other_pane(&path, rustidian::panes::Orientation::Side);
+                } else {
+                    self.open_note_at(&path, new_tab);
+                }
             }
             Err(error) => self.error = Some(error),
         }
