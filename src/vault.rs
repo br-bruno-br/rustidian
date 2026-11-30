@@ -331,6 +331,14 @@ impl Document {
     }
 }
 
+/// The next revision of any `Vault`. It is global to the process, so two vaults, or one vault
+/// opened again, never share a revision: a cache keyed by revision cannot mix up two states.
+static NEXT_REVISION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+fn new_revision() -> u64 {
+    NEXT_REVISION.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
 #[derive(Clone)]
 pub struct Vault {
     pub root: PathBuf,
@@ -354,6 +362,8 @@ pub struct Vault {
     paths: HashMap<PathBuf, usize>,
     names: HashMap<String, Vec<usize>>,
     incoming: std::sync::OnceLock<HashMap<PathBuf, Vec<usize>>>,
+    /// Goes up with every change to `notes`, `folders` or `attachments`. See `revision()`.
+    revision: u64,
 }
 
 impl Vault {
@@ -402,6 +412,7 @@ impl Vault {
             photo: PhotoReport::default(),
             attachments: Vec::new(),
             folders: Vec::new(),
+            revision: new_revision(),
             guests: std::collections::BTreeSet::new(),
             oversized: std::collections::BTreeSet::new(),
             paths: HashMap::new(),
@@ -855,6 +866,7 @@ impl Vault {
     }
 
     fn index_note(&mut self, path: PathBuf, text: String) {
+        self.revision = new_revision();
         let legacy_text = path
             .extension()
             .is_some_and(|extension| extension.eq_ignore_ascii_case("txt"));
@@ -1031,6 +1043,7 @@ impl Vault {
                     if let Some(text) = text {
                         self.index_note(path.clone(), text);
                     } else {
+                        self.revision = new_revision();
                         self.attachments.push(path.clone());
                         self.attachments.sort();
                     }
@@ -1045,7 +1058,15 @@ impl Vault {
         Err("Não foi possível achar um nome de cópia livre.".into())
     }
 
+    /// A number that changes whenever `notes`, `folders` or `attachments` change, so a cache of
+    /// data derived from them can tell whether it is still current.
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
     pub(crate) fn rebuild_lookup(&mut self) {
+        // Index changes end here or in `index_note`, so every one of them marks the revision.
+        self.revision = new_revision();
         self.paths.clear();
         self.names.clear();
         for (index, note) in self.notes.iter().enumerate() {
