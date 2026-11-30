@@ -148,6 +148,11 @@ pub fn t(english: &str) -> &str {
         "of" => "de",
         "Goal reached" => "Meta atingida",
         "Words written today in all notes" => "Palavras escritas hoje em todas as notas",
+        // Menu "/" de blocos
+        "Task" => "Tarefa",
+        "Table" => "Tabela",
+        "Divider" => "Linha divisória",
+        "Callout" => "Callout",
         other => other,
     }
 }
