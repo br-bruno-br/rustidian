@@ -17,12 +17,26 @@ Comandos:
   mencoes <nota>       menções sem link ao título ou apelido da nota
   consulta <expressão> as notas que casam com a expressão (a mesma linguagem de buscar)
 
+Sincronização (o aparelho headless; a chave do cofre só fica na memória do serviço):
+  conectar             primeiro pareamento: --servidor <URL> --token-arquivo <arquivo> [--aparelho <nome>];
+                       lê a frase-senha do stdin, prova que ela abre a chave e NÃO guarda a chave
+  servico              o processo de longa duração (systemd): sobe trancado, destrava pelo canal local,
+                       sincroniza e vigia a pasta; sai limpo com SIGTERM ou Ctrl+C
+  destravar            lê a frase-senha do stdin e a manda ao serviço, que guarda a chave na memória
+  trancar              o serviço esquece a chave e para de sincronizar
+  estado               trancado ou destravado, último ciclo, erros, conflitos e número de notas (--json)
+
 Opções:
   --cofre <pasta>      a pasta do cofre (ou a variável de ambiente NOTA_COFRE)
   --json               saída em JSON (uma lista; ler devolve um objeto)
   --limite <N>         no máximo N resultados (buscar usa 50 se não houver)
   --pasta <P>          listar: só as notas dessa pasta do cofre
   --tag <T>            listar: só as notas com essa tag (a tag pai inclui as filhas)
+  --estado <pasta>     a pasta de estado da sincronização (ou NOTA_ESTADO); sem ela, a do app
+  --servidor <URL>     conectar: o endereço do servidor de sincronização
+  --token-arquivo <F>  conectar: o arquivo com o token deste aparelho (emitido pelo servidor)
+  --aparelho <nome>    conectar: o nome deste aparelho nas cópias de conflito (padrão: o do computador)
+  --chave-salva        guardar a chave no disco: ainda não disponível, decisão pendente do dono
   --sem-foto           não lê nem grava a foto do índice
   --verboso            mostra no stderr o que o índice fez (notas lidas e reaproveitadas)
   -h, --ajuda          esta ajuda
@@ -39,9 +53,22 @@ pub enum Comando {
     Backlinks,
     Mencoes,
     Consulta,
+    Conectar,
+    Servico,
+    Destravar,
+    Trancar,
+    Estado,
 }
 
 impl Comando {
+    /// Os comandos da sincronização: não abrem o índice do cofre.
+    pub fn e_de_sincronizacao(self) -> bool {
+        matches!(
+            self,
+            Self::Conectar | Self::Servico | Self::Destravar | Self::Trancar | Self::Estado
+        )
+    }
+
     fn de(nome: &str) -> Option<Self> {
         Some(match nome {
             "buscar" => Self::Buscar,
@@ -50,6 +77,11 @@ impl Comando {
             "backlinks" => Self::Backlinks,
             "mencoes" | "menções" => Self::Mencoes,
             "consulta" => Self::Consulta,
+            "conectar" => Self::Conectar,
+            "servico" | "serviço" => Self::Servico,
+            "destravar" => Self::Destravar,
+            "trancar" => Self::Trancar,
+            "estado" => Self::Estado,
             _ => return None,
         })
     }
@@ -64,6 +96,11 @@ pub struct Opcoes {
     pub tag: Option<String>,
     pub sem_foto: bool,
     pub verboso: bool,
+    pub estado: Option<String>,
+    pub servidor: Option<String>,
+    pub token_arquivo: Option<String>,
+    pub aparelho: Option<String>,
+    pub chave_salva: bool,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -112,6 +149,11 @@ pub fn interpretar(args: &[String]) -> Result<Pedido, String> {
             "--json" => opcoes.json = true,
             "--sem-foto" => opcoes.sem_foto = true,
             "--verboso" => opcoes.verboso = true,
+            "--chave-salva" => opcoes.chave_salva = true,
+            "--estado" => opcoes.estado = Some(valor(nome)?),
+            "--servidor" => opcoes.servidor = Some(valor(nome)?),
+            "--token-arquivo" => opcoes.token_arquivo = Some(valor(nome)?),
+            "--aparelho" => opcoes.aparelho = Some(valor(nome)?),
             "--cofre" => opcoes.cofre = Some(valor(nome)?),
             "--pasta" => opcoes.pasta = Some(valor(nome)?),
             "--tag" => opcoes.tag = Some(valor(nome)?),
@@ -137,6 +179,41 @@ pub fn interpretar(args: &[String]) -> Result<Pedido, String> {
     };
     let comando = Comando::de(nome).ok_or_else(|| format!("Comando desconhecido: {nome}."))?;
     let texto = texto.join(" ").trim().to_owned();
+    if comando.e_de_sincronizacao() {
+        if !texto.is_empty() {
+            return Err(format!("O comando {nome} não recebe texto."));
+        }
+        if comando != Comando::Conectar
+            && (opcoes.servidor.is_some()
+                || opcoes.token_arquivo.is_some()
+                || opcoes.aparelho.is_some())
+        {
+            return Err(
+                "--servidor, --token-arquivo e --aparelho só valem para o comando conectar.".into(),
+            );
+        }
+        if opcoes.pasta.is_some() || opcoes.tag.is_some() || opcoes.limite.is_some() {
+            return Err(
+                "--pasta, --tag e --limite não valem para os comandos de sincronização.".into(),
+            );
+        }
+        return Ok(Pedido::Executar {
+            comando,
+            texto,
+            opcoes,
+        });
+    }
+    if opcoes.estado.is_some()
+        || opcoes.servidor.is_some()
+        || opcoes.token_arquivo.is_some()
+        || opcoes.aparelho.is_some()
+        || opcoes.chave_salva
+    {
+        return Err(
+            "--estado, --servidor, --token-arquivo, --aparelho e --chave-salva só valem para os comandos de sincronização."
+                .into(),
+        );
+    }
     if comando == Comando::Listar {
         if !texto.is_empty() {
             return Err("O comando listar não recebe texto; use --pasta e --tag.".into());
@@ -198,6 +275,34 @@ mod testes {
     }
 
     #[test]
+    fn os_comandos_da_sincronizacao_e_as_opcoes_deles() {
+        let Ok(Pedido::Executar {
+            comando, opcoes, ..
+        }) = interpretar(&args(
+            "conectar --cofre /c --estado=/e --servidor http://h:1 --token-arquivo /t --aparelho re",
+        ))
+        else {
+            panic!("deveria interpretar");
+        };
+        assert_eq!(comando, Comando::Conectar);
+        assert_eq!(opcoes.estado.as_deref(), Some("/e"));
+        assert_eq!(opcoes.servidor.as_deref(), Some("http://h:1"));
+        assert_eq!(opcoes.token_arquivo.as_deref(), Some("/t"));
+        assert_eq!(opcoes.aparelho.as_deref(), Some("re"));
+        for (texto, esperado) in [
+            ("servico", Comando::Servico),
+            ("destravar --chave-salva", Comando::Destravar),
+            ("trancar", Comando::Trancar),
+            ("estado --json", Comando::Estado),
+        ] {
+            let Ok(Pedido::Executar { comando, .. }) = interpretar(&args(texto)) else {
+                panic!("{texto}");
+            };
+            assert_eq!(comando, esperado);
+        }
+    }
+
+    #[test]
     fn uso_errado_vira_mensagem() {
         for ruim in [
             "",
@@ -213,6 +318,17 @@ mod testes {
             assert!(interpretar(&args(ruim)).is_err(), "{ruim:?}");
         }
         assert_eq!(interpretar(&args("listar --ajuda")), Ok(Pedido::Ajuda));
+        // Os comandos da sincronização não recebem texto, e as opções deles só valem neles.
+        for ruim in [
+            "estado agora",
+            "conectar x",
+            "estado --servidor http://x",
+            "buscar x --estado /e",
+            "listar --chave-salva",
+            "estado --limite 2",
+        ] {
+            assert!(interpretar(&args(ruim)).is_err(), "{ruim:?}");
+        }
         assert_eq!(interpretar(&args("-h")), Ok(Pedido::Ajuda));
     }
 }

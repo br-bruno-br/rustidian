@@ -12,12 +12,17 @@
 
 mod args;
 mod comandos;
+mod conectar;
+pub mod entrada;
 pub mod estado;
 pub mod segredos;
 pub mod servico;
+pub mod sinal;
+mod sincronizacao;
 
 use crate::{index_photo::IndexPhoto, vault::Vault};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 
 pub use args::{AJUDA, Comando, Opcoes, Pedido, interpretar};
 
@@ -46,8 +51,36 @@ impl Falha {
     }
 }
 
+/// O que o `nota` pega do mundo de fora, para os testes trocarem: de onde vem a frase-senha e
+/// o que pede ao serviço para sair.
+pub struct Contexto<'a> {
+    /// Lê a frase-senha (o stdin, por padrão). Só os comandos de sincronização chamam.
+    pub ler_frase: &'a dyn Fn() -> Result<String, String>,
+    /// Quando vira `true`, `nota servico` sai limpo.
+    pub parar: &'a AtomicBool,
+    /// `nota servico` liga o tratamento de SIGTERM e Ctrl+C (o binário sim, os testes não).
+    pub tratar_sinais: bool,
+}
+
 /// Roda o `nota` com `args` (sem o nome do programa) e o cofre da variável `NOTA_COFRE`, se houver.
+/// A frase vem do stdin e a parada, dos sinais do sistema.
 pub fn executar(args: &[String], cofre_do_ambiente: Option<PathBuf>) -> Saida {
+    executar_com(
+        args,
+        cofre_do_ambiente,
+        &Contexto {
+            ler_frase: &entrada::frase_do_stdin,
+            parar: sinal::bandeira(),
+            tratar_sinais: true,
+        },
+    )
+}
+
+pub fn executar_com(
+    args: &[String],
+    cofre_do_ambiente: Option<PathBuf>,
+    contexto: &Contexto,
+) -> Saida {
     let (comando, texto, opcoes) = match interpretar(args) {
         Ok(Pedido::Ajuda) => {
             return Saida {
@@ -62,6 +95,9 @@ pub fn executar(args: &[String], cofre_do_ambiente: Option<PathBuf>) -> Saida {
         }) => (comando, texto, opcoes),
         Err(mensagem) => return uso_errado(&mensagem),
     };
+    if comando.e_de_sincronizacao() {
+        return sincronizacao::executar(comando, &opcoes, cofre_do_ambiente, contexto);
+    }
     let Some(cofre) = opcoes
         .cofre
         .as_deref()
@@ -126,7 +162,7 @@ fn abrir(cofre: &Path, foto: IndexPhoto) -> Result<Vault, String> {
     Vault::open_with_photo(cofre, foto)
 }
 
-fn uso_errado(mensagem: &str) -> Saida {
+pub(crate) fn uso_errado(mensagem: &str) -> Saida {
     Saida {
         codigo: 2,
         stdout: String::new(),

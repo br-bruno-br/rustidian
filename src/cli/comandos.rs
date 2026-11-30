@@ -54,6 +54,14 @@ pub(super) fn executar(
             )
         }
         Comando::Consulta => consulta(vault, texto, opcoes),
+        // Os comandos da sincronização não abrem o índice: `cli::executar` os desvia antes.
+        Comando::Conectar
+        | Comando::Servico
+        | Comando::Destravar
+        | Comando::Trancar
+        | Comando::Estado => Err(Falha::Uso(
+            "Este comando é da sincronização e não lê o índice do cofre.".into(),
+        )),
     }
 }
 
