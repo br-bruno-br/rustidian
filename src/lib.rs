@@ -38,6 +38,8 @@ pub mod panes;
 pub mod paths;
 pub mod perf;
 pub mod query;
+pub mod quick_capture;
+pub mod quick_capture_win;
 pub mod recovery;
 pub mod recovery_capture;
 pub mod replace;
