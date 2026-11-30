@@ -153,6 +153,36 @@ pub fn t(english: &str) -> &str {
         "Table" => "Tabela",
         "Divider" => "Linha divisória",
         "Callout" => "Callout",
+        // Calendário das notas diárias (painel direito)
+        "Calendar" => "Calendário",
+        "Daily notes calendar" => "Calendário das notas diárias",
+        "Previous month" => "Mês anterior",
+        "Next month" => "Próximo mês",
+        "Open the daily note" => "Abrir a diária",
+        "Create the daily note" => "Criar a diária",
+        "Daily note exists" => "com nota diária",
+        "Configure daily notes to create from the calendar" => {
+            "Configure as notas diárias para criar pelo calendário"
+        }
+        "Sun" => "D",
+        "Mon" => "S",
+        "Tue" => "T",
+        "Wed" => "Q",
+        "Thu" => "Q",
+        "Fri" => "S",
+        "Sat" => "S",
+        "January" => "Janeiro",
+        "February" => "Fevereiro",
+        "March" => "Março",
+        "April" => "Abril",
+        "May" => "Maio",
+        "June" => "Junho",
+        "July" => "Julho",
+        "August" => "Agosto",
+        "September" => "Setembro",
+        "October" => "Outubro",
+        "November" => "Novembro",
+        "December" => "Dezembro",
         other => other,
     }
 }
