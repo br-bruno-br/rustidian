@@ -229,6 +229,72 @@ pub mod conflito {
     }
 }
 
+/// Substituir no cofre inteiro (item 18): o painel de busca, a prévia e o aviso de desfazer.
+pub mod substituir {
+    use super::contagem;
+
+    pub const ABRIR: &str = "Substituir";
+    pub const CAMPO: &str = "Substituir por…";
+    pub const TUDO: &str = "Substituir tudo";
+    pub const MAIUSCULAS: &str = "Maiúsculas";
+    pub const PALAVRA_INTEIRA: &str = "Palavra inteira";
+    pub const UM_TERMO: &str =
+        "Para substituir, busque um só termo, uma frase entre aspas ou uma /expressão/.";
+    pub const SEM_OCORRENCIA: &str = "Nenhuma ocorrência no texto das notas.";
+    pub const TITULO: &str = "Prévia da substituição";
+    pub const CANCELAR: &str = "Cancelar";
+    pub const DESFAZER: &str = "Desfazer";
+    pub const FECHAR_AVISO: &str = "Fechar o aviso";
+    pub const DICA_REGEX: &str = "Na busca /expressão/, $1 e $2 usam os grupos da expressão.";
+    pub const MUDOU_NA_ABA: &str = "mudou na aba depois da prévia";
+    pub const MUDOU_NO_DISCO: &str = "mudou fora do Rustidian depois da prévia";
+    pub const ABERTA_NO_QUADRO: &str = "aberta num cartão do quadro; feche o cartão";
+
+    /// "5 ocorrências em 3 notas".
+    pub fn resumo(ocorrencias: usize, notas: usize) -> String {
+        format!(
+            "{} em {}",
+            contagem(ocorrencias, "ocorrência", "ocorrências"),
+            contagem(notas, "nota", "notas")
+        )
+    }
+
+    /// O botão que grava: "Substituir em 2 notas".
+    pub fn confirmar(notas: usize) -> String {
+        format!("Substituir em {}", contagem(notas, "nota", "notas"))
+    }
+
+    /// O aviso depois de gravar: "Substituído em 2 notas".
+    pub fn feito(notas: usize) -> String {
+        format!("Substituído em {}", contagem(notas, "nota", "notas"))
+    }
+
+    pub fn desfeito(notas: usize) -> String {
+        format!("Desfeito em {}", contagem(notas, "nota", "notas"))
+    }
+
+    pub fn linhas_a_mais(linhas: usize) -> String {
+        format!("e mais {}", contagem(linhas, "linha", "linhas"))
+    }
+
+    /// Quem ficou de fora e por quê: "Ficaram de fora: Nota C.md (mudou…)".
+    pub fn ficaram_de_fora(itens: &[(String, String)], desfazendo: bool) -> String {
+        let lista: Vec<String> = itens
+            .iter()
+            .map(|(nota, motivo)| format!("{nota} ({motivo})"))
+            .collect();
+        let inicio = if desfazendo {
+            "Não foi desfeito em"
+        } else {
+            "Ficaram de fora"
+        };
+        format!(
+            "{inicio}: {}. Nada foi sobrescrito nelas.",
+            lista.join("; ")
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{contagem, sem_codigo_do_sistema, t};
