@@ -173,6 +173,8 @@ pub fn t(english: &str) -> &str {
         "Clear" => "Limpar",
         "No values" => "Nenhum valor",
         "Vault root" => "Raiz do cofre",
+        // Alça de arrastar blocos (item 19)
+        "Drag block" => "Arrastar bloco",
         other => other,
     }
 }

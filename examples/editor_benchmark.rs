@@ -1,6 +1,10 @@
 //! CPU editor experiment; run release with no GUI/build/reference in parallel.
 #[cfg(not(test))]
 #[allow(dead_code, unused_imports)]
+#[path = "../src/block_drag_ui.rs"]
+mod block_drag_ui;
+#[cfg(not(test))]
+#[allow(dead_code, unused_imports)]
 #[path = "../src/callout_ui.rs"]
 mod callout_ui;
 #[cfg(not(test))]
