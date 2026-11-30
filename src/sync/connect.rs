@@ -80,7 +80,7 @@ fn remote_error(e: ErroRemoto) -> ConnectError {
     }
 }
 
-fn unwrap_key(wrapped: &[u8], passphrase: &str) -> Result<ChaveCofre, ConnectError> {
+pub fn unwrap_key(wrapped: &[u8], passphrase: &str) -> Result<ChaveCofre, ConnectError> {
     ChaveCofre::desembrulhar(wrapped, passphrase).map_err(|e| match e {
         ErroCripto::FraseErrada => ConnectError::WrongPassphrase,
         other => ConnectError::BadKeyFile(other.to_string()),

@@ -12,6 +12,9 @@
 
 mod args;
 mod comandos;
+pub mod estado;
+pub mod segredos;
+pub mod servico;
 
 use crate::{index_photo::IndexPhoto, vault::Vault};
 use std::path::{Path, PathBuf};
