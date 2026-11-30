@@ -20,6 +20,7 @@ mod historico;
 mod historico_config;
 mod historico_h3h4;
 mod link_dia;
+mod links_saida;
 mod menu_barra;
 mod meta_palavras;
 mod migrados_janela;

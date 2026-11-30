@@ -18,7 +18,7 @@ use eframe::egui::{
 use egui_commonmark::CommonMarkCache;
 use rustidian::commands::Scope;
 use rustidian::tab::{ClosedTab, Tab, View};
-use rustidian::vault::{Document, Vault, wiki_links};
+use rustidian::vault::{Document, Vault};
 use std::{
     path::{Path, PathBuf},
     sync::{
@@ -3545,7 +3545,8 @@ impl NotesApp {
             .unwrap_or_default();
         let outgoing = document
             .filter(|_| self.right_tab == 2)
-            .map(|document| wiki_links(&document.text))
+            .zip(self.vault.as_ref())
+            .map(|(document, vault)| vault.outgoing_links(&document.path, &document.text))
             .unwrap_or_default();
         let backlinks = document
             .filter(|_| self.right_tab == 1)
