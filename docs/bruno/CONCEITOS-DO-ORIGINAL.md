@@ -41,7 +41,7 @@ Sem merge na main sem o dono pedir.
 | 13 | Modo foco: esconde painéis e abas, linha atual no meio (máquina de escrever) | **feito** (comando da paleta, sem atalho; Esc sai quando nada mais o usa) | 561878d, da82bad |
 | 14 | Dobrar itens de lista com os subitens (como já dobra seção) | **feito** | 2945e43, 24cd026 |
 | 15 | Menu "/" de blocos no começo da linha (título, listas, tarefa, tabela, código, citação) | **feito** (popup sempre dentro do editor, com rolagem) | e1e8d0f, f11c2d4, 64a34c8 |
-| 16 | Calendário das notas diárias no painel lateral (marca os dias; clicar abre/cria) | em andamento (worktree `rustidian-conceitos-calendario`) | |
+| 16 | Calendário das notas diárias no painel lateral (marca os dias; clicar abre/cria) | **feito** (aba só com ícone no painel direito; o Vault ganhou um contador de revisão para o cache dos dias) | b71421a, 7e5c5db, 6070ac0 |
 | 17 | Tarefas com data (`📅 AAAA-MM-DD`, formato do plugin Tasks), painel de atrasadas/hoje, aviso do Windows | **feito** (vista pela paleta, sem atalho; aviso por balão do Windows com o `windows-sys` já existente, desligado por padrão; o balão não foi visto na tela) | a8144d4, 8366122 |
 | 18 | Substituir no cofre inteiro, com prévia e desfazer | **feito** (painel de busca, um termo; nunca sobrescreve nota mudada fora; desfazer em lote só na sessão) | 5e2bd28, b004d65, 4020d21, 86e5e19 |
 | 19 | Arrastar blocos com o mouse (parágrafo, item de lista) | em andamento (worktree `rustidian-conceitos-arrastar`) | |
