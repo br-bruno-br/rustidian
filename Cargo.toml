@@ -129,8 +129,8 @@ keyring = { version = "4.2", default-features = false, features = ["v1"], option
 [target.'cfg(windows)'.dependencies]
 rfd = { version = "0.15", default-features = false, optional = true }
 # MoveFileExW: a rename that never replaces the destination (src/operations.rs). Already in the
-# lock through rfd and glutin; no new crate.
-windows-sys = { version = "0.59", default-features = false, features = ["Win32_Storage_FileSystem"] }
+# lock through rfd and glutin; no new crate. SetConsoleCtrlHandler (Ctrl+C do `nota servico`, src/cli/sinal.rs).
+windows-sys = { version = "0.59", default-features = false, features = ["Win32_Storage_FileSystem", "Win32_System_Console"] }
 
 # Signals, poll and the no-replace rename are Unix code (src/window.rs, src/operations.rs).
 [target.'cfg(unix)'.dependencies]

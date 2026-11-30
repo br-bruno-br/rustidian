@@ -1082,3 +1082,73 @@ fn o_comentario_do_unit_ensina_o_http_o_token_e_cria_a_pasta_antes() {
     let conectar = comentarios.find("nota conectar --cofre").unwrap();
     assert!(pasta < conectar, "criar a pasta vem antes de conectar");
 }
+
+/// No Windows, Ctrl+C e Ctrl+Break fazem o serviço sair limpo (código 0, `controle.json` apagado),
+/// como o SIGTERM no Linux. O evento só chega a um processo que divide o console com o teste;
+/// sem console (um agente sem terminal) o teste avisa e não prova nada.
+#[cfg(windows)]
+#[test]
+fn ctrl_break_no_windows_faz_o_servico_sair_limpo() {
+    use std::os::windows::process::CommandExt;
+    use windows_sys::Win32::System::Console::{CTRL_BREAK_EVENT, GenerateConsoleCtrlEvent};
+    const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+
+    let c = Cenario::novo();
+    fs::write(
+        c.estado.path().join("sync.json"),
+        r#"{"server":"http://127.0.0.1:1","device":"teste","connected":true,"enabled":true}"#,
+    )
+    .unwrap();
+    let token = c.fora.path().join("t.txt");
+    fs::write(
+        &token, "nst_x
+",
+    )
+    .unwrap();
+    let mut filho = comando_nota()
+        .args([
+            "servico",
+            "--cofre",
+            c.cofre_str(),
+            "--estado",
+            c.estado_str(),
+        ])
+        .args(["--token-arquivo", token.to_str().unwrap()])
+        .creation_flags(CREATE_NEW_PROCESS_GROUP)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let controle = c.estado.path().join("controle.json");
+    let inicio = Instant::now();
+    while !controle.exists() {
+        assert!(
+            inicio.elapsed() < Duration::from_secs(30),
+            "o serviço não subiu"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    // SAFETY: só pede o evento ao grupo do filho.
+    let enviado = unsafe { GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, filho.id()) };
+    if enviado == 0 {
+        let _ = filho.kill();
+        let _ = filho.wait();
+        eprintln!("sem console neste teste: o Ctrl+Break não pôde ser enviado (nada provado)");
+        return;
+    }
+    let inicio = Instant::now();
+    let codigo = loop {
+        if let Some(status) = filho.try_wait().unwrap() {
+            break status;
+        }
+        if inicio.elapsed() > Duration::from_secs(20) {
+            let _ = filho.kill();
+            let _ = filho.wait();
+            panic!("o serviço não saiu com Ctrl+Break");
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    assert!(codigo.success(), "saiu com {codigo:?}");
+    assert!(!controle.exists(), "o arquivo de controle foi apagado");
+}

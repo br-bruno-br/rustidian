@@ -2,8 +2,9 @@
 //!
 //! O tratador só liga uma bandeira atômica (async-signal-safe); o laço do serviço olha a
 //! bandeira a cada 200 ms. Usa o `signal` da libc, que o std já linka, como o `window.rs` do app:
-//! sem crate novo. No Windows não há esses sinais: Ctrl+C encerra o processo do jeito padrão,
-//! sem a saída limpa (o serviço é de Linux; ali só serve para teste).
+//! sem crate novo. No Windows não há esses sinais: Ctrl+C (e Ctrl+Break) chegam por
+//! `SetConsoleCtrlHandler`, que liga a mesma bandeira, e o serviço sai limpo igual (o serviço é de
+//! Linux; ali só serve para teste e desenvolvimento).
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -45,8 +46,36 @@ mod unix {
     }
 }
 
-/// Liga o tratamento dos sinais (no Linux; no Windows não faz nada).
+#[cfg(windows)]
+mod windows {
+    use super::{Ordering, PEDIDO};
+    use windows_sys::Win32::System::Console::{
+        CTRL_BREAK_EVENT, CTRL_C_EVENT, SetConsoleCtrlHandler,
+    };
+
+    /// Roda numa thread do sistema: só uma escrita atômica. Devolver 1 diz que o evento foi
+    /// tratado (o processo não morre na hora); o laço do serviço vê a bandeira e sai.
+    unsafe extern "system" fn tratar(tipo: u32) -> i32 {
+        if matches!(tipo, CTRL_C_EVENT | CTRL_BREAK_EVENT) {
+            PEDIDO.store(true, Ordering::Relaxed);
+            1
+        } else {
+            0
+        }
+    }
+
+    pub fn instalar() {
+        // SAFETY: `tratar` tem a assinatura de um HandlerRoutine e só faz uma escrita atômica.
+        unsafe {
+            SetConsoleCtrlHandler(Some(tratar), 1);
+        }
+    }
+}
+
+/// Liga o tratamento dos sinais: SIGTERM, SIGINT e SIGHUP no Linux; Ctrl+C e Ctrl+Break no Windows.
 pub fn instalar() {
     #[cfg(unix)]
     unix::instalar();
+    #[cfg(windows)]
+    windows::instalar();
 }
