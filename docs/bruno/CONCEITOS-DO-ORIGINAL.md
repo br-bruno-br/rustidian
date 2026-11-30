@@ -46,7 +46,12 @@ Sem merge na main sem o dono pedir.
 | 18 | Substituir no cofre inteiro, com prévia e desfazer | **feito** (painel de busca, um termo; nunca sobrescreve nota mudada fora; desfazer em lote só na sessão) | 5e2bd28, b004d65, 4020d21, 86e5e19 |
 | 19 | Arrastar blocos com o mouse (parágrafo, item de lista) | **feito** (alça 10×16 na margem; na margem estreita fica no lugar da seta de dobra, e um clique sem arrastar ainda dobra) | d6ee7d8, 8007982, b54875c |
 | 20 | Exportar nota em HTML e PDF (imagens e tabelas) | **feito** (HTML próprio sobre os eventos do pulldown, sem crate novo; PDF pelo Edge headless do Windows) | 4e3c138, d295ff8, a89e156 |
-| 21 | Atalhos configuráveis nas configurações (sem quebrar os atuais; conflito avisado) | em andamento (worktree `rustidian-conceitos-atalhos`) | |
-| 22 | Captura rápida: atalho global do Windows abre janelinha para anotar (diária ou caixa de entrada). Atalho livre conferido; dependência só com licença registrada | aprovado (29/11) | |
+| 21 | Atalhos configuráveis nas configurações (sem quebrar os atuais; conflito avisado) | **feito** (o personalizado substitui o padrão; guardados por cofre na sessão; reservados do editor; Ctrl+Alt que escreve caractere pelo AltGr não dispara) | 5ef58ee, 3d133d4, 9f772c1 |
+| 22 | Captura rápida: atalho global do Windows abre janelinha para anotar (diária ou caixa de entrada). Atalho livre conferido; dependência só com licença registrada | **feito** (Ctrl+Alt+Shift+Espaço, desligada por padrão; `RegisterHotKey` pelo `windows-sys` já existente; não verificado na tela: vir à frente com o app minimizado) | fd3c6d1, 4295cb1, 23bf136 |
 | opc | Itálico verdadeiro, paletas novas, larguras de aba compactas | opcionais, sem pedido | |
 | não | Voz e ditado (Linux/Python), chat de agentes (PTY Linux), README/empacotamento | recusado pelo relatório | |
+
+## Situação em 30/11, 13h30
+
+- Feitos todos os itens, menos o 9 (Excalidraw), que precisa de um desenho `.excalidraw.md` feito no Obsidian do dono.
+- Última bateria (23bf136): fmt, clippy, 580 testes do app, 428 da lib e `spacing_scale` passando. A suíte de integração (`cargo test --tests`) passou em 9f772c1 (antes da captura rápida); com a captura ainda não rodou, por falta de disco (12 GB): falta limpar o `target-ux`.
