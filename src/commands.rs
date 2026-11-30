@@ -26,6 +26,8 @@ pub const MOVE_FILE: &str = "Move current file to another folder";
 pub const UNDO_BRANCHES: &str = "History: Undo branches";
 pub const FIND_ERASED: &str = "History: Find what I erased";
 pub const PASSAGE_HISTORY: &str = "History: History of this passage";
+/// A vista das tarefas com data (item 17). Sem atalho: a paleta basta.
+pub const SHOW_TASKS: &str = "Tasks: Show tasks with dates";
 pub const UNDO_CLOSE_TAB: &str = "Undo close tab";
 pub const SPLIT_RIGHT: &str = "Split right";
 pub const SPLIT_DOWN: &str = "Split down";
@@ -366,6 +368,11 @@ pub const ALL: &[Command] = &[
         scope: Scope::Global,
     },
     Command {
+        name: SHOW_TASKS,
+        shortcut: "",
+        scope: Scope::Global,
+    },
+    Command {
         name: "File recovery: Open local history",
         shortcut: "",
         scope: Scope::Global,
@@ -615,6 +622,7 @@ pub fn label(name: &str) -> &str {
         ADD_UNIQUE_LINK => "Criador de nota única: Adicionar link interno único",
         DUPLICATE_FILE => "Fazer uma cópia do arquivo atual",
         MOVE_FILE => "Mover o arquivo atual para outra pasta",
+        SHOW_TASKS => "Tarefas: Mostrar tarefas com data",
         UNDO_CLOSE_TAB => "Reabrir aba fechada",
         SPLIT_RIGHT => "Dividir à direita",
         SPLIT_DOWN => "Dividir abaixo",
