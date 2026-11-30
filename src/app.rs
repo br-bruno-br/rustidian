@@ -100,8 +100,11 @@ struct PreparedVault {
 const ATTENTION_DELAY: Duration = Duration::from_millis(1500);
 /// Quantas notas recentes ficam guardadas (e aparecem no Ctrl+O com a busca vazia).
 pub(crate) const RECENT_NOTES_LIMIT: usize = 20;
-/// Last right-sidebar tab: the Agent tab (3) exists only with the `agente` feature.
-pub(crate) const LAST_RIGHT_TAB: u8 = if cfg!(feature = "agente") { 3 } else { 2 };
+/// Right-sidebar tab of the daily-notes calendar: after the Agent tab (3) when the `agente` feature
+/// is on, otherwise the last tab.
+pub(crate) const CALENDAR_TAB: u8 = if cfg!(feature = "agente") { 4 } else { 3 };
+/// Last right-sidebar tab; the calendar is always the last one.
+pub(crate) const LAST_RIGHT_TAB: u8 = CALENDAR_TAB;
 
 type SharedWatch = Arc<Mutex<rustidian::watcher::Watch>>;
 
@@ -261,6 +264,7 @@ pub struct NotesApp {
     open_picker: rustidian::native_picker::Picker,
     reveal_result: Option<Receiver<Result<(), String>>>,
     pub(crate) note_aids: rustidian::note_aids::Config,
+    pub(crate) calendar: crate::calendar_ui::Calendar,
     template_source: Option<(u64, String)>,
     template_choices: Result<rustidian::search::FileMatcher, String>,
     workspace_manager: crate::workspace_ui::Manager,
@@ -400,6 +404,7 @@ impl NotesApp {
             open_picker: Default::default(),
             reveal_result: None,
             note_aids: Default::default(),
+            calendar: Default::default(),
             template_source: None,
             template_choices: Err(String::new()),
             workspace_manager: Default::default(),
@@ -3605,8 +3610,9 @@ impl NotesApp {
         {
             return;
         }
+        let calendar_tab = self.right_tab == CALENDAR_TAB;
         let document = self.tabs.get(self.active).map(|tab| &tab.document);
-        if document.is_none() && !agent_tab {
+        if document.is_none() && !agent_tab && !calendar_tab {
             return;
         }
         let outline = document
@@ -3697,6 +3703,7 @@ impl NotesApp {
         let mut selected_backlink = None;
         let mut follow = None;
         let mut jump = None;
+        let mut calendar_action = None;
         self.prepare_sidebar(ui, "details", 1);
         egui::Panel::right("details")
             .default_size(234.0)
@@ -3721,6 +3728,12 @@ impl NotesApp {
                         (2, "Saída", "Links de saída", "outgoing"),
                         #[cfg(feature = "agente")]
                         (3, "Agente", "Agente", "agent"),
+                        (
+                            CALENDAR_TAB,
+                            rustidian::i18n::t("Calendar"),
+                            rustidian::i18n::t("Daily notes calendar"),
+                            "calendar",
+                        ),
                     ] {
                         let response = ui
                             .selectable_value(
@@ -4065,9 +4078,37 @@ impl NotesApp {
                             }
                         }
                     }
+                    if self.right_tab == CALENDAR_TAB {
+                        let input = crate::calendar_ui::Input {
+                            vault: self.vault.as_ref(),
+                            config: &self.note_aids,
+                            today: chrono::Local::now().date_naive(),
+                            active: self
+                                .tabs
+                                .get(self.active)
+                                .map(|tab| tab.document.path.as_path()),
+                        };
+                        calendar_action = crate::calendar_ui::show(ui, &mut self.calendar, &input);
+                    }
                 });
             });
         self.capture_sidebar(ui, "details", 1);
+        match calendar_action {
+            Some(crate::calendar_ui::Action::Open { path, new_tab }) => {
+                self.open_note_at(&path, new_tab);
+            }
+            Some(crate::calendar_ui::Action::Create { date, new_tab }) => self.open_created_note(
+                move |config, vault, now| {
+                    let now = rustidian::note_aids::on_date(now, date)
+                        .ok_or("A data do dia não existe neste calendário.")?;
+                    crate::calendar_ui::criar_pasta_das_diarias(config, vault)?;
+                    config.create_daily(vault, now)
+                },
+                new_tab,
+                false,
+            ),
+            None => {}
+        }
         if let Some(fragment) = jump {
             self.jump_to_anchor(&fragment);
         }

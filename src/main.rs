@@ -1,4 +1,5 @@
 mod app;
+mod calendar_ui;
 mod callout_ui;
 mod canvas_library;
 mod canvas_notes;

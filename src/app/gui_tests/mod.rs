@@ -10,6 +10,7 @@ use egui_kittest::{Harness, kittest::Queryable};
 use std::time::Duration;
 
 mod barra_formatacao;
+mod calendario;
 mod canvas;
 mod conflito;
 mod convidado;
