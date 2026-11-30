@@ -7,6 +7,7 @@ use eframe::egui::{
 };
 use rustidian::{
     graph::{Graph, Group, Kind, Options, View},
+    graph_filters::{self, Catalog, Facet},
     graph_layout::{Camera, Forces, Geometry},
     vault::Vault,
 };
@@ -177,6 +178,9 @@ struct Pane {
     positions: HashMap<PathBuf, [f32; 2]>,
     drag: Option<Drag>,
     playback: Option<Playback>,
+    /// Qual lista de filtro (pasta, tipo, autor) está aberta no painel, e o que se buscou nela.
+    facet_open: [bool; 3],
+    facet_search: [String; 3],
 }
 
 impl Default for Pane {
@@ -191,6 +195,8 @@ impl Default for Pane {
             positions: HashMap::new(),
             drag: None,
             playback: None,
+            facet_open: [false; 3],
+            facet_search: Default::default(),
         }
     }
 }
@@ -317,6 +323,11 @@ impl Manager {
             std::mem::take(&mut self.global)
         };
         let previous = pane.preferences.clone();
+        // Os valores dos filtros vêm do grafo já calculado; durante um recálculo vale o anterior.
+        let catalog_graph = self
+            .graph
+            .clone()
+            .or_else(|| pane.ready.as_ref().map(|ready| ready.graph.clone()));
         if local && pane.preferences.camera_root != root {
             pane.preferences.camera_root = root.clone();
             pane.fit = true;
@@ -392,7 +403,14 @@ impl Manager {
                             egui::ScrollArea::vertical()
                                 .id_salt("graph-settings-scroll")
                                 .max_height(panel_height)
-                                .show(ui, |ui| settings(ui, &mut pane, local));
+                                .show(ui, |ui| {
+                                    settings(
+                                        ui,
+                                        &mut pane,
+                                        local,
+                                        catalog_graph.as_deref().map(|graph| &graph.catalog),
+                                    )
+                                });
                         });
                 });
         }
@@ -663,7 +681,7 @@ fn slider(ui: &mut egui::Ui, slider: egui::Slider<'_>, probe: &str) {
     });
 }
 
-fn settings(ui: &mut egui::Ui, pane: &mut Pane, local: bool) {
+fn settings(ui: &mut egui::Ui, pane: &mut Pane, local: bool, catalog: Option<&Catalog>) {
     ui.spacing_mut().item_spacing = egui::vec2(crate::theme::space::S, crate::theme::space::S);
     ui.spacing_mut().slider_width = (ui.available_width() - 46.0).clamp(36.0, 170.0);
     ui.style_mut()
@@ -676,6 +694,9 @@ fn settings(ui: &mut egui::Ui, pane: &mut Pane, local: bool) {
                 .desired_width(f32::INFINITY),
         );
         ui_probe::record(ui.ctx(), "filter", filter.rect);
+        for facet in [Facet::Folder, Facet::Type, Facet::Author] {
+            facet_filter(ui, pane, facet, catalog);
+        }
         if local {
             ui.label("Profundidade");
             slider(
@@ -905,6 +926,137 @@ fn settings(ui: &mut egui::Ui, pane: &mut Pane, local: bool) {
         pane.preferences.display = Display::default();
         pane.fit = true;
         pane.playback = None;
+    }
+}
+
+/// Um filtro de seleção múltipla: o botão abre uma lista com busca, caixas de marcar (cada valor
+/// com a contagem de notas) e "Limpar". A lista fica aberta no próprio painel.
+fn facet_filter(ui: &mut egui::Ui, pane: &mut Pane, facet: Facet, catalog: Option<&Catalog>) {
+    let (slot, title, probe) = match facet {
+        Facet::Folder => (0, "Folder", "folder"),
+        Facet::Type => (1, "Type", "type"),
+        Facet::Author => (2, "Author", "author"),
+    };
+    let chosen = pane.preferences.options.filters.selected(facet).len();
+    let name = rustidian::i18n::t(title);
+    let text = if chosen > 0 {
+        format!("{name} · {chosen}")
+    } else {
+        name.to_owned()
+    };
+    // Sempre com moldura, para parecer botão; o texto na cor de destaque diz que há escolha.
+    let visuals = ui.visuals();
+    let mut label = RichText::new(text);
+    if chosen > 0 {
+        label = label.color(theme::accent(ui)).strong();
+    }
+    let button = ui.add_sized(
+        [ui.available_width(), 24.0],
+        egui::Button::new(label)
+            .fill(visuals.faint_bg_color)
+            .stroke(visuals.widgets.noninteractive.bg_stroke),
+    );
+    ui_probe::record(ui.ctx(), format!("filter-{probe}"), button.rect);
+    if button.clicked() {
+        pane.facet_open[slot] = !pane.facet_open[slot];
+    }
+    if !pane.facet_open[slot] {
+        return;
+    }
+    egui::Frame::group(ui.style()).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        let search = ui.add(
+            egui::TextEdit::singleline(&mut pane.facet_search[slot])
+                .hint_text(rustidian::i18n::t("Search…"))
+                .desired_width(f32::INFINITY),
+        );
+        ui_probe::record(ui.ctx(), format!("filter-{probe}-search"), search.rect);
+        let values = catalog.map_or(&[][..], |catalog| catalog.values(facet));
+        let mut rows: Vec<(String, usize)> =
+            graph_filters::search(values, &pane.facet_search[slot])
+                .into_iter()
+                .map(|value| (value.name.clone(), value.count))
+                .collect();
+        // Uma escolha guardada que o cofre não tem mais continua na lista, para dar para desmarcar.
+        let wanted = graph_filters::fold(&pane.facet_search[slot]);
+        for name in pane.preferences.options.filters.selected(facet) {
+            if !values
+                .iter()
+                .any(|value| graph_filters::same(&value.name, name))
+                && graph_filters::fold(name).contains(&wanted)
+            {
+                rows.push((name.clone(), 0));
+            }
+        }
+        if rows.is_empty() {
+            ui.weak(rustidian::i18n::t("No values"));
+        }
+        let row_height = ui.spacing().interact_size.y;
+        let mut toggled = None;
+        egui::ScrollArea::vertical()
+            .id_salt(("graph-facet", slot))
+            .max_height(160.0)
+            .auto_shrink([false, true])
+            .show_rows(ui, row_height, rows.len(), |ui, range| {
+                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
+                for (name, count) in &rows[range] {
+                    let shown = if name.is_empty() {
+                        rustidian::i18n::t("Vault root")
+                    } else {
+                        name
+                    };
+                    let mut on = pane.preferences.options.filters.is_selected(facet, name);
+                    let response = ui
+                        .checkbox(&mut on, format!("{shown} ({count})"))
+                        .on_hover_text(shown);
+                    ui_probe::record(ui.ctx(), format!("filter-{probe}:{name}"), response.rect);
+                    if response.changed() {
+                        toggled = Some(name.clone());
+                    }
+                }
+            });
+        if let Some(name) = toggled {
+            pane.preferences.options.filters.toggle(facet, &name);
+        }
+        let clear = ui.add_enabled(
+            chosen > 0,
+            egui::Button::new(rustidian::i18n::t("Clear")).small(),
+        );
+        ui_probe::record(ui.ctx(), format!("filter-{probe}-clear"), clear.rect);
+        if clear.clicked() {
+            pane.preferences.options.filters.clear(facet);
+        }
+    });
+}
+
+#[cfg(test)]
+impl Manager {
+    /// Abre a seção Filtros do grafo global (as seções começam fechadas).
+    pub fn test_open_filters(&mut self) {
+        self.global.preferences.sections[0] = true;
+    }
+
+    /// As notas (só arquivos de nota) que o grafo global mostra agora, em ordem; `None` até o
+    /// primeiro cálculo terminar.
+    pub fn test_notes(&self) -> Option<Vec<String>> {
+        let ready = self.global.ready.as_ref()?;
+        let scene = ready.result.as_ref().ok()?;
+        // Só vale o resultado do pedido atual: um filtro novo ainda não calculado não conta.
+        (self.global.requested.as_ref() == Some(&ready.key)).then_some(())?;
+        let mut notes: Vec<String> = scene
+            .view
+            .nodes
+            .iter()
+            .map(|&node| &ready.graph.nodes[node])
+            .filter(|node| node.kind == Kind::Note)
+            .map(|node| node.path.to_string_lossy().replace('\\', "/"))
+            .collect();
+        notes.sort();
+        Some(notes)
+    }
+
+    pub fn test_filters(&self) -> graph_filters::Filters {
+        self.global.preferences.options.filters.clone()
     }
 }
 

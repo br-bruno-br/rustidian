@@ -165,6 +165,14 @@ pub fn t(english: &str) -> &str {
         "At startup and once a day, a Windows notice tells how many dated tasks are due today or overdue. Off by default." => {
             "Ao abrir e uma vez por dia, o Windows avisa quantas tarefas com data vencem hoje ou estão atrasadas. Desligado por padrão."
         }
+        // Filtros do grafo (pasta, tipo, autor)
+        "Folder" => "Pasta",
+        "Type" => "Tipo",
+        "Author" => "Autor",
+        "Search…" => "Buscar…",
+        "Clear" => "Limpar",
+        "No values" => "Nenhum valor",
+        "Vault root" => "Raiz do cofre",
         other => other,
     }
 }
