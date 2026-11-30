@@ -33,7 +33,7 @@ Sem merge na main sem o dono pedir.
 | 5 | Links de saída contam também `[texto](nota.md)` | **feito** (o índice já resolvia quase tudo; faltavam o painel de saída, as definições `[ref]:` e o formato ao renomear) | 742cc29, 5629dde, 9d76e4b, ef49824 |
 | 6 | Link para um dia que não existe cria a nota diária (com o modelo do dono) | **feito** (só com `.obsidian/daily-notes.json`; sem ele o link quebrado segue como antes) | 3773fa0, 2828750 |
 | 7 | Conflito: arquivo mudou fora do app durante a edição → salvar a minha como cópia ou sobrescrever | **feito** (antes só o erro cru e o autosave travado) | 4913abf, 0d84120 |
-| 8 | Filtros no grafo (autor, tipo, pasta; seleção múltipla com busca), sem perder `[[links]]` das propriedades | em andamento (worktree `rustidian-conceitos-grafo`) | |
+| 8 | Filtros no grafo (autor, tipo, pasta; seleção múltipla com busca), sem perder `[[links]]` das propriedades | **feito** (o grafo pulava o front matter; agora `autor: "[[Fulano]]"` vira aresta; filtros salvos por cofre) | fb3fe4a, 8e785da |
 | 9 | Desenho Excalidraw (`.excalidraw.md` do plugin do Obsidian): primeiro testar com um desenho feito no Obsidian do dono; não regravar a cada traço | aprovado pelo dono (29/11) | |
 | 10 | Recursos novos nossos: o dono escolheu os 12 abaixo (29/11), a partir do levantamento do que já existe | escolhidos | |
 | 11 | Notas recentes (Ctrl+O com busca vazia e comando "Abrir nota recente") | **feito** (lista no estado do cofre; o app não mexe no workspace.json) | d47c7c4, 2bedbfd |
@@ -42,11 +42,11 @@ Sem merge na main sem o dono pedir.
 | 14 | Dobrar itens de lista com os subitens (como já dobra seção) | **feito** | 2945e43, 24cd026 |
 | 15 | Menu "/" de blocos no começo da linha (título, listas, tarefa, tabela, código, citação) | **feito** (popup sempre dentro do editor, com rolagem) | e1e8d0f, f11c2d4, 64a34c8 |
 | 16 | Calendário das notas diárias no painel lateral (marca os dias; clicar abre/cria) | em andamento (worktree `rustidian-conceitos-calendario`) | |
-| 17 | Tarefas com data (`📅 AAAA-MM-DD`, formato do plugin Tasks), painel de atrasadas/hoje, aviso do Windows | em andamento (worktree `rustidian-conceitos-tarefas`) | |
-| 18 | Substituir no cofre inteiro, com prévia e desfazer | em andamento (worktree `rustidian-conceitos-substituir`) | |
-| 19 | Arrastar blocos com o mouse (parágrafo, item de lista) | aprovado (29/11) | |
-| 20 | Exportar nota em HTML e PDF (imagens e tabelas) | aprovado (29/11) | |
-| 21 | Atalhos configuráveis nas configurações (sem quebrar os atuais; conflito avisado) | aprovado (29/11) | |
+| 17 | Tarefas com data (`📅 AAAA-MM-DD`, formato do plugin Tasks), painel de atrasadas/hoje, aviso do Windows | **feito** (vista pela paleta, sem atalho; aviso por balão do Windows com o `windows-sys` já existente, desligado por padrão; o balão não foi visto na tela) | a8144d4, 8366122 |
+| 18 | Substituir no cofre inteiro, com prévia e desfazer | **feito** (painel de busca, um termo; nunca sobrescreve nota mudada fora; desfazer em lote só na sessão) | 5e2bd28, b004d65, 4020d21, 86e5e19 |
+| 19 | Arrastar blocos com o mouse (parágrafo, item de lista) | em andamento (worktree `rustidian-conceitos-arrastar`) | |
+| 20 | Exportar nota em HTML e PDF (imagens e tabelas) | **feito** (HTML próprio sobre os eventos do pulldown, sem crate novo; PDF pelo Edge headless do Windows) | 4e3c138, d295ff8, a89e156 |
+| 21 | Atalhos configuráveis nas configurações (sem quebrar os atuais; conflito avisado) | em andamento (worktree `rustidian-conceitos-atalhos`) | |
 | 22 | Captura rápida: atalho global do Windows abre janelinha para anotar (diária ou caixa de entrada). Atalho livre conferido; dependência só com licença registrada | aprovado (29/11) | |
 | opc | Itálico verdadeiro, paletas novas, larguras de aba compactas | opcionais, sem pedido | |
 | não | Voz e ditado (Linux/Python), chat de agentes (PTY Linux), README/empacotamento | recusado pelo relatório | |
