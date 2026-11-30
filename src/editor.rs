@@ -1170,6 +1170,473 @@ pub fn duplicate_lines(
     }
 }
 
+/// Item 19: o tipo de bloco que a alça arrasta. Título é só a linha dele (não leva a seção), e
+/// item de lista leva os subitens e as linhas de continuação.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DragKind {
+    Paragraph,
+    Heading,
+    ListItem,
+    Quote,
+    Code,
+    Table,
+}
+
+/// Item 19: um bloco que a alça arrasta. `range` são bytes, de linha inteira: do começo da
+/// primeira linha ao fim da última (com a quebra dela, se há). Os subitens de um item aparecem
+/// também como blocos próprios (`nested`), logo depois do pai; `indent` é o recuo em colunas.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DragBlock {
+    pub range: Range<usize>,
+    pub kind: DragKind,
+    pub indent: usize,
+    pub nested: bool,
+}
+
+/// Colunas e bytes do recuo de uma linha (a tabulação vai ao próximo múltiplo de 4).
+fn indent_of(line: &str) -> (usize, usize) {
+    let (mut columns, mut bytes) = (0, 0);
+    for byte in line.bytes() {
+        match byte {
+            b' ' => columns += 1,
+            b'\t' => columns += 4 - columns % 4,
+            _ => break,
+        }
+        bytes += 1;
+    }
+    (columns, bytes)
+}
+
+/// Uma linha de item de lista: o recuo em colunas e a coluna onde o texto do item começa (as
+/// linhas recuadas ao menos até ali pertencem a ele, como na dobra de itens de `folding`).
+fn item_columns(line: &str) -> Option<(usize, usize)> {
+    let (columns, bytes) = indent_of(line);
+    let rest = &line[bytes..];
+    let raw = rest.as_bytes();
+    let marker = match raw.first()? {
+        b'-' | b'*' | b'+' => 1,
+        b'0'..=b'9' => {
+            let digits = raw.iter().take_while(|byte| byte.is_ascii_digit()).count();
+            if digits > 9 || !matches!(raw.get(digits), Some(b'.' | b')')) {
+                return None;
+            }
+            digits + 1
+        }
+        _ => return None,
+    };
+    if !matches!(raw.get(marker), Some(b' ' | b'\t')) {
+        return None;
+    }
+    let after = &rest[marker..];
+    let spaces = after.bytes().take_while(|&byte| byte == b' ').count();
+    let padding = if after.trim().is_empty() || spaces == 0 || spaces > 4 {
+        1
+    } else {
+        spaces
+    };
+    Some((columns, columns + marker + padding))
+}
+
+/// Cerca de código: o caractere (`` ` `` ou `~`) e o tamanho.
+fn fence_open(line: &str) -> Option<(u8, usize)> {
+    let trimmed = line.trim_start_matches(' ');
+    if line.len() - trimmed.len() > 3 {
+        return None;
+    }
+    let mark = *trimmed.as_bytes().first()?;
+    if mark != b'`' && mark != b'~' {
+        return None;
+    }
+    let length = trimmed.bytes().take_while(|&byte| byte == mark).count();
+    (length >= 3 && !(mark == b'`' && trimmed[length..].contains('`'))).then_some((mark, length))
+}
+
+fn fence_close(line: &str, mark: u8, length: usize) -> bool {
+    let trimmed = line.trim_start_matches(' ');
+    let count = trimmed.bytes().take_while(|&byte| byte == mark).count();
+    line.len() - trimmed.len() <= 3 && count >= length && trimmed[count..].trim().is_empty()
+}
+
+fn is_quote_line(line: &str) -> bool {
+    let trimmed = line.trim_start_matches(' ');
+    line.len() - trimmed.len() <= 3 && trimmed.starts_with('>')
+}
+
+fn is_heading_line(line: &str) -> bool {
+    indent_of(line).0 < 4 && matches!(line_parts(line).kind, Some(BlockKind::Heading(_)))
+}
+
+/// A linha de baixo de um título "sublinhado": só `=` ou só `-`.
+fn is_setext_underline(line: &str) -> bool {
+    let trimmed = line.trim_start_matches(' ');
+    let body = trimmed.trim_end();
+    line.len() - trimmed.len() <= 3
+        && !body.is_empty()
+        && (body.bytes().all(|byte| byte == b'=') || body.bytes().all(|byte| byte == b'-'))
+}
+
+/// A linha de baixo do cabeçalho de uma tabela: só `|`, `:`, `-` e espaços, com ao menos um `-`.
+fn is_table_delimiter(line: &str) -> bool {
+    line.contains('-')
+        && line.contains('|')
+        && line
+            .bytes()
+            .all(|byte| matches!(byte, b'|' | b':' | b'-' | b' ' | b'\t'))
+}
+
+/// Item 19: os blocos de `text` que a alça arrasta, na ordem do texto. O front matter fica de
+/// fora. Parágrafo, título, citação, bloco de código cercado (linhas em branco de dentro
+/// incluídas), tabela e item de lista (com tudo o que está recuado sob ele).
+pub fn drag_blocks(text: &str) -> Vec<DragBlock> {
+    let front = front_matter_end(text);
+    let mut spans: Vec<(usize, usize)> = Vec::new();
+    let mut at = front;
+    for line in text[front..].split_inclusive('\n') {
+        spans.push((at, at + line.len()));
+        at += line.len();
+    }
+    let body = |line: usize| text[spans[line].0..spans[line].1].trim_end_matches(['\r', '\n']);
+    let blank = |line: usize| body(line).trim().is_empty();
+    let count = spans.len();
+    // A linha depois da última que pertence ao item da linha `first` (recuada até `offset`).
+    let item_end = |first: usize, offset: usize| {
+        let mut end = first + 1;
+        let mut line = first + 1;
+        while line < count {
+            if blank(line) {
+                line += 1;
+            } else if indent_of(body(line)).0 >= offset {
+                line += 1;
+                end = line;
+            } else {
+                break;
+            }
+        }
+        end
+    };
+    // Um item numerado só interrompe um parágrafo se começa em 1, como no CommonMark.
+    let interrupts = |line: usize| {
+        let row = body(line);
+        let trimmed = row.trim_start();
+        let numbered = trimmed.starts_with(|c: char| c.is_ascii_digit());
+        fence_open(row).is_some()
+            || is_heading_line(row)
+            || is_quote_line(row)
+            || item_columns(row).is_some_and(|(columns, _)| {
+                columns < 4 && (!numbered || trimmed.starts_with("1.") || trimmed.starts_with("1)"))
+            })
+    };
+    let mut blocks = Vec::new();
+    let mut line = 0;
+    while line < count {
+        if blank(line) {
+            line += 1;
+            continue;
+        }
+        let first = body(line);
+        let (columns, _) = indent_of(first);
+        let start = spans[line].0;
+        let (kind, end_line) = if let Some((mark, length)) = fence_open(first) {
+            let mut end = line + 1;
+            while end < count && !fence_close(body(end), mark, length) {
+                end += 1;
+            }
+            (DragKind::Code, (end + 1).min(count))
+        } else if first.contains('|') && line + 1 < count && is_table_delimiter(body(line + 1)) {
+            let mut end = line + 2;
+            while end < count && !blank(end) && body(end).contains('|') {
+                end += 1;
+            }
+            (DragKind::Table, end)
+        } else if let Some((item_indent, offset)) = item_columns(first).filter(|(c, _)| *c < 4) {
+            let end = item_end(line, offset);
+            blocks.push(DragBlock {
+                range: start..spans[end - 1].1,
+                kind: DragKind::ListItem,
+                indent: item_indent,
+                nested: false,
+            });
+            // Os subitens são blocos também (fora das cercas de código de dentro do item).
+            let mut fence: Option<(u8, usize)> = None;
+            for inner in line + 1..end {
+                let text = body(inner);
+                if let Some((mark, length)) = fence {
+                    if fence_close(text, mark, length) {
+                        fence = None;
+                    }
+                } else if let Some(opened) = fence_open(text) {
+                    fence = Some(opened);
+                } else if let Some((indent, offset)) = item_columns(text) {
+                    let inner_end = item_end(inner, offset);
+                    blocks.push(DragBlock {
+                        range: spans[inner].0..spans[inner_end - 1].1,
+                        kind: DragKind::ListItem,
+                        indent,
+                        nested: true,
+                    });
+                }
+            }
+            line = end;
+            continue;
+        } else if is_heading_line(first) {
+            (DragKind::Heading, line + 1)
+        } else if is_quote_line(first) {
+            let mut end = line + 1;
+            while end < count && is_quote_line(body(end)) {
+                end += 1;
+            }
+            (DragKind::Quote, end)
+        } else {
+            let mut end = line + 1;
+            while end < count && !blank(end) && !interrupts(end) {
+                end += 1;
+            }
+            let setext = end - line >= 2 && is_setext_underline(body(end - 1));
+            (
+                if setext {
+                    DragKind::Heading
+                } else {
+                    DragKind::Paragraph
+                },
+                end,
+            )
+        };
+        blocks.push(DragBlock {
+            range: start..spans[end_line - 1].1,
+            kind,
+            indent: columns,
+            nested: false,
+        });
+        line = end_line;
+    }
+    blocks
+}
+
+/// Item 19: onde o bloco `from` pode cair, como "antes do bloco N" (`blocks.len()` é o fim da
+/// nota). Fica de fora o que está dentro do próprio bloco; só item de lista cai dentro de lista
+/// (entre subitens): os outros blocos só caem entre blocos do nível de cima.
+pub fn drag_slots(blocks: &[DragBlock], from: usize) -> Vec<usize> {
+    let Some(source) = blocks.get(from) else {
+        return Vec::new();
+    };
+    let list = source.kind == DragKind::ListItem;
+    let mut slots: Vec<usize> = (0..blocks.len())
+        .filter(|&index| {
+            let block = &blocks[index];
+            let inside =
+                block.range.start >= source.range.start && block.range.start < source.range.end;
+            !inside && (list || !block.nested)
+        })
+        .collect();
+    slots.push(blocks.len());
+    slots
+}
+
+/// O recuo do item e dos filhos dele mudado de `from` para `to` colunas (só espaços). Linhas em
+/// branco ficam como estão.
+fn reindent(chunk: &str, from: usize, to: usize) -> String {
+    if from == to {
+        return chunk.to_owned();
+    }
+    let mut out = String::with_capacity(chunk.len() + 8);
+    for line in chunk.split_inclusive('\n') {
+        if line.trim().is_empty() {
+            out.push_str(line);
+            continue;
+        }
+        let (columns, bytes) = indent_of(line);
+        let shifted = (columns + to).saturating_sub(from);
+        out.extend(std::iter::repeat_n(' ', shifted));
+        out.push_str(&line[bytes..]);
+    }
+    out
+}
+
+/// A última linha (com quebra) de `text` está em branco, ou `text` está vazio.
+fn ends_with_blank_line(text: &str) -> bool {
+    let trimmed = text.strip_suffix('\n').unwrap_or(text);
+    trimmed[trimmed.rfind('\n').map_or(0, |index| index + 1)..]
+        .trim()
+        .is_empty()
+}
+
+/// A primeira linha de `text` está em branco, ou `text` está vazio.
+fn starts_with_blank_line(text: &str) -> bool {
+    text[..text.find('\n').unwrap_or(text.len())]
+        .trim()
+        .is_empty()
+}
+
+/// O fim das linhas em branco que começam em `at` (um começo de linha).
+fn skip_blank_lines(text: &str, mut at: usize) -> usize {
+    while at < text.len() {
+        let end = text[at..].find('\n').map_or(text.len(), |i| at + i + 1);
+        if !text[at..end].trim().is_empty() {
+            break;
+        }
+        at = end;
+    }
+    at
+}
+
+/// O começo das linhas em branco que terminam em `at` (um começo de linha), sem passar de `floor`.
+fn blank_lines_before(text: &str, mut at: usize, floor: usize) -> usize {
+    while at > floor {
+        let start = text[..at - 1].rfind('\n').map_or(0, |index| index + 1);
+        if start < floor || !text[start..at].trim().is_empty() {
+            break;
+        }
+        at = start;
+    }
+    at
+}
+
+/// Item 19: move o bloco `from` para antes do bloco `before` (`blocks.len()` é o fim da nota) e
+/// devolve onde ele ficou, em bytes, sem a quebra final. `None` se o destino não vale ou se
+/// soltar ali não muda nada. `blocks` tem de ser o `drag_blocks(text)` do mesmo texto.
+///
+/// Linhas em branco: o bloco sai levando as em branco que o seguiam (ou, sendo o último, as que o
+/// antecediam), e chega com uma em branco de cada lado, a menos que já houvesse (o texto que não
+/// se mexe fica como está) ou que os dois vizinhos sejam itens de lista, que ficam colados. Se o
+/// bloco estava colado entre dois blocos que não são itens (um título entre dois parágrafos), a
+/// saída deixa uma linha em branco para que eles não se fundam.
+///
+/// Recuo: o item chega com o recuo do item diante do qual cai (ou 0, se cai diante de outro tipo
+/// de bloco ou no fim da nota); os filhos dele ganham ou perdem o mesmo tanto, então o recuo
+/// relativo se mantém. Os fins de linha (`\r\n` ou `\n`) são os da nota.
+pub fn move_block(
+    text: &mut String,
+    blocks: &[DragBlock],
+    from: usize,
+    before: usize,
+) -> Option<Range<usize>> {
+    let source = blocks.get(from)?;
+    if before > blocks.len() || !drag_slots(blocks, from).contains(&before) {
+        return None;
+    }
+    let front = front_matter_end(text);
+    let (first, last) = (source.range.start, source.range.end);
+    if first < front || last > text.len() {
+        return None;
+    }
+    let eol = if text
+        .find('\n')
+        .is_some_and(|index| index > 0 && text.as_bytes()[index - 1] == b'\r')
+    {
+        "\r\n"
+    } else {
+        "\n"
+    };
+    let list = source.kind == DragKind::ListItem;
+    let target_indent = if list {
+        blocks
+            .get(before)
+            .filter(|block| block.kind == DragKind::ListItem)
+            .map_or(0, |block| block.indent)
+    } else {
+        source.indent
+    };
+    let mut moved = reindent(&text[first..last], source.indent, target_indent);
+    let shown = moved.trim_end_matches(['\r', '\n']).len();
+    if !moved.ends_with('\n') {
+        moved.push_str(eol);
+    }
+
+    // Tira o bloco e as linhas em branco que o seguiam; o último leva as de antes dele.
+    let after = skip_blank_lines(text, last);
+    let at_end = after >= text.len();
+    let (cut_start, cut_end) = if at_end {
+        (blank_lines_before(text, first, front), text.len())
+    } else {
+        (first, after)
+    };
+    let place = if before == blocks.len() {
+        blocks.iter().map(|block| block.range.end).max()?
+    } else {
+        blocks[before].range.start
+    };
+    if place >= last && place <= after && target_indent == source.indent {
+        return None;
+    }
+    let kind_before = blocks[..before]
+        .iter()
+        .rev()
+        .find(|block| !(block.range.start >= first && block.range.start < last))
+        .map(|block| block.kind);
+    let kind_at = blocks.get(before).map(|block| block.kind);
+
+    // Sem o bloco, os vizinhos que estavam colados não podem se fundir.
+    let junction = if at_end || cut_start <= front {
+        ""
+    } else {
+        let previous = blocks[..from].last().map(|block| block.kind);
+        let next = blocks[from + 1..]
+            .iter()
+            .find(|block| block.range.start >= after)
+            .map(|block| block.kind);
+        let glued = !ends_with_blank_line(&text[..cut_start])
+            && !starts_with_blank_line(&text[cut_end..])
+            && !(previous == Some(DragKind::ListItem) && next == Some(DragKind::ListItem));
+        if glued { eol } else { "" }
+    };
+    let mut rest = String::with_capacity(text.len() + moved.len() + 8);
+    rest.push_str(&text[..cut_start]);
+    rest.push_str(junction);
+    rest.push_str(&text[cut_end..]);
+    let mapped = if place >= cut_end {
+        place - (cut_end - cut_start)
+    } else {
+        place.min(cut_start)
+    };
+    let at = if mapped >= cut_start {
+        mapped + junction.len()
+    } else {
+        mapped
+    };
+
+    let (head, tail) = rest.split_at(at);
+    let terminate = if head.is_empty() || head.ends_with('\n') {
+        ""
+    } else {
+        eol
+    };
+    let glued_list = list && kind_before == Some(DragKind::ListItem);
+    let lead = if at <= front || (ends_with_blank_line(head) && terminate.is_empty()) || glued_list
+    {
+        ""
+    } else {
+        eol
+    };
+    let trail = if starts_with_blank_line(tail)
+        || list && before < blocks.len() && kind_at == Some(DragKind::ListItem)
+    {
+        ""
+    } else {
+        eol
+    };
+    let start = head.len() + terminate.len() + lead.len();
+    let mut result = String::with_capacity(rest.len() + moved.len() + 8);
+    result.push_str(head);
+    result.push_str(terminate);
+    result.push_str(lead);
+    result.push_str(&moved);
+    result.push_str(trail);
+    result.push_str(tail);
+    // A nota que não terminava em quebra de linha continua sem ela.
+    if !text.ends_with('\n') {
+        if result.ends_with("\r\n") {
+            result.truncate(result.len() - 2);
+        } else if result.ends_with('\n') {
+            result.truncate(result.len() - 1);
+        }
+    }
+    if result == *text {
+        return None;
+    }
+    *text = result;
+    Some(start..start + shown)
+}
+
 /// Ctrl+L, como no Obsidian: em cada linha que a seleção toca, texto comum vira tarefa
 /// (`- [ ] `), item de lista vira tarefa, tarefa aberta é marcada e tarefa marcada volta a
 /// aberta. O recuo e a citação (`> `) do começo da linha ficam como estão.
@@ -2626,5 +3093,330 @@ mod slash_tests {
         };
         assert_eq!(apply_slash(&mut text, &query, SlashItem::Bullet), None);
         assert_eq!(text, "abc");
+    }
+}
+
+#[cfg(test)]
+mod drag_tests {
+    use super::*;
+
+    const AMOSTRA: &str = "# Título\n\nPrimeiro parágrafo\ncom duas linhas.\n\n- item a\n  - sub a1\n  - sub a2\n- item b\n\n> citação\n> segunda linha\n\n```rust\nfn x() {\n\n    y();\n}\n```\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\nÚltimo parágrafo.\n";
+
+    fn blocos(text: &str) -> Vec<(DragKind, &str)> {
+        drag_blocks(text)
+            .into_iter()
+            .map(|block| (block.kind, &text[block.range]))
+            .collect()
+    }
+
+    /// Move o bloco `from` para antes do bloco `before` e devolve o texto novo e o trecho movido.
+    fn mover(text: &str, from: usize, before: usize) -> Option<(String, String)> {
+        let mut novo = text.to_owned();
+        let blocks = drag_blocks(text);
+        let range = move_block(&mut novo, &blocks, from, before)?;
+        let movido = novo[range].to_owned();
+        Some((novo, movido))
+    }
+
+    #[test]
+    fn acha_titulo_paragrafos_lista_citacao_codigo_e_tabela() {
+        let achados = blocos(AMOSTRA);
+        let esperados = [
+            (DragKind::Heading, "# Título\n"),
+            (
+                DragKind::Paragraph,
+                "Primeiro parágrafo\ncom duas linhas.\n",
+            ),
+            (DragKind::ListItem, "- item a\n  - sub a1\n  - sub a2\n"),
+            (DragKind::ListItem, "  - sub a1\n"),
+            (DragKind::ListItem, "  - sub a2\n"),
+            (DragKind::ListItem, "- item b\n"),
+            (DragKind::Quote, "> citação\n> segunda linha\n"),
+            (DragKind::Code, "```rust\nfn x() {\n\n    y();\n}\n```\n"),
+            (DragKind::Table, "| a | b |\n|---|---|\n| 1 | 2 |\n"),
+            (DragKind::Paragraph, "Último parágrafo.\n"),
+        ];
+        assert_eq!(achados, esperados);
+        let blocks = drag_blocks(AMOSTRA);
+        let aninhados: Vec<_> = blocks.iter().map(|block| block.nested).collect();
+        assert_eq!(
+            aninhados,
+            [
+                false, false, false, true, true, false, false, false, false, false
+            ]
+        );
+        assert_eq!(blocks[3].indent, 2);
+    }
+
+    #[test]
+    fn bloco_de_codigo_com_linha_em_branco_dentro_e_um_bloco_so() {
+        let texto = "antes\n\n~~~\na\n\n\nb\n~~~\n\ndepois\n";
+        let achados = blocos(texto);
+        assert_eq!(achados.len(), 3);
+        assert_eq!(achados[1], (DragKind::Code, "~~~\na\n\n\nb\n~~~\n"));
+        // Cerca sem fechamento vai até o fim.
+        let aberto = blocos("```\na\n\nb\n");
+        assert_eq!(aberto, [(DragKind::Code, "```\na\n\nb\n")]);
+    }
+
+    #[test]
+    fn o_front_matter_nao_e_bloco_e_nao_se_mexe() {
+        let texto = "---\ntitle: x\n\ntags: [a]\n---\n\nPrimeiro\n\nSegundo\n";
+        let achados = blocos(texto);
+        assert_eq!(
+            achados,
+            [
+                (DragKind::Paragraph, "Primeiro\n"),
+                (DragKind::Paragraph, "Segundo\n")
+            ]
+        );
+        let (novo, movido) = mover(texto, 1, 0).unwrap();
+        assert_eq!(
+            novo,
+            "---\ntitle: x\n\ntags: [a]\n---\n\nSegundo\n\nPrimeiro\n"
+        );
+        assert_eq!(movido, "Segundo");
+        // Sem linha em branco depois do front matter, o bloco chega colado nele.
+        let colado = "---\na: 1\n---\nUm\n\nDois\n";
+        let (novo, _) = mover(colado, 1, 0).unwrap();
+        assert_eq!(novo, "---\na: 1\n---\nDois\n\nUm\n");
+    }
+
+    #[test]
+    fn paragrafo_sobe_e_desce() {
+        let texto = "A\n\nB\n\nC\n";
+        assert_eq!(
+            mover(texto, 2, 0).unwrap(),
+            ("C\n\nA\n\nB\n".into(), "C".into())
+        );
+        assert_eq!(mover(texto, 2, 1).unwrap().0, "A\n\nC\n\nB\n");
+        assert_eq!(mover(texto, 0, 2).unwrap().0, "B\n\nA\n\nC\n");
+        assert_eq!(mover(texto, 0, 3).unwrap().0, "B\n\nC\n\nA\n");
+        assert_eq!(mover(texto, 1, 3).unwrap().0, "A\n\nC\n\nB\n");
+    }
+
+    #[test]
+    fn soltar_no_lugar_de_origem_nao_muda_nada() {
+        let texto = "A\n\nB\n\nC\n";
+        assert_eq!(mover(texto, 1, 1), None, "antes de si mesmo");
+        assert_eq!(mover(texto, 1, 2), None, "antes do vizinho de baixo");
+        assert_eq!(mover(texto, 2, 3), None, "o último para o fim");
+        assert_eq!(mover(texto, 5, 0), None, "bloco que não existe");
+        assert_eq!(mover(texto, 0, 9), None, "destino que não existe");
+    }
+
+    #[test]
+    fn mover_para_o_fim_do_arquivo_com_e_sem_quebra_final() {
+        assert_eq!(mover("A\n\nB\n", 0, 2).unwrap().0, "B\n\nA\n");
+        assert_eq!(mover("A\n\nB", 0, 2).unwrap().0, "B\n\nA");
+        // O último sem quebra final vai para o topo e a nota continua sem ela.
+        assert_eq!(mover("A\n\nB", 1, 0).unwrap().0, "B\n\nA");
+        // Linhas em branco do fim ficam onde estavam.
+        assert_eq!(mover("A\n\nB\n\n", 0, 2).unwrap().0, "B\n\nA\n\n");
+    }
+
+    #[test]
+    fn nao_cria_duas_linhas_em_branco_seguidas() {
+        let texto = "# T\n\nA\n\nB\n\nC\n\nD\n";
+        let blocks = drag_blocks(texto);
+        assert_eq!(blocks.len(), 5);
+        let mut movidos = 0;
+        for from in 0..blocks.len() {
+            for before in 0..=blocks.len() {
+                if let Some((novo, _)) = mover(texto, from, before) {
+                    movidos += 1;
+                    assert!(!novo.contains("\n\n\n"), "{from}->{before}: {novo:?}");
+                    assert!(novo.ends_with('\n') && !novo.ends_with("\n\n"), "{novo:?}");
+                    assert!(!novo.starts_with('\n'), "{novo:?}");
+                }
+            }
+        }
+        assert!(movidos >= 15, "só {movidos} movimentos valeram");
+    }
+
+    #[test]
+    fn titulo_colado_entre_dois_paragrafos_nao_funde_os_dois_ao_sair() {
+        let texto = "um\n# H\ndois\n";
+        assert_eq!(
+            blocos(texto)
+                .iter()
+                .map(|(kind, _)| *kind)
+                .collect::<Vec<_>>(),
+            [DragKind::Paragraph, DragKind::Heading, DragKind::Paragraph]
+        );
+        assert_eq!(mover(texto, 1, 3).unwrap().0, "um\n\ndois\n\n# H\n");
+    }
+
+    #[test]
+    fn item_de_lista_leva_os_subitens() {
+        let texto = "- a\n  - a1\n- b\n- c\n";
+        // Itens da mesma lista ficam colados, sem linha em branco.
+        assert_eq!(
+            mover(texto, 0, 4).unwrap().0,
+            "- b\n- c\n- a\n  - a1\n",
+            "para o fim"
+        );
+        assert_eq!(
+            mover(texto, 3, 0).unwrap().0,
+            "- c\n- a\n  - a1\n- b\n",
+            "para o topo"
+        );
+        assert_eq!(
+            mover(texto, 2, 0).unwrap().1,
+            "- b",
+            "a seleção cobre só o bloco movido"
+        );
+        // Não se solta um item dentro dos próprios subitens.
+        assert_eq!(mover(texto, 0, 1), None);
+    }
+
+    #[test]
+    fn item_solto_dentro_de_outra_lista_pega_o_recuo_do_destino_e_leva_os_subitens() {
+        let texto = "- a\n  - a1\n- b\n  - b1\n";
+        // Antes de `b1` (recuo 2): `a` e o `a1` dele descem um nível de recuo juntos.
+        assert_eq!(
+            mover(texto, 0, 3).unwrap().0,
+            "- b\n  - a\n    - a1\n  - b1\n"
+        );
+        // De volta ao topo: o recuo do destino (0) vale para o item e os filhos acompanham.
+        let aninhado = "- b\n  - a\n    - a1\n  - b1\n";
+        assert_eq!(
+            mover(aninhado, 1, 0).unwrap().0,
+            "- a\n  - a1\n- b\n  - b1\n"
+        );
+        // Subitem solto no fim da nota perde o recuo: o destino é o topo.
+        assert_eq!(
+            mover("- a\n  - a1\n  - a2\n", 2, 3).unwrap().0,
+            "- a\n  - a1\n- a2\n"
+        );
+    }
+
+    #[test]
+    fn paragrafo_nao_entra_na_lista_nem_cola_nela() {
+        let texto = "para\n\n- x\n- y\n";
+        // No meio da lista (antes de `y`): a lista se parte e o parágrafo fica separado dos dois.
+        assert_eq!(mover(texto, 0, 2).unwrap().0, "- x\n\npara\n\n- y\n");
+        // E o item vai para o topo separado do parágrafo.
+        assert_eq!(mover(texto, 1, 0).unwrap().0, "- x\n\npara\n\n- y\n");
+        // Parágrafo para depois da lista.
+        assert_eq!(mover(texto, 0, 3).unwrap().0, "- x\n- y\n\npara\n");
+    }
+
+    #[test]
+    fn bloco_que_nao_e_item_nao_aceita_destino_dentro_de_lista() {
+        let texto = "para\n\n- x\n  - x1\n- y\n";
+        let blocks = drag_blocks(texto);
+        assert_eq!(blocks.len(), 4);
+        // O parágrafo (0): antes de cada bloco que não é subitem, e o fim.
+        assert_eq!(drag_slots(&blocks, 0), [1, 3, 4]);
+        // O item `x` (1) leva o `x1`: não pode cair neles. Pode ir antes do parágrafo, de `y` e
+        // ao fim.
+        assert_eq!(drag_slots(&blocks, 1), [0, 3, 4]);
+        // O subitem (2) aceita ficar antes de qualquer item, e antes do parágrafo.
+        assert_eq!(drag_slots(&blocks, 2), [0, 1, 3, 4]);
+        assert_eq!(mover(texto, 0, 2), None, "recusa o destino dentro da lista");
+    }
+
+    #[test]
+    fn citacao_codigo_e_tabela_andam_inteiros() {
+        let blocks = drag_blocks(AMOSTRA);
+        for (from, trecho) in [
+            (6, "> citação\n> segunda linha"),
+            (7, "```rust\nfn x() {\n\n    y();\n}\n```"),
+            (8, "| a | b |\n|---|---|\n| 1 | 2 |"),
+        ] {
+            let (novo, movido) = mover(AMOSTRA, from, 0).unwrap();
+            assert_eq!(movido, trecho);
+            assert!(novo.starts_with(trecho), "{novo:?}");
+            assert!(
+                novo.contains(&format!("{trecho}\n\n# Título\n")),
+                "{novo:?}"
+            );
+            assert!(!novo.contains("\n\n\n"), "{novo:?}");
+            // Só trocou de lugar: as mesmas linhas, na mesma quantidade.
+            let mut antes: Vec<_> = AMOSTRA.lines().filter(|l| !l.is_empty()).collect();
+            let mut depois: Vec<_> = novo.lines().filter(|l| !l.is_empty()).collect();
+            antes.sort_unstable();
+            depois.sort_unstable();
+            assert_eq!(antes, depois);
+            assert_eq!(drag_blocks(&novo).len(), blocks.len());
+        }
+        // O título vai para o fim, depois da tabela.
+        let (novo, _) = mover(AMOSTRA, 0, blocks.len()).unwrap();
+        assert!(
+            novo.ends_with("Último parágrafo.\n\n# Título\n"),
+            "{novo:?}"
+        );
+    }
+
+    #[test]
+    fn crlf_continua_crlf() {
+        let texto = "A\r\n\r\nB\r\n\r\n- x\r\n  - y\r\n- z\r\n";
+        let blocks = drag_blocks(texto);
+        assert_eq!(blocks.len(), 5);
+        let mut movidos = 0;
+        for from in 0..blocks.len() {
+            for before in 0..=blocks.len() {
+                let Some((novo, _)) = mover(texto, from, before) else {
+                    continue;
+                };
+                movidos += 1;
+                assert_eq!(
+                    novo.matches('\n').count(),
+                    novo.matches("\r\n").count(),
+                    "{from}->{before}: {novo:?}"
+                );
+                assert!(!novo.contains("\r\n\r\n\r\n"), "{novo:?}");
+            }
+        }
+        assert!(movidos > 0);
+        assert_eq!(
+            mover(texto, 1, 0).unwrap().0,
+            "B\r\n\r\nA\r\n\r\n- x\r\n  - y\r\n- z\r\n"
+        );
+        assert_eq!(
+            mover(texto, 2, 5).unwrap().0,
+            "A\r\n\r\nB\r\n\r\n- z\r\n- x\r\n  - y\r\n",
+            "o item com o subitem vai para o fim, com os fins de linha da nota"
+        );
+        // Sem quebra no último: o bloco que fica por último não ganha uma.
+        assert_eq!(mover("A\r\n\r\nB", 0, 2).unwrap().0, "B\r\n\r\nA");
+    }
+
+    #[test]
+    fn a_selecao_devolvida_conta_bytes_do_texto_novo() {
+        let texto = "ação\n\nB\n\nçedilha\n";
+        let (novo, movido) = mover(texto, 2, 0).unwrap();
+        assert_eq!(novo, "çedilha\n\nação\n\nB\n");
+        assert_eq!(movido, "çedilha");
+    }
+
+    #[test]
+    fn nenhuma_troca_perde_ou_inventa_texto() {
+        let blocks = drag_blocks(AMOSTRA);
+        assert!(!blocks.is_empty());
+        let normalizado = |texto: &str| -> Vec<String> {
+            let mut linhas: Vec<String> = texto
+                .lines()
+                .map(|linha| linha.trim_start().to_owned())
+                .filter(|linha| !linha.is_empty())
+                .collect();
+            linhas.sort();
+            linhas
+        };
+        let esperado = normalizado(AMOSTRA);
+        let mut movimentos = 0;
+        for from in 0..blocks.len() {
+            for before in drag_slots(&blocks, from) {
+                let Some((novo, _)) = mover(AMOSTRA, from, before) else {
+                    continue;
+                };
+                movimentos += 1;
+                // Linhas em branco e recuo podem mudar; o resto é o mesmo texto.
+                assert_eq!(normalizado(&novo), esperado, "{from}->{before}");
+                assert!(!novo.contains("\n\n\n"), "{from}->{before}: {novo:?}");
+            }
+        }
+        assert!(movimentos > 20, "só {movimentos} movimentos valeram");
     }
 }
