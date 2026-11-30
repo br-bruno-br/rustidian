@@ -15,17 +15,12 @@ use super::estado::Estado;
 use super::servico::{EstadoServico, Servico, rodar};
 use super::{Contexto, Saida, conectar, sinal, uso_errado};
 
-const CHAVE_SALVA: &str = "--chave-salva: ainda não disponível; decisão pendente do dono. Por ora a chave do cofre só fica na memória do serviço: depois de cada reinício, destrave com \"nota destravar\".";
-
 pub(super) fn executar(
     comando: Comando,
     opcoes: &Opcoes,
     cofre_do_ambiente: Option<PathBuf>,
     contexto: &Contexto,
 ) -> Saida {
-    if opcoes.chave_salva {
-        return uso_errado(CHAVE_SALVA);
-    }
     let cofre = opcoes
         .cofre
         .as_deref()

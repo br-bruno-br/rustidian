@@ -36,7 +36,6 @@ Opções:
   --servidor <URL>     conectar: o endereço do servidor de sincronização
   --token-arquivo <F>  conectar: o arquivo com o token deste aparelho (emitido pelo servidor)
   --aparelho <nome>    conectar: o nome deste aparelho nas cópias de conflito (padrão: o do computador)
-  --chave-salva        guardar a chave no disco: ainda não disponível, decisão pendente do dono
   --sem-foto           não lê nem grava a foto do índice
   --verboso            mostra no stderr o que o índice fez (notas lidas e reaproveitadas)
   -h, --ajuda          esta ajuda
@@ -100,7 +99,6 @@ pub struct Opcoes {
     pub servidor: Option<String>,
     pub token_arquivo: Option<String>,
     pub aparelho: Option<String>,
-    pub chave_salva: bool,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -151,7 +149,6 @@ pub fn interpretar(args: &[String]) -> Result<Pedido, String> {
             "--json" => opcoes.json = true,
             "--sem-foto" => opcoes.sem_foto = true,
             "--verboso" => opcoes.verboso = true,
-            "--chave-salva" => opcoes.chave_salva = true,
             "--estado" => opcoes.estado = Some(valor(nome)?),
             "--servidor" => opcoes.servidor = Some(valor(nome)?),
             "--token-arquivo" => opcoes.token_arquivo = Some(valor(nome)?),
@@ -209,10 +206,9 @@ pub fn interpretar(args: &[String]) -> Result<Pedido, String> {
         || opcoes.servidor.is_some()
         || opcoes.token_arquivo.is_some()
         || opcoes.aparelho.is_some()
-        || opcoes.chave_salva
     {
         return Err(
-            "--estado, --servidor, --token-arquivo, --aparelho e --chave-salva só valem para os comandos de sincronização."
+            "--estado, --servidor, --token-arquivo e --aparelho só valem para os comandos de sincronização."
                 .into(),
         );
     }
@@ -293,7 +289,7 @@ mod testes {
         assert_eq!(opcoes.aparelho.as_deref(), Some("re"));
         for (texto, esperado) in [
             ("servico", Comando::Servico),
-            ("destravar --chave-salva", Comando::Destravar),
+            ("destravar", Comando::Destravar),
             ("trancar", Comando::Trancar),
             ("estado --json", Comando::Estado),
         ] {
@@ -326,11 +322,21 @@ mod testes {
             "conectar x",
             "estado --servidor http://x",
             "buscar x --estado /e",
-            "listar --chave-salva",
             "estado --limite 2",
         ] {
             assert!(interpretar(&args(ruim)).is_err(), "{ruim:?}");
         }
         assert_eq!(interpretar(&args("-h")), Ok(Pedido::Ajuda));
+    }
+
+    #[test]
+    fn chave_salva_nao_existe_mais() {
+        // A chave só fica na memória, em definitivo: a opção é uma opção desconhecida.
+        for comando in ["conectar", "servico", "destravar", "listar", "buscar x"] {
+            let erro = interpretar(&args(&format!("{comando} --chave-salva"))).unwrap_err();
+            assert_eq!(erro, "Opção desconhecida: --chave-salva.", "{comando}");
+        }
+        assert!(!AJUDA.contains("chave-salva"));
+        assert!(!AJUDA.contains("decisão pendente"));
     }
 }

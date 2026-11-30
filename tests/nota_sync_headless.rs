@@ -343,29 +343,26 @@ fn conectar_com_a_frase_certa_grava_config_e_token_mas_nao_k_nem_a_frase() {
 }
 
 #[test]
-fn chave_salva_responde_que_nao_esta_disponivel() {
+fn chave_salva_e_uma_opcao_desconhecida() {
     let servidor = Servidor::novo();
     let re = Headless::novo(&servidor);
-    for comando in ["conectar", "servico", "destravar"] {
-        let saida = nota(
-            &[
-                comando,
-                "--cofre",
-                re.cofre(),
-                "--estado",
-                re.estado(),
-                "--chave-salva",
-            ],
-            "",
-        );
-        assert_ne!(saida.codigo, 0, "{comando}");
+    for comando in ["conectar", "servico", "destravar", "buscar x"] {
+        let mut args: Vec<&str> = comando.split(' ').collect();
+        args.extend(["--cofre", re.cofre(), "--estado", re.estado()]);
+        args.push("--chave-salva");
+        let saida = nota(&args, "");
+        assert_eq!(saida.codigo, 2, "{comando}: {}", saida.stderr);
         assert!(
-            saida.stderr.contains("não disponível") && saida.stderr.contains("decisão pendente"),
+            saida.stderr.contains("Opção desconhecida: --chave-salva"),
             "{comando}: {}",
             saida.stderr
         );
+        assert!(!saida.stderr.contains("decisão pendente"));
     }
     assert!(arquivos(re.estado.path()).is_empty());
+    let ajuda = nota(&["--ajuda"], "");
+    assert!(!ajuda.stdout.contains("chave-salva"), "{}", ajuda.stdout);
+    assert!(!ajuda.stdout.contains("decisão pendente"));
 }
 
 /// Um aparelho headless já conectado (pelo `nota conectar` de verdade) e o serviço dele, em
