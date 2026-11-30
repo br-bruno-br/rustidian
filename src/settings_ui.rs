@@ -27,6 +27,12 @@ pub(crate) struct EditorPreferences {
     /// `.obsidian/hotkeys.json`, para não mexer no formato do cofre. Ver `rustidian::hotkeys`.
     #[serde(default)]
     pub hotkeys: rustidian::hotkeys::Overrides,
+    /// Captura rápida (item 22): um atalho global do Windows abre uma janelinha para anotar.
+    /// Desligada por padrão.
+    pub quick_capture: bool,
+    /// O atalho da captura, no formato "Ctrl+Alt+Shift+Espaço".
+    pub quick_capture_shortcut: String,
+    pub quick_capture_destination: rustidian::quick_capture::Destination,
 }
 
 impl Default for EditorPreferences {
@@ -43,6 +49,9 @@ impl Default for EditorPreferences {
             word_goal_day: crate::word_goal::Dia::default(),
             notify_tasks: false,
             hotkeys: Default::default(),
+            quick_capture: false,
+            quick_capture_shortcut: rustidian::quick_capture::DEFAULT_SHORTCUT.into(),
+            quick_capture_destination: Default::default(),
         }
     }
 }
@@ -134,7 +143,7 @@ impl Page {
             }
             Self::Interface => "interface zoom nível",
             Self::Editor => {
-                "editor spelling spell check corretor ortografia dicionario editing files save autosave default view source live preview inline title readable line length status mode privacy images internet web remote load edição edicao modo padrão título linha largura privacidade imagens salvar salvamento automático meta palavras dia escrita"
+                "editor spelling spell check corretor ortografia dicionario editing files save autosave default view source live preview inline title readable line length status mode privacy images internet web remote load edição edicao modo padrão título linha largura privacidade imagens salvar salvamento automático meta palavras dia escrita captura rápida atalho global quick capture"
             }
             Self::Files => {
                 "files and links automatically update move folder arquivos links atualizar automaticamente mover pasta lixeira"
@@ -273,6 +282,7 @@ impl NotesApp {
                 &mut self.editor_preferences.notify_tasks,
             );
         });
+        changed |= self.quick_capture_settings(ui);
         changed
     }
 

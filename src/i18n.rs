@@ -260,6 +260,48 @@ pub fn t(english: &str) -> &str {
         "Moving and editing text (arrows, Home, End, Backspace, Delete, Enter)" => {
             "Mover e editar o texto (setas, Home, End, Backspace, Delete, Enter)"
         }
+        // Captura rápida (item 22)
+        "Quick capture" => "Captura rápida",
+        "Write a note" => "Escreva a anotação",
+        "Enter saves · Shift+Enter new line · Esc cancels" => {
+            "Enter grava · Shift+Enter quebra a linha · Esc cancela"
+        }
+        "Today's daily note" => "Nota diária de hoje",
+        "Inbox (Inbox.md)" => "Caixa de entrada (Inbox.md)",
+        "Inbox.md (daily notes are not set up)" => "Inbox.md (sem notas diárias configuradas)",
+        "Quick capture shortcut" => "Atalho da captura",
+        "Quick capture destination" => "Destino da captura",
+        "A global shortcut opens a small window to jot a note, even when Rustidian is minimized. Off by default." => {
+            "Um atalho global abre uma janelinha para anotar, mesmo com o Rustidian minimizado. Desligada por padrão."
+        }
+        "Written like Ctrl+Alt+Shift+Espaço. Needs Ctrl, Alt or Win. Applied when you leave the field." => {
+            "Escrito como Ctrl+Alt+Shift+Espaço. Precisa de Ctrl, Alt ou Win. Vale ao sair do campo."
+        }
+        "Where the captured text is added, as a list item with the time." => {
+            "Onde o texto capturado é acrescentado, como item de lista com a hora."
+        }
+        "Noted in {}" => "Anotado em {}",
+        "Noted in {}. Daily notes are not set up in this vault." => {
+            "Anotado em {}. As notas diárias não estão configuradas neste cofre."
+        }
+        "Open a vault to use quick capture" => "Abra um cofre para usar a captura rápida.",
+        "The shortcut {} is already used by another program; choose another in Settings" => {
+            "O atalho {} já é usado por outro programa; escolha outro nas Configurações"
+        }
+        "Could not register the quick capture shortcut" => {
+            "Não foi possível registrar o atalho da captura rápida"
+        }
+        "Type a shortcut, such as Ctrl+Alt+Shift+Espaço" => {
+            "Escreva um atalho, como Ctrl+Alt+Shift+Espaço"
+        }
+        "The shortcut needs a key besides Ctrl, Alt, Shift or Win" => {
+            "O atalho precisa de uma tecla além de Ctrl, Alt, Shift ou Win"
+        }
+        "The shortcut takes only one key" => "O atalho leva uma só tecla",
+        "Unknown key; use a letter, a digit, F1 to F24 or Espaço" => {
+            "Tecla desconhecida; use uma letra, um dígito, F1 a F24 ou Espaço"
+        }
+        "Use Ctrl, Alt or Win together with the key" => "Use Ctrl, Alt ou Win junto com a tecla",
         other => other,
     }
 }

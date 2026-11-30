@@ -1,3 +1,4 @@
+mod captura;
 mod conflito;
 #[path = "escritor_ui.rs"]
 pub(crate) mod escritor_ui;
@@ -265,6 +266,8 @@ pub struct NotesApp {
     reveal_result: Option<Receiver<Result<(), String>>>,
     pub(crate) note_aids: rustidian::note_aids::Config,
     pub(crate) calendar: crate::calendar_ui::Calendar,
+    /// Captura rápida (item 22): o atalho global e a janelinha.
+    pub(crate) capture: crate::quick_capture_ui::Capture,
     template_source: Option<(u64, String)>,
     template_choices: Result<rustidian::search::FileMatcher, String>,
     workspace_manager: crate::workspace_ui::Manager,
@@ -405,6 +408,7 @@ impl NotesApp {
             reveal_result: None,
             note_aids: Default::default(),
             calendar: Default::default(),
+            capture: Default::default(),
             template_source: None,
             template_choices: Err(String::new()),
             workspace_manager: Default::default(),
@@ -2379,6 +2383,7 @@ impl NotesApp {
             || self.escritor.active()
             || self.file_move.active()
             || self.replace.active()
+            || self.capture.is_open()
         {
             return;
         }
@@ -9112,6 +9117,7 @@ impl NotesApp {
             ));
         }
         self.show_page_preview(&ctx);
+        self.capture_frame(&ctx);
         self.dialogs(&ctx);
         self.pair_note_dialog(&ctx);
         if let Some(error) = self.editor.error.take() {
