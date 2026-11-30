@@ -181,6 +181,54 @@ pub fn sem_codigo_do_sistema(message: &str) -> String {
     out
 }
 
+/// O aviso de conflito: a nota mudou fora do app com edição não salva.
+pub mod conflito {
+    pub const TITULO: &str = "Esta nota mudou fora do Rustidian";
+    pub const MANTER: &str = "Manter as duas";
+    pub const MANTER_DICA: &str =
+        "Guarda a sua versão numa cópia ao lado e mostra aqui a versão do disco.";
+    pub const MINHA: &str = "Usar a minha";
+    pub const MINHA_DICA: &str = "Grava a sua versão por cima do arquivo no disco.";
+    pub const DISCO: &str = "Usar a do disco";
+    pub const DISCO_DICA: &str = "Descarta as suas edições que ainda não foram salvas.";
+    pub const DEPOIS: &str = "Decidir depois";
+    /// No rodapé, no lugar de "Salvando…", enquanto a aba tem conflito aberto ou adiado.
+    pub const RODAPE: &str = "Conflito: escolha o que fazer";
+    pub const DESCARTAR_TITULO: &str = "Descartar as suas edições?";
+    pub const DESCARTAR_SIM: &str = "Sim, descartar a minha";
+    pub const DESCARTAR_VOLTAR: &str = "Voltar";
+    pub const STATUS_MINHA: &str = "Sua versão foi gravada por cima do arquivo";
+    pub const STATUS_DISCO: &str =
+        "A aba mostra a versão do disco; as suas edições foram descartadas";
+
+    pub fn corpo(nome: &str) -> String {
+        format!(
+            "O arquivo de «{nome}» foi alterado por outro programa (a sincronização, o Obsidian \
+             ou outro editor) e você tem edições que ainda não foram salvas. Nada foi \
+             sobrescrito: escolha o que fazer."
+        )
+    }
+
+    pub fn descartar_corpo(nome: &str) -> String {
+        format!(
+            "As edições não salvas de «{nome}» serão trocadas pela versão do disco. Elas só \
+             voltam pelo Ctrl+Z."
+        )
+    }
+
+    pub fn status_manter(copia: &str) -> String {
+        format!("Sua versão ficou em «{copia}»; a aba mostra a versão do disco")
+    }
+
+    /// No rodapé, depois de "Decidir depois".
+    pub fn pendente(nome: &str) -> String {
+        format!(
+            "«{nome}» mudou fora do Rustidian e nada é salvo até você escolher. \
+             Ctrl+S mostra as opções."
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{contagem, sem_codigo_do_sistema, t};

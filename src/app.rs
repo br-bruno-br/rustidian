@@ -1,3 +1,4 @@
+mod conflito;
 #[path = "escritor_ui.rs"]
 pub(crate) mod escritor_ui;
 #[path = "historico_ui.rs"]
@@ -209,6 +210,8 @@ pub struct NotesApp {
     refresh_paths: std::collections::HashSet<PathBuf>,
     /// Events were lost or folders gained watches: the refresh must re-index.
     refresh_required: bool,
+    /// Item 7: notas com edição pendente cujo arquivo mudou fora do app (ver `conflito.rs`).
+    conflict: conflito::State,
     /// Notes the last full index did not find, kept until a second index confirms they are gone.
     doubtful_missing: std::collections::BTreeSet<PathBuf>,
     /// The tab the last measured frame was drawn on (`RUSTIDIAN_PERF`).
@@ -355,6 +358,7 @@ impl NotesApp {
             refresh_due: None,
             refresh_paths: Default::default(),
             refresh_required: false,
+            conflict: Default::default(),
             doubtful_missing: Default::default(),
             perf_tab: None,
             loading_root: None,
@@ -499,14 +503,23 @@ impl NotesApp {
                 if !tab.document.dirty() {
                     return;
                 }
-                if self.autosave_enabled && self.error.is_none() && !tab.autosave_failed {
+                let conflito = self.has_conflict(tab.id());
+                if self.autosave_enabled
+                    && self.error.is_none()
+                    && !tab.autosave_failed
+                    && !conflito
+                {
                     ui.label(RichText::new("Salvando…").size(11.0).weak());
                 } else {
                     ui.label(
-                        RichText::new("Não salvo")
-                            .size(11.0)
-                            .strong()
-                            .color(ui.visuals().warn_fg_color),
+                        RichText::new(if conflito {
+                            rustidian::i18n::conflito::RODAPE
+                        } else {
+                            "Não salvo"
+                        })
+                        .size(11.0)
+                        .strong()
+                        .color(ui.visuals().warn_fg_color),
                     );
                 }
             });
@@ -797,6 +810,7 @@ impl NotesApp {
         if self.watch_overflow.swap(false, Ordering::Relaxed) {
             self.refresh_required = true;
             self.refresh_due = Some(Instant::now() + Duration::from_millis(150));
+            self.conflict.check = true;
         }
         let mut renamed = Vec::new();
         if let Some(events) = &self.watch_events {
@@ -875,6 +889,7 @@ impl NotesApp {
                                     })
                             }));
                         self.refresh_due = Some(Instant::now() + Duration::from_millis(150));
+                        self.conflict.check = true;
                     }
                     Err(error) => self.error = Some(rustidian::watcher::describe(&error)),
                     _ => {}
@@ -1142,6 +1157,10 @@ impl NotesApp {
             }
         }
         self.tend_card_tabs();
+        // O arquivo de uma aba suja mudou fora do app? A conferência espera a releitura assentar.
+        if self.conflict.check && self.refresh_due.is_none() {
+            self.conflict.check = self.detect_conflicts();
+        }
         let mut saves = Vec::new();
         for (index, tab) in self.tabs.iter().enumerate() {
             if self.autosave_enabled
@@ -1149,6 +1168,7 @@ impl NotesApp {
                 && !self.open_picker.active()
                 && tab.document.dirty()
                 && !tab.autosave_failed
+                && !self.has_conflict(tab.id())
                 && !self.autosave.busy(tab.id())
                 && let Some(edited) = tab.edited_at
             {
@@ -1718,6 +1738,10 @@ impl NotesApp {
             self.create_note();
             return false;
         }
+        // O disco mudou fora do app desde a última leitura: o aviso decide, nada é sobrescrito.
+        if self.note_conflict(index) {
+            return false;
+        }
         if let (Some(vault), Some(tab)) = (&mut self.vault, self.tabs.get_mut(index)) {
             match vault.save(&mut tab.document) {
                 Ok(()) => {
@@ -1726,7 +1750,10 @@ impl NotesApp {
                 }
                 Err(error) => {
                     tab.autosave_failed = true;
-                    self.error = Some(error);
+                    // Mudou entre a conferência e a gravação: o aviso no lugar do erro cru.
+                    if !self.note_conflict(index) {
+                        self.error = Some(error);
+                    }
                 }
             }
         }
@@ -1739,6 +1766,9 @@ impl NotesApp {
         let Some(tab) = self.tabs.get(index) else {
             return;
         };
+        if self.has_conflict(tab.id()) {
+            return;
+        }
         if tab.document.is_blank() || tab.document.saved_text().is_none() {
             self.save(index);
             return;
@@ -1803,7 +1833,9 @@ impl NotesApp {
                 (Ok(()), None) => {}
                 (Err(error), _) => {
                     self.tabs[index].autosave_failed = true;
-                    self.error = Some(error);
+                    if !self.note_conflict(index) {
+                        self.error = Some(error);
+                    }
                 }
             }
         }
@@ -2295,7 +2327,7 @@ impl NotesApp {
     }
 
     fn shortcuts(&mut self, ctx: &egui::Context) {
-        if self.pending.is_some() {
+        if self.pending.is_some() || self.conflict_visible() {
             return;
         }
         if self.loading_root.is_some()
@@ -4156,7 +4188,8 @@ impl NotesApp {
     }
 
     fn interaction_blocked(&self) -> bool {
-        self.dialog.is_some()
+        self.conflict_visible()
+            || self.dialog.is_some()
             || self.open_picker.active()
             || self.pending.is_some()
             || self.loading_root.is_some()
@@ -5854,6 +5887,9 @@ impl NotesApp {
                     ctx.request_repaint_after(Duration::from_millis(100));
                 }
             }
+            return;
+        }
+        if self.show_conflict(ctx) {
             return;
         }
         if matches!(self.pending, Some(Pending::ConfirmQuit)) {
@@ -8529,6 +8565,7 @@ impl NotesApp {
         // O que já usava o Esc antes deste quadro (diálogo, menu, busca...) fica com ele; o modo
         // foco só sai com um Esc que ninguém usou.
         let escape_busy = self.dialog.is_some()
+            || self.conflict_visible()
             || self.pending.is_some()
             || self.loading_root.is_some()
             || self.open_picker.active()
@@ -8562,6 +8599,7 @@ impl NotesApp {
             self.window_title = title;
         }
         let file_actions_enabled = self.dialog.is_none()
+            && !self.conflict_visible()
             && self.pending.is_none()
             && self.loading_root.is_none()
             && !self.open_picker.active()
@@ -8657,8 +8695,13 @@ impl NotesApp {
                         // Com o salvamento automático em dia, a nota suja só espera a
                         // vez de gravar: "Salvando…", discreto. "Não salvo" em destaque
                         // fica para quando é preciso agir (autosave desligado ou falhou).
+                        let conflito = self
+                            .tabs
+                            .get(self.active)
+                            .is_some_and(|tab| self.has_conflict(tab.id()));
                         let salva_sozinha = self.autosave_enabled
                             && self.error.is_none()
+                            && !conflito
                             && !self
                                 .tabs
                                 .get(self.active)
@@ -8669,14 +8712,18 @@ impl NotesApp {
                             ui.label(
                                 // Depois de uma gravação que falhou, o aviso pode ser
                                 // fechado; o rodapé continua dizendo, em destaque.
-                                RichText::new("Não salvo")
-                                    .size(if self.error.is_some() { 12.0 } else { 11.0 })
-                                    .strong()
-                                    .color(if self.error.is_some() {
-                                        ui.visuals().error_fg_color
-                                    } else {
-                                        ui.visuals().warn_fg_color
-                                    }),
+                                RichText::new(if conflito {
+                                    rustidian::i18n::conflito::RODAPE
+                                } else {
+                                    "Não salvo"
+                                })
+                                .size(if self.error.is_some() { 12.0 } else { 11.0 })
+                                .strong()
+                                .color(if self.error.is_some() {
+                                    ui.visuals().error_fg_color
+                                } else {
+                                    ui.visuals().warn_fg_color
+                                }),
                             );
                         }
                     }
