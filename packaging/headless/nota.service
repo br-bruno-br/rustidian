@@ -4,7 +4,10 @@
 #
 # Antes de subir o serviço, uma vez só (veja também o que `nota conectar` imprime no fim):
 #
-#   1. Pareie o aparelho (como USUARIO). O token vai num arquivo temporário e NÃO é guardado:
+#   1. Crie a pasta de estado ANTES do pareamento (o `nota conectar` roda como USUARIO e grava
+#      ali; sem a pasta, ele falha), e pareie o aparelho. O token vai num arquivo temporário e
+#      NÃO é guardado:
+#        sudo install -d -o USUARIO -m 0700 /var/lib/nota
 #        nota conectar --cofre /home/USUARIO/cofre --estado /var/lib/nota \
 #             --servidor http://100.x.y.z:PORTA --token-arquivo /tmp/nota-token.txt
 #
@@ -20,6 +23,25 @@
 #        sudo -u USUARIO nota destravar --cofre /home/USUARIO/cofre --estado /var/lib/nota
 #        sudo -u USUARIO nota estado    --cofre /home/USUARIO/cofre --estado /var/lib/nota
 #      (`nota estado` mostra "token: systemd" quando a credencial foi entregue.)
+#
+# HTTP somente leitura (opcional, H3a): para outros aparelhos da Tailscale consultarem o cofre
+# (estado, buscar, ler, listar, backlinks), inclusive com o serviço trancado.
+#
+#   4. Troque a linha ExecStart abaixo por esta, com o IP da Tailscale do computador
+#      (`tailscale ip -4`; só vale 100.64.0.0/10, fd7a:115c:a1e0::/48 ou 127.0.0.1; 0.0.0.0 é
+#      recusado) e uma porta livre:
+#        ExecStart=/usr/local/bin/nota servico --cofre /home/USUARIO/cofre --http 100.x.y.z:8081
+#      e rode `sudo systemctl daemon-reload && sudo systemctl restart nota.service`.
+#
+#   5. Um token por aparelho (como USUARIO, com a mesma pasta de estado). O token aparece UMA vez;
+#      no disco fica só o hash, em /var/lib/nota/http-tokens.json:
+#        sudo -u USUARIO nota http-token novo --nome celular --estado /var/lib/nota
+#        sudo -u USUARIO nota http-token listar --estado /var/lib/nota
+#        sudo -u USUARIO nota http-token revogar --nome celular --estado /var/lib/nota   # vale na hora
+#      No aparelho:
+#        curl -H "Authorization: Bearer <token>" "http://100.x.y.z:8081/v1/buscar?q=cafe&limite=5"
+#      Rotas (GET, JSON): /v1/estado, /v1/buscar?q=, /v1/ler?caminho=, /v1/listar, /v1/backlinks?caminho=.
+#      10 falhas seguidas de um mesmo IP levam a 429 por 60 s.
 #
 # Precisa de systemd 250 ou mais novo (o Ubuntu 24.04 traz o 255).
 
