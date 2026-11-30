@@ -14,6 +14,7 @@ pub mod commands;
 pub mod editor;
 pub mod folding;
 pub mod graph;
+pub mod graph_filters;
 pub mod graph_layout;
 pub mod highlight;
 pub mod historico_fundo;

@@ -1,5 +1,6 @@
 //! Read-only graph snapshots built from the shared vault resolver and query language.
 use crate::{
+    graph_filters::{self, Catalog, Filters, NoteFacets},
     query::Query,
     vault::{Note, Vault, is_ignored_path, is_markdown},
 };
@@ -35,6 +36,10 @@ pub struct Edge {
 pub struct Graph {
     pub nodes: Vec<Node>,
     pub edges: Vec<Edge>,
+    /// Pasta, tipo e autor de cada nó (só os de nota), na ordem de `nodes`.
+    pub facets: Vec<Option<NoteFacets>>,
+    /// Os valores que os filtros oferecem, calculados uma vez junto com o grafo.
+    pub catalog: Catalog,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -47,6 +52,8 @@ pub struct Group {
 #[serde(default)]
 pub struct Options {
     pub filter: String,
+    /// Pasta, tipo e autor: só as notas que passam ficam (E entre filtros, OU dentro de um).
+    pub filters: Filters,
     pub groups: Vec<Group>,
     pub tags: bool,
     pub attachments: bool,
@@ -62,6 +69,7 @@ impl Default for Options {
     fn default() -> Self {
         Self {
             filter: String::new(),
+            filters: Filters::default(),
             groups: Vec::new(),
             tags: false,
             attachments: false,
@@ -142,8 +150,28 @@ impl Graph {
             .enumerate()
             .map(|(i, key)| (key, i))
             .collect();
+        // Pasta, tipo e autor de cada nota: lidos uma vez aqui, nunca a cada quadro.
+        let texts: HashMap<&Path, &str> = vault
+            .notes
+            .iter()
+            .map(|note| (note.path.as_path(), note.text.as_str()))
+            .collect();
+        let nodes: Vec<Node> = nodes.into_values().collect();
+        let facets: Vec<Option<NoteFacets>> = nodes
+            .iter()
+            .map(|node| {
+                (node.kind == Kind::Note).then(|| {
+                    graph_filters::read(
+                        &node.path,
+                        texts.get(node.path.as_path()).copied().unwrap_or(""),
+                    )
+                })
+            })
+            .collect();
         Self {
-            nodes: nodes.into_values().collect(),
+            catalog: graph_filters::catalog(facets.iter().flatten()),
+            facets,
+            nodes,
             edges: edges
                 .into_iter()
                 .map(|(from, to)| Edge {
@@ -152,6 +180,42 @@ impl Graph {
                 })
                 .collect(),
         }
+    }
+
+    /// Tira de `allowed` as notas que não passam em pasta, tipo e autor. Os nós que não são nota
+    /// (tag, sem arquivo, anexo) só ficam se uma nota que passou liga a eles; assim nenhum fica
+    /// solto por causa de um filtro.
+    fn apply_filters(&self, mut allowed: Vec<bool>, filters: &Filters) -> Vec<bool> {
+        if filters.is_empty() {
+            return allowed;
+        }
+        let passes: Vec<bool> = self
+            .nodes
+            .iter()
+            .enumerate()
+            .map(|(i, node)| {
+                allowed[i]
+                    && node.kind == Kind::Note
+                    && self
+                        .facets
+                        .get(i)
+                        .and_then(Option::as_ref)
+                        .is_some_and(|facets| filters.allows(facets))
+            })
+            .collect();
+        let mut linked = vec![false; self.nodes.len()];
+        for edge in &self.edges {
+            linked[edge.to] |= passes[edge.from];
+            linked[edge.from] |= passes[edge.to];
+        }
+        for (i, node) in self.nodes.iter().enumerate() {
+            allowed[i] &= if node.kind == Kind::Note {
+                passes[i]
+            } else {
+                linked[i]
+            };
+        }
+        allowed
     }
 
     pub fn node(&self, path: &Path) -> Option<usize> {
@@ -192,6 +256,7 @@ impl Graph {
                     && matches(&query, node, &notes)
             })
             .collect();
+        let allowed = self.apply_filters(allowed, &options.filters);
         let eligible: Vec<_> = self
             .edges
             .iter()
@@ -292,7 +357,13 @@ fn links(text: &str) -> Vec<String> {
         .flatten()
         .map_or(0, |properties| properties.range.end);
     let body = &text[offset..];
-    let mut links = Vec::new();
+    // Um `[[link]]` no valor de uma propriedade (`autor: "[[Fulano]]"`, ou numa lista) é uma
+    // aresta, como no painel de links de entrada, que já lê o texto todo. Os links Markdown e
+    // as imagens só valem no corpo.
+    let mut links: Vec<String> = crate::vault::wiki_spans_outside(&text[..offset], &[])
+        .into_iter()
+        .map(|(_, target)| target)
+        .collect();
     let mut blocked = Vec::new();
     for (event, range) in Parser::new(body).into_offset_iter() {
         match event {
