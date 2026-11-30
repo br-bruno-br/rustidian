@@ -243,6 +243,8 @@ pub struct Editor {
     /// Onde o cursor estava no quadro anterior: só um cursor que andou puxa a rolagem, então a roda
     /// do mouse solta a linha até a próxima digitação.
     typewriter_cursor: Option<usize>,
+    /// Item 15: o menu "/" de blocos.
+    slash: crate::slash_menu_ui::SlashMenu,
 }
 
 /// O que o editor guarda do texto que desenhou por último (R15). Com duas notas na tela, o painel
@@ -2049,6 +2051,26 @@ impl Editor {
         ctx.memory_mut(|memory| memory.request_focus(id));
     }
 
+    /// O menu "/" no cursor, se há um (ver `slash_menu_ui`). Fica de fora a nota de texto puro, a
+    /// seleção não vazia e a linha em que o autocompletar do `[[` já está aberto.
+    fn slash_open(
+        &mut self,
+        tab: &Tab,
+        cursor: CCursorRange,
+    ) -> Option<crate::slash_menu_ui::Open> {
+        if tab.document.is_plain_text()
+            || cursor.primary != cursor.secondary
+            || link_completion(&tab.document.text, cursor.primary.index.0).is_some()
+        {
+            return None;
+        }
+        self.slash.sync(
+            &tab.document.path,
+            &tab.document.text,
+            cursor.primary.index.0,
+        )
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn show(
         &mut self,
@@ -2278,9 +2300,9 @@ impl Editor {
         }
         cp.at(1538);
         if action_ready && !self.multi.is_active(id) && ui.memory(|m| m.has_focus(id)) {
-            let cursor = TextEditState::load(ui.ctx(), id)
-                .and_then(|s| s.cursor.char_range())
-                .map(|c| c.primary.index.0);
+            let cursor_range =
+                TextEditState::load(ui.ctx(), id).and_then(|s| s.cursor.char_range());
+            let cursor = cursor_range.map(|c| c.primary.index.0);
             if let Some(cursor) = cursor {
                 let completion = link_completion(&tab.document.text, cursor);
                 let key = completion
@@ -2331,6 +2353,25 @@ impl Editor {
                     {
                         self.choose_link_candidate(ui.ctx(), tab, id, &completion, candidate);
                         action_handled = true;
+                    }
+                } else if let Some(open) =
+                    cursor_range.and_then(|range| self.slash_open(tab, range))
+                {
+                    // O menu "/" aberto: as teclas são dele antes do TextEdit (e do Enter da lista).
+                    if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape)) {
+                        self.slash.dismiss();
+                    } else {
+                        if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::ArrowDown)) {
+                            self.slash.step(true, &open);
+                        }
+                        if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::ArrowUp)) {
+                            self.slash.step(false, &open);
+                        }
+                        if consume_action(ui, egui::Modifiers::NONE, &[Key::Tab, Key::Enter]) {
+                            let item = self.slash.selected(&open);
+                            apply_slash_item(ui.ctx(), tab, id, &open.query, item);
+                            action_handled = true;
+                        }
                     }
                 }
             }
@@ -3727,6 +3768,23 @@ impl Editor {
                 self.choose_link_candidate(ui.ctx(), tab, id, &completion, candidate);
             }
         }
+        // O menu "/" de blocos (item 15), o mesmo padrão do popup do `[[`: o clique num item tira
+        // o foco do editor, então o retângulo do popup vale como "ainda aberto" (completion_popup).
+        if (output.response.has_focus() || pointer_in_completion)
+            && !self.multi.is_active(id)
+            && let Some(cursor) = completion_cursor
+            && let Some(open) = self.slash_open(tab, cursor)
+        {
+            let anchor = output
+                .galley
+                .pos_from_cursor(CCursor::new(open.query.range.start))
+                .translate(output.galley_pos.to_vec2());
+            let (chosen, rect) = self.slash.show(ui, id, &open, anchor);
+            self.completion_popup = Some((id, rect));
+            if let Some(item) = chosen {
+                apply_slash_item(ui.ctx(), tab, id, &open.query, item);
+            }
+        }
         cp.at(2705);
         self.show_format_bar(ui, tab, id, &output, &images, context_menu_open);
         // Finish source-indexed overlays before changing a marker's byte length.
@@ -3758,6 +3816,36 @@ impl Editor {
         }
         follow
     }
+}
+
+/// Troca a barra do menu "/" e o filtro pelo bloco escolhido, com o cursor onde se escreve. É um
+/// passo só no desfazer: o Ctrl+Z devolve a barra e o filtro como estavam.
+fn apply_slash_item(
+    ctx: &egui::Context,
+    tab: &mut Tab,
+    id: egui::Id,
+    query: &rustidian::editor::SlashQuery,
+    item: rustidian::editor::SlashItem,
+) {
+    let mut state = TextEditState::load(ctx, id).unwrap_or_default();
+    let before_cursor = state
+        .cursor
+        .char_range()
+        .unwrap_or_else(|| CCursorRange::one(CCursor::new(query.range.end)));
+    let before = tab.document.text.clone();
+    let Some(caret) = rustidian::editor::apply_slash(&mut tab.document.text, query, item) else {
+        return;
+    };
+    let mut undoer = state.undoer();
+    undoer.add_undo(&(before_cursor, before));
+    let cursor = CCursorRange::one(CCursor::new(caret));
+    state.cursor.set_char_range(Some(cursor));
+    undoer.add_undo(&(cursor, tab.document.text.clone()));
+    state.set_undoer(undoer);
+    state.store(ctx, id);
+    tab.edited();
+    ctx.memory_mut(|memory| memory.request_focus(id));
+    ctx.request_repaint();
 }
 
 fn set_cursor(ctx: &egui::Context, id: egui::Id, caret: usize) {

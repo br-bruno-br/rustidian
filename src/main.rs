@@ -25,6 +25,7 @@ mod preview;
 mod properties_ui;
 mod recovery_ui;
 mod session;
+mod slash_menu_ui;
 mod svg_loader;
 mod syntax;
 mod table_layout;
