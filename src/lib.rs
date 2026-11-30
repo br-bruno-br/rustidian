@@ -19,6 +19,7 @@ pub mod graph_filters;
 pub mod graph_layout;
 pub mod highlight;
 pub mod historico_fundo;
+pub mod hotkeys;
 pub mod html_import;
 pub mod html_layout;
 pub mod i18n;
