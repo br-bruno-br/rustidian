@@ -44,7 +44,7 @@ Sem merge na main sem o dono pedir.
 | 16 | Calendário das notas diárias no painel lateral (marca os dias; clicar abre/cria) | **feito** (aba só com ícone no painel direito; o Vault ganhou um contador de revisão para o cache dos dias) | b71421a, 7e5c5db, 6070ac0 |
 | 17 | Tarefas com data (`📅 AAAA-MM-DD`, formato do plugin Tasks), painel de atrasadas/hoje, aviso do Windows | **feito** (vista pela paleta, sem atalho; aviso por balão do Windows com o `windows-sys` já existente, desligado por padrão; o balão não foi visto na tela) | a8144d4, 8366122 |
 | 18 | Substituir no cofre inteiro, com prévia e desfazer | **feito** (painel de busca, um termo; nunca sobrescreve nota mudada fora; desfazer em lote só na sessão) | 5e2bd28, b004d65, 4020d21, 86e5e19 |
-| 19 | Arrastar blocos com o mouse (parágrafo, item de lista) | em andamento (worktree `rustidian-conceitos-arrastar`) | |
+| 19 | Arrastar blocos com o mouse (parágrafo, item de lista) | **feito** (alça 10×16 na margem; na margem estreita fica no lugar da seta de dobra, e um clique sem arrastar ainda dobra) | d6ee7d8, 8007982, b54875c |
 | 20 | Exportar nota em HTML e PDF (imagens e tabelas) | **feito** (HTML próprio sobre os eventos do pulldown, sem crate novo; PDF pelo Edge headless do Windows) | 4e3c138, d295ff8, a89e156 |
 | 21 | Atalhos configuráveis nas configurações (sem quebrar os atuais; conflito avisado) | em andamento (worktree `rustidian-conceitos-atalhos`) | |
 | 22 | Captura rápida: atalho global do Windows abre janelinha para anotar (diária ou caixa de entrada). Atalho livre conferido; dependência só com licença registrada | aprovado (29/11) | |
