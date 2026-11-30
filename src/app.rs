@@ -2382,6 +2382,9 @@ impl NotesApp {
         {
             return;
         }
+        // Atalhos configuráveis (item 21): a captura da página de Atalhos e os personalizados,
+        // antes dos padrões abaixo (que não veem o que ela consumiu).
+        self.hotkeys_input(ctx);
         if self.dialog.is_none() {
             // Ctrl+Shift+A só abre a aba do agente com a feature `agente`; sem ela nada acontece.
             // H2b: Ctrl+Shift+B cicla Nota, Quadro e Lista.
@@ -6593,86 +6596,7 @@ impl NotesApp {
                     ui.weak("↑ ↓ navegar · Enter para inserir o modelo · Esc para fechar");
                 }
                 Dialog::Commands => {
-                    let tab = self.tabs.get(self.active);
-                    let scope = if tab.is_none() {
-                        Scope::Global
-                    } else if tab
-                        .is_some_and(|tab| tab.document.is_blank() || tab.view == View::Graph)
-                    {
-                        Scope::Tab
-                    } else if tab.is_some_and(|tab| tab.document.is_image()) {
-                        Scope::File
-                    } else if self.can_edit_active() {
-                        Scope::Editor
-                    } else {
-                        Scope::Document
-                    };
-                    let mut matches = rustidian::commands::ranked(&self.dialog_input, scope);
-                    if !self.local_graph_available() {
-                        matches.retain(|command| {
-                            command.name != rustidian::commands::OPEN_LOCAL_GRAPH
-                        });
-                    }
-                    if self.view() == View::Graph {
-                        matches.retain(|command| {
-                            !matches!(
-                                command.name,
-                                "Rename or move file"
-                                    | "Move file to system Trash"
-                                    | "Bookmark current file"
-                            )
-                        });
-                    }
-                    if tab.is_none_or(|tab| {
-                        rustidian::tab::other_tab_indices(&self.tabs, tab.id()).is_empty()
-                    }) {
-                        matches.retain(|command| {
-                            command.name != rustidian::commands::CLOSE_OTHER_TABS
-                        });
-                    }
-                    if !self.export_available() {
-                        matches.retain(|command| {
-                            !rustidian::commands::is_export_command(command.name)
-                        });
-                    }
-                    if !tab.is_some_and(crate::canvas_ui::is_canvas_tab) {
-                        matches.retain(|command| {
-                            !matches!(
-                                command.name,
-                                rustidian::commands::TOGGLE_CANVAS_LIBRARY
-                                    | rustidian::commands::EXPORT_BOARD_AS_NOTE
-                            ) && !rustidian::commands::is_board_command(command.name)
-                        });
-                    }
-                    // Nota, quadro e Lista: só onde há o que alternar, e sem o comando que leva
-                    // ao modo em que já se está.
-                    let mode = self.board_mode();
-                    matches.retain(|command| match command.name {
-                        rustidian::commands::TOGGLE_NOTE_BOARD => mode.is_some(),
-                        rustidian::commands::GO_TO_NOTE => {
-                            mode.is_some_and(|mode| mode != BoardMode::Note)
-                        }
-                        rustidian::commands::GO_TO_BOARD => {
-                            mode.is_some_and(|mode| mode != BoardMode::Board)
-                        }
-                        rustidian::commands::GO_TO_LIST => {
-                            mode.is_some_and(|mode| mode != BoardMode::List)
-                        }
-                        _ => true,
-                    });
-                    if !self.panes.is_split() {
-                        matches.retain(|command| {
-                            !matches!(
-                                command.name,
-                                rustidian::commands::CLOSE_PANE
-                                    | rustidian::commands::FOCUS_OTHER_PANE
-                            )
-                        });
-                    }
-                    if self.closed_tabs.is_empty() {
-                        matches
-                            .retain(|command| command.name != rustidian::commands::UNDO_CLOSE_TAB);
-                    }
+                    let mut matches = self.palette_commands(&self.dialog_input);
                     if self.dialog_input.trim().is_empty() {
                         // A ordenação é estável: os recentes sobem, na ordem em que foram usados,
                         // e o resto fica como estava.
@@ -6700,7 +6624,11 @@ impl NotesApp {
                             // O atalho em cinza, mas na linha escolhida na cor do texto: o
                             // cinza sobre o fundo de destaque ficava ilegível (2,6:1).
                             let escolhido = index == self.dialog_selected;
-                            let atalho = RichText::new(command.shortcut).color(if escolhido {
+                            let atalho = RichText::new(rustidian::hotkeys::shown(
+                                command,
+                                &self.editor_preferences.hotkeys,
+                            ))
+                            .color(if escolhido {
                                 ui.visuals().text_color()
                             } else {
                                 ui.visuals().weak_text_color()
@@ -7603,6 +7531,76 @@ impl NotesApp {
                 false
             }
         }
+    }
+
+    /// Os comandos que a paleta oferece para `query` agora: só os que valem na aba e no estado de
+    /// hoje. A paleta e os atalhos personalizados usam esta mesma lista.
+    pub(crate) fn palette_commands(
+        &self,
+        query: &str,
+    ) -> Vec<&'static rustidian::commands::Command> {
+        let tab = self.tabs.get(self.active);
+        let scope = if tab.is_none() {
+            Scope::Global
+        } else if tab.is_some_and(|tab| tab.document.is_blank() || tab.view == View::Graph) {
+            Scope::Tab
+        } else if tab.is_some_and(|tab| tab.document.is_image()) {
+            Scope::File
+        } else if self.can_edit_active() {
+            Scope::Editor
+        } else {
+            Scope::Document
+        };
+        let mut matches = rustidian::commands::ranked(query, scope);
+        if !self.local_graph_available() {
+            matches.retain(|command| command.name != rustidian::commands::OPEN_LOCAL_GRAPH);
+        }
+        if self.view() == View::Graph {
+            matches.retain(|command| {
+                !matches!(
+                    command.name,
+                    "Rename or move file" | "Move file to system Trash" | "Bookmark current file"
+                )
+            });
+        }
+        if tab.is_none_or(|tab| rustidian::tab::other_tab_indices(&self.tabs, tab.id()).is_empty())
+        {
+            matches.retain(|command| command.name != rustidian::commands::CLOSE_OTHER_TABS);
+        }
+        if !self.export_available() {
+            matches.retain(|command| !rustidian::commands::is_export_command(command.name));
+        }
+        if !tab.is_some_and(crate::canvas_ui::is_canvas_tab) {
+            matches.retain(|command| {
+                !matches!(
+                    command.name,
+                    rustidian::commands::TOGGLE_CANVAS_LIBRARY
+                        | rustidian::commands::EXPORT_BOARD_AS_NOTE
+                ) && !rustidian::commands::is_board_command(command.name)
+            });
+        }
+        // Nota, quadro e Lista: só onde há o que alternar, e sem o comando que leva
+        // ao modo em que já se está.
+        let mode = self.board_mode();
+        matches.retain(|command| match command.name {
+            rustidian::commands::TOGGLE_NOTE_BOARD => mode.is_some(),
+            rustidian::commands::GO_TO_NOTE => mode.is_some_and(|mode| mode != BoardMode::Note),
+            rustidian::commands::GO_TO_BOARD => mode.is_some_and(|mode| mode != BoardMode::Board),
+            rustidian::commands::GO_TO_LIST => mode.is_some_and(|mode| mode != BoardMode::List),
+            _ => true,
+        });
+        if !self.panes.is_split() {
+            matches.retain(|command| {
+                !matches!(
+                    command.name,
+                    rustidian::commands::CLOSE_PANE | rustidian::commands::FOCUS_OTHER_PANE
+                )
+            });
+        }
+        if self.closed_tabs.is_empty() {
+            matches.retain(|command| command.name != rustidian::commands::UNDO_CLOSE_TAB);
+        }
+        matches
     }
 
     fn command(&mut self, command: &str, ctx: &egui::Context) {

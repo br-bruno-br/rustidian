@@ -210,6 +210,56 @@ pub fn t(english: &str) -> &str {
         "December" => "Dezembro",
         // Alça de arrastar blocos (item 19)
         "Drag block" => "Arrastar bloco",
+        // Atalhos configuráveis (item 21)
+        "Press Set, then the new shortcut. It needs Ctrl or Alt, or a function key, and replaces the command's usual one." => {
+            "Aperte Definir e depois o novo atalho. Ele precisa de Ctrl ou Alt, ou ser uma tecla de função, e vale no lugar do atalho de sempre do comando."
+        }
+        "Set" => "Definir",
+        "Restore" => "Restaurar",
+        "Remove the shortcut" => "Remover o atalho",
+        "Back to the usual shortcut" => "Voltar ao atalho de sempre",
+        "No shortcut" => "Sem atalho",
+        "Fixed" => "Fixo",
+        "Press the shortcut… (Esc cancels)" => "Pressione o atalho… (Esc cancela)",
+        "Already used by" => "Já usado por",
+        "Reserved by the editor" => "Reservado pelo editor",
+        "Use Ctrl or Alt with another key, or a function key." => {
+            "Use Ctrl ou Alt com outra tecla, ou uma tecla de função."
+        }
+        "This command has a fixed shortcut." => "O atalho deste comando é fixo.",
+        "Unknown command." => "Comando desconhecido.",
+        "This combination types a character on this keyboard (AltGr); pick another." => {
+            "Essa combinação escreve um caractere neste teclado (AltGr); escolha outra."
+        }
+        "Fixed editor shortcuts" => "Atalhos fixos do editor",
+        "These cannot be changed, and no command can take them." => {
+            "Não podem ser trocados, e nenhum comando pode tomá-los."
+        }
+        "Open a link in a new tab" => "Abrir um link em outra aba",
+        "Open a link in the other pane" => "Abrir um link no outro painel",
+        "Add a cursor" => "Adicionar um cursor",
+        "Select the next occurrence" => "Selecionar a próxima ocorrência",
+        "Add a cursor on the line above or below" => {
+            "Adicionar um cursor na linha de cima ou de baixo"
+        }
+        "Back to one cursor, or close" => "Voltar a um cursor, ou fechar",
+        "Cycle note, board and list" => "Alternar entre nota, quadro e lista",
+        "Reserved for the board" => "Reservado para o quadro",
+        "Undo and redo" => "Desfazer e refazer",
+        "Copy, cut and paste" => "Copiar, recortar e colar",
+        "Save the note" => "Salvar a nota",
+        "Bold and italic" => "Negrito e itálico",
+        "Highlight the selection" => "Destacar a seleção",
+        "Turn the lines into a checklist" => "Transformar as linhas em lista de tarefas",
+        "Open the command palette" => "Abrir a paleta de comandos",
+        "Search in the note" => "Buscar na nota",
+        "Search in all notes" => "Buscar em todas as notas",
+        "Go back and forward" => "Voltar e avançar",
+        "Move the lines up or down" => "Mover as linhas para cima ou para baixo",
+        "Duplicate the lines up or down" => "Duplicar as linhas para cima ou para baixo",
+        "Moving and editing text (arrows, Home, End, Backspace, Delete, Enter)" => {
+            "Mover e editar o texto (setas, Home, End, Backspace, Delete, Enter)"
+        }
         other => other,
     }
 }
