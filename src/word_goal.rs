@@ -149,40 +149,95 @@ pub fn barra(
     mostrar(ui, dia.total, meta);
 }
 
-/// "Hoje: 4 de 10" com uma barrinha. Atingida, "· Meta atingida" no tom de sucesso do tema.
+/// As cores da barrinha da meta: a parte vazia (`trilho`), a parte feita (`preenchimento`) e o
+/// rótulo, quando ele ganha cor própria.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CoresBarra {
+    pub trilho: Color32,
+    pub preenchimento: Color32,
+    pub rotulo: Option<Color32>,
+}
+
+/// Contraste da parte vazia contra o fundo: o piso do WCAG para componentes de interface é 3, e
+/// a sobra de 0,2 cobre o arredondamento das cores.
+const CONTRASTE_DO_TRILHO: f32 = 3.2;
+
+/// Mistura `a` com `b`: `t` = 0 dá `a`, `t` = 1 dá `b`. Cores opacas.
+fn misturar(a: Color32, b: Color32, t: f32) -> Color32 {
+    let canal = |x: u8, y: u8| (f32::from(x) + (f32::from(y) - f32::from(x)) * t).round() as u8;
+    Color32::from_rgb(
+        canal(a.r(), b.r()),
+        canal(a.g(), b.g()),
+        canal(a.b(), b.b()),
+    )
+}
+
+/// A parte vazia da barrinha: o `fundo` empurrado na direção do texto do tema, no menor passo
+/// que dá `CONTRASTE_DO_TRILHO` contra ele. Funciona nos temas claro e escuro e em qualquer
+/// paleta, porque parte das cores do próprio tema.
+fn trilho(visuals: &egui::Visuals, fundo: Color32) -> Color32 {
+    let texto = visuals.text_color();
+    let mut cor = fundo;
+    for passo in 1..=50 {
+        cor = misturar(fundo, texto, passo as f32 / 50.0);
+        if crate::theme::contraste(cor, fundo) >= CONTRASTE_DO_TRILHO {
+            break;
+        }
+    }
+    cor
+}
+
+/// As cores da barrinha sobre o `fundo` da barra de status: a parte vazia sempre se enxerga, e
+/// a parte feita usa a cor de destaque do tema, com a meta batida ou não (não há cor de sucesso
+/// no tema; a barra cheia e o rótulo "Meta atingida" já dizem que acabou).
+pub fn cores_barra(visuals: &egui::Visuals, fundo: Color32, atingiu: bool) -> CoresBarra {
+    CoresBarra {
+        trilho: trilho(visuals, fundo),
+        preenchimento: visuals.hyperlink_color,
+        rotulo: atingiu.then_some(visuals.hyperlink_color),
+    }
+}
+
+/// "Hoje: 4 de 10" com uma barrinha. Atingida, "· Meta atingida" na cor de destaque do tema.
 fn mostrar(ui: &mut egui::Ui, total: usize, meta: u32) {
     let atingiu = atingida(total, meta);
-    let sucesso = if ui.visuals().dark_mode {
-        Color32::from_rgb(68, 207, 110)
-    } else {
-        Color32::from_rgb(8, 185, 78)
-    };
+    let cores = cores_barra(ui.visuals(), ui.visuals().panel_fill, atingiu);
     let mut texto = format!("{}: {total} {} {meta}", t("Today"), t("of"));
     if atingiu {
         texto.push_str(" · ");
         texto.push_str(t("Goal reached"));
     }
     ui.horizontal(|ui| {
-        let cor = if atingiu {
-            sucesso
-        } else {
-            crate::theme::accent(ui)
-        };
-        ui.add(
-            egui::ProgressBar::new(fracao(total, meta))
-                .desired_width(48.0)
-                .desired_height(6.0)
-                .fill(cor),
-        );
+        barrinha(ui, fracao(total, meta), cores);
         let rotulo = RichText::new(texto).size(11.0);
-        let rotulo = if atingiu {
-            rotulo.color(sucesso)
-        } else {
-            rotulo.weak()
+        let rotulo = match cores.rotulo {
+            Some(cor) => rotulo.color(cor),
+            None => rotulo.weak(),
         };
         ui.label(rotulo)
             .on_hover_text(t("Words written today in all notes"));
     });
+}
+
+/// A barrinha de 48 por 6: o trilho inteiro e, por cima, a parte feita. Pintada aqui porque a
+/// `ProgressBar` do egui fixa o trilho no fundo extremo do tema, que some na barra de status.
+fn barrinha(ui: &mut egui::Ui, fracao: f32, cores: CoresBarra) {
+    let (area, resposta) = ui.allocate_exact_size(egui::vec2(48.0, 6.0), egui::Sense::hover());
+    resposta.widget_info(|| {
+        let mut info = egui::WidgetInfo::new(egui::accesskit::Role::ProgressIndicator);
+        info.value = Some(f64::from(fracao * 100.0).floor());
+        info
+    });
+    if !ui.is_rect_visible(area) {
+        return;
+    }
+    let raio = area.height() / 2.0;
+    ui.painter().rect_filled(area, raio, cores.trilho);
+    if fracao > 0.0 {
+        let largura = (area.width() * fracao).max(area.height());
+        let feita = egui::Rect::from_min_size(area.min, egui::vec2(largura, area.height()));
+        ui.painter().rect_filled(feita, raio, cores.preenchimento);
+    }
 }
 
 #[cfg(test)]
@@ -350,5 +405,68 @@ mod tests {
         let volta: Dia = serde_json::from_str(&json).expect("le de volta");
         assert_eq!(volta, dia);
         assert_eq!(volta.total, 4);
+    }
+
+    /// Os visuais de cada tema e paleta, como o app os monta, com o fundo da barra de status.
+    fn temas() -> Vec<(String, egui::Visuals, Color32)> {
+        let mut temas = Vec::new();
+        for paleta in [
+            crate::theme::palette::Palette::Teal,
+            crate::theme::palette::Palette::LoveSpace,
+            crate::theme::palette::Palette::ElpisGold,
+            crate::theme::palette::Palette::Signature,
+        ] {
+            let ctx = egui::Context::default();
+            crate::theme::palette::select(&ctx, paleta);
+            crate::theme::apply_appearance(&ctx, crate::theme::Appearance::Dark);
+            for tema in [egui::Theme::Light, egui::Theme::Dark] {
+                let visuals = ctx.style_of(tema).visuals.clone();
+                let fundo = visuals.panel_fill;
+                temas.push((format!("{} {tema:?}", paleta.name()), visuals, fundo));
+            }
+        }
+        temas
+    }
+
+    #[test]
+    fn a_parte_vazia_da_barrinha_tem_contraste_de_3_para_1_com_o_fundo() {
+        for (nome, visuals, fundo) in temas() {
+            let cores = cores_barra(&visuals, fundo, false);
+            let razao = crate::theme::contraste(cores.trilho, fundo);
+            assert!(
+                razao >= 3.0,
+                "{nome}: o trilho só tem {razao:.2}:1 com o fundo"
+            );
+        }
+    }
+
+    #[test]
+    fn a_parte_feita_tambem_contrasta_com_o_fundo_e_se_separa_do_trilho() {
+        for (nome, visuals, fundo) in temas() {
+            let cores = cores_barra(&visuals, fundo, false);
+            let razao = crate::theme::contraste(cores.preenchimento, fundo);
+            assert!(
+                razao >= 3.0,
+                "{nome}: o preenchimento só tem {razao:.2}:1 com o fundo"
+            );
+            assert_ne!(cores.preenchimento, cores.trilho, "{nome}");
+        }
+    }
+
+    #[test]
+    fn meta_batida_pinta_a_barra_e_o_rotulo_na_cor_de_destaque_do_tema() {
+        for (nome, visuals, fundo) in temas() {
+            let cores = cores_barra(&visuals, fundo, true);
+            assert_eq!(
+                cores.preenchimento, visuals.hyperlink_color,
+                "{nome}: a barra da meta batida usa o destaque do tema"
+            );
+            assert_eq!(
+                cores.rotulo,
+                Some(visuals.hyperlink_color),
+                "{nome}: o rótulo também"
+            );
+            assert_eq!(cores_barra(&visuals, fundo, false).rotulo, None);
+        }
     }
 }

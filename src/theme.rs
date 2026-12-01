@@ -240,6 +240,23 @@ pub fn set_line_height(galley: &mut std::sync::Arc<egui::Galley>, line_height: f
     shaped.rect.max.y = height;
 }
 
+/// A razão de contraste do WCAG, de 1 (nenhum) a 21 (preto no branco). Cores opacas.
+pub fn contraste(primeira: Color32, segunda: Color32) -> f32 {
+    let luminancia = |cor: Color32| {
+        let canal = |valor: u8| {
+            let valor = f32::from(valor) / 255.0;
+            if valor <= 0.039_28 {
+                valor / 12.92
+            } else {
+                ((valor + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * canal(cor.r()) + 0.7152 * canal(cor.g()) + 0.0722 * canal(cor.b())
+    };
+    let (primeira, segunda) = (luminancia(primeira), luminancia(segunda));
+    (primeira.max(segunda) + 0.05) / (primeira.min(segunda) + 0.05)
+}
+
 pub fn accent(ui: &egui::Ui) -> Color32 {
     ui.visuals().hyperlink_color
 }
