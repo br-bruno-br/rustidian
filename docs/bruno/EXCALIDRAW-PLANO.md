@@ -544,6 +544,14 @@ Esses atalhos não chocam com os globais, que são todos com Ctrl. Antes de fixa
 
 ## 5. Decisões que o dono precisa tomar
 
+**Decisões do dono (01/12/2026, nesta sessão), que valem para todas as fatias:**
+1. **Traço:** limpo agora; o traço à mão entra depois, como opção nas Configurações (fatia 9m).
+2. **Gravação:** mantém o formato que o arquivo já tem. Um desenho novo segue a opção `compress` do plugin no cofre; sem essa opção, vai em `compressed-json`.
+3. **Fonte:** a Inter, que já temos, por enquanto. A Excalifont entra na 9m, depois de conferida a licença.
+4. **Desenho novo:** pelo comando na paleta e pelo item no menu de pasta do explorador, sem atalho.
+5. **Arquivo `raw`:** segue a recomendação do plano (abre como desenho e nunca troca a chave). O dono não escolheu outra coisa.
+
+
 ### Decisão 1: traço à mão ou limpo
 
 - **Opções:**
