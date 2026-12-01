@@ -244,6 +244,50 @@ pub fn accent(ui: &egui::Ui) -> Color32 {
     ui.visuals().hyperlink_color
 }
 
+/// A cor do ponto de "ainda não gravado", tirada do tema: no acento enquanto o salvamento
+/// automático vai gravar sozinho; no aviso quando a pessoa precisa agir (salvamento automático
+/// desligado ou conflito); no erro depois de uma gravação que falhou.
+pub fn unsaved_dot_color(ui: &egui::Ui, autosave: bool, conflict: bool, failed: bool) -> Color32 {
+    if failed {
+        ui.visuals().error_fg_color
+    } else if conflict || !autosave {
+        ui.visuals().warn_fg_color
+    } else {
+        accent(ui)
+    }
+}
+
+/// Pinta o ponto de "ainda não gravado" na área da resposta. `label` é o nome acessível e a dica.
+fn paint_unsaved_dot(
+    ui: &egui::Ui,
+    response: egui::Response,
+    color: Color32,
+    label: &str,
+) -> egui::Response {
+    ui.painter()
+        .circle_filled(response.rect.center(), 3.5, color);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, label));
+    response.on_hover_text(label)
+}
+
+/// O ponto de "ainda não gravado" na linha do layout, como os textos da barra de status.
+pub fn unsaved_dot(ui: &mut egui::Ui, color: Color32, label: &str) -> egui::Response {
+    let (_, response) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
+    paint_unsaved_dot(ui, response, color, label)
+}
+
+/// O mesmo ponto numa área já reservada (a aba, que o app pinta por conta própria).
+pub fn unsaved_dot_at(
+    ui: &egui::Ui,
+    rect: egui::Rect,
+    id: egui::Id,
+    color: Color32,
+    label: &str,
+) -> egui::Response {
+    let response = ui.interact(rect, id, egui::Sense::hover());
+    paint_unsaved_dot(ui, response, color, label)
+}
+
 /// O texto sobre um fundo da cor de destaque (botão principal): escuro no tema escuro, onde o
 /// destaque é claro, e branco no claro.
 pub fn on_accent(ui: &egui::Ui) -> Color32 {

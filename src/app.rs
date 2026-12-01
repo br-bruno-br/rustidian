@@ -543,6 +543,13 @@ impl NotesApp {
                         .color(ui.visuals().warn_fg_color),
                     );
                 }
+                let color = theme::unsaved_dot_color(
+                    ui,
+                    self.autosave_enabled,
+                    conflito,
+                    tab.autosave_failed || self.error.is_some(),
+                );
+                theme::unsaved_dot(ui, color, rustidian::i18n::salvar::PONTO_DA_BARRA);
             });
         });
     }
@@ -1765,6 +1772,37 @@ impl NotesApp {
                 "Não foi possível encontrar o título ou bloco: {fragment}"
             ));
         }
+    }
+
+    /// A aba cuja gravação falhou e que ainda tem texto a gravar (a ativa primeiro): o aviso de
+    /// erro oferece "Tentar de novo" para ela. Os cartões do quadro e os demais caminhos de
+    /// gravação ficam fora.
+    fn aba_que_nao_gravou(&self) -> Option<usize> {
+        let falhou = |tab: &Tab| {
+            tab.autosave_failed
+                && tab.document.dirty()
+                && !tab.document.is_blank()
+                && !tab.document.is_image()
+        };
+        if self.tabs.get(self.active).is_some_and(falhou) {
+            return Some(self.active);
+        }
+        self.tabs.iter().position(falhou)
+    }
+
+    /// O caminho completo do arquivo da aba no disco, como o sistema o mostra.
+    fn caminho_no_disco(&self, index: usize) -> String {
+        let Some(tab) = self.tabs.get(index) else {
+            return String::new();
+        };
+        let path = &tab.document.path;
+        let full = match &self.vault {
+            Some(vault) if path.is_relative() => vault.root.join(path),
+            _ => path.clone(),
+        };
+        let text = full.display().to_string();
+        // No Windows a raiz do cofre pode vir como `\\?\C:\...`.
+        text.strip_prefix(r"\\?\").unwrap_or(&text).to_owned()
     }
 
     fn save(&mut self, index: usize) -> bool {
@@ -5644,24 +5682,46 @@ impl NotesApp {
                                                     },
                                                 );
                                             }
-                                            let label = format!(
-                                                "{}{}",
-                                                tab.title(),
-                                                if tab.document.dirty() { " •" } else { "" }
-                                            );
+                                            // O ponto de "não gravado" fica antes do título, na cor do
+                                            // tema (acento, aviso ou erro) e com dica e nome acessível.
+                                            let dirty = tab.document.dirty();
+                                            let dot_room = if dirty { 14.0 } else { 0.0 };
+                                            if dirty {
+                                                let color = theme::unsaved_dot_color(
+                                                    ui,
+                                                    self.autosave_enabled,
+                                                    self.has_conflict(tab.id()),
+                                                    tab.autosave_failed,
+                                                );
+                                                theme::unsaved_dot_at(
+                                                    ui,
+                                                    egui::Rect::from_center_size(
+                                                        egui::pos2(
+                                                            rect.left() + 14.0,
+                                                            rect.center().y,
+                                                        ),
+                                                        egui::vec2(10.0, 10.0),
+                                                    ),
+                                                    ui.scope_id().with(("tab-dot", tab.id())),
+                                                    color,
+                                                    rustidian::i18n::salvar::PONTO_DA_ABA,
+                                                );
+                                            }
                                             let galley = egui::WidgetText::from(
-                                                RichText::new(label).size(13.0),
+                                                RichText::new(tab.title()).size(13.0),
                                             )
                                             .into_galley(
                                                 ui,
                                                 Some(egui::TextWrapMode::Truncate),
-                                                (tab_width - if show_close { 46.0 } else { 20.0 })
-                                                    .max(1.0),
+                                                (tab_width
+                                                    - dot_room
+                                                    - if show_close { 46.0 } else { 20.0 })
+                                                .max(1.0),
                                                 FontId::proportional(13.0),
                                             );
                                             ui.painter().galley(
                                                 egui::pos2(
-                                                    rect.left() + 10.0,
+                                                    rect.left() + 10.0 + dot_room,
                                                     rect.center().y - galley.size().y / 2.0,
                                                 ),
                                                 galley,
@@ -9088,6 +9148,19 @@ impl NotesApp {
                                 }),
                             );
                         }
+                        if document.dirty() {
+                            let color = theme::unsaved_dot_color(
+                                ui,
+                                self.autosave_enabled,
+                                conflito,
+                                self.error.is_some()
+                                    || self
+                                        .tabs
+                                        .get(self.active)
+                                        .is_some_and(|tab| tab.autosave_failed),
+                            );
+                            theme::unsaved_dot(ui, color, rustidian::i18n::salvar::PONTO_DA_BARRA);
+                        }
                     }
                 });
             });
@@ -9129,19 +9202,62 @@ impl NotesApp {
                                     .wrap(),
                                 );
                                 crate::ui_probe::record(ui.ctx(), "error-notice", message.rect);
-                                if self
+                                // Gravação que falhou: o arquivo que não foi gravado e o botão
+                                // que tenta de novo no mesmo lugar (pendência A32).
+                                let falhou = self.aba_que_nao_gravou();
+                                if let Some(index) = falhou {
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(rustidian::i18n::salvar::arquivo(
+                                                &self.caminho_no_disco(index),
+                                            ))
+                                            .size(12.0)
+                                            .weak(),
+                                        )
+                                        .wrap(),
+                                    );
+                                }
+                                let salvar_copia = self
                                     .tabs
                                     .get(self.active)
-                                    .is_some_and(|tab| tab.document.dirty())
-                                {
-                                    let copy = ui.add(
-                                        egui::Button::new("Salvar uma cópia…")
-                                            .stroke((1.0, ui.visuals().weak_text_color())),
-                                    );
-                                    crate::ui_probe::record(ui.ctx(), "error-save-copy", copy.rect);
-                                    if copy.clicked() {
-                                        self.ask(Dialog::SaveCopy);
-                                    }
+                                    .is_some_and(|tab| tab.document.dirty());
+                                if falhou.is_some() || salvar_copia {
+                                    ui.horizontal_wrapped(|ui| {
+                                        if let Some(index) = falhou {
+                                            let again = ui
+                                                .add(
+                                                    egui::Button::new(
+                                                        rustidian::i18n::salvar::TENTAR_DE_NOVO,
+                                                    )
+                                                    .stroke((1.0, ui.visuals().weak_text_color())),
+                                                )
+                                                .on_hover_text(
+                                                    rustidian::i18n::salvar::TENTAR_DE_NOVO_DICA,
+                                                );
+                                            crate::ui_probe::record(
+                                                ui.ctx(),
+                                                "error-retry",
+                                                again.rect,
+                                            );
+                                            if again.clicked() && self.save(index) {
+                                                self.error = None;
+                                            }
+                                        }
+                                        if salvar_copia {
+                                            let copy = ui.add(
+                                                egui::Button::new("Salvar uma cópia…")
+                                                    .stroke((1.0, ui.visuals().weak_text_color())),
+                                            );
+                                            crate::ui_probe::record(
+                                                ui.ctx(),
+                                                "error-save-copy",
+                                                copy.rect,
+                                            );
+                                            if copy.clicked() {
+                                                self.ask(Dialog::SaveCopy);
+                                            }
+                                        }
+                                    });
                                 }
                             });
                             let dismiss = theme::icon_button(ui, theme::Icon::Close, "Dismiss");

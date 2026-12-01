@@ -361,6 +361,21 @@ pub fn sem_codigo_do_sistema(message: &str) -> String {
     out
 }
 
+/// O ponto de "não gravado" e o aviso de falha ao gravar (pendência A32).
+pub mod salvar {
+    /// Nome acessível e dica do ponto na aba.
+    pub const PONTO_DA_ABA: &str = "Aba com mudanças não gravadas";
+    /// Nome acessível e dica do ponto na barra de status.
+    pub const PONTO_DA_BARRA: &str = "Nota com mudanças não gravadas";
+    pub const TENTAR_DE_NOVO: &str = "Tentar de novo";
+    pub const TENTAR_DE_NOVO_DICA: &str = "Grava a nota outra vez no mesmo arquivo.";
+
+    /// O arquivo que não pôde ser gravado, no aviso de erro.
+    pub fn arquivo(caminho: &str) -> String {
+        format!("Arquivo: {caminho}")
+    }
+}
+
 /// O aviso de conflito: a nota mudou fora do app com edição não salva.
 pub mod conflito {
     pub const TITULO: &str = "Esta nota mudou fora do Rustidian";
