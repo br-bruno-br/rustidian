@@ -107,3 +107,23 @@ fn prints_das_configuracoes_h2() {
         .save(pasta.join("5-configuracoes-do-historico.png"))
         .expect("gravar o PNG");
 }
+
+#[test]
+fn os_campos_de_tempo_dizem_1_dia_e_5_min() {
+    let mut session = abrir_recuperacao();
+    esperar_rotulo(&mut session, "em disco");
+    session.settle();
+    let textos = super::historico::textos_desenhados(&session);
+    assert!(
+        textos.iter().any(|texto| texto == "1 dia"),
+        "o padrão é 1 dia, no singular: {textos:?}"
+    );
+    assert!(
+        textos.iter().any(|texto| texto == "5 min"),
+        "o padrão é 5 min, sem ponto: {textos:?}"
+    );
+    session.app_mut().recovery_config.keep_days = 10.0;
+    session.settle();
+    let textos = super::historico::textos_desenhados(&session);
+    assert!(textos.iter().any(|texto| texto == "10 dias"), "{textos:?}");
+}

@@ -708,7 +708,8 @@ impl NotesApp {
                                             )
                                             .range(0.0..=f64::MAX)
                                             .speed(0.1)
-                                            .suffix(" min"),
+                                            .custom_formatter(|n, _| rustidian::i18n::minutos(n))
+                                            .custom_parser(rustidian::i18n::numero_do_campo),
                                         );
                                         crate::ui_probe::record(
                                             ctx,
@@ -729,7 +730,8 @@ impl NotesApp {
                                                 &mut self.recovery_config.keep_days,
                                             )
                                             .range(1.0..=f64::MAX)
-                                            .suffix(" dias"),
+                                            .custom_formatter(|n, _| rustidian::i18n::dias(n))
+                                            .custom_parser(rustidian::i18n::numero_do_campo),
                                         );
                                         crate::ui_probe::record(
                                             ctx,

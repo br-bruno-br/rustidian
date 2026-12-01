@@ -1044,3 +1044,95 @@ fn o_aviso_do_trecho_aparece_quando_so_o_editor_tem_o_trecho() {
         "o editor tem o trecho sem salvar"
     );
 }
+
+/// As formas desenhadas no último quadro, sem os grupos.
+pub(super) fn formas_desenhadas(session: &Session) -> Vec<egui::Shape> {
+    fn achatar(forma: &egui::Shape, saida: &mut Vec<egui::Shape>) {
+        match forma {
+            egui::Shape::Vec(formas) => formas.iter().for_each(|forma| achatar(forma, saida)),
+            outra => saida.push(outra.clone()),
+        }
+    }
+    let mut saida = Vec::new();
+    for recortada in &session.harness.output().shapes {
+        achatar(&recortada.shape, &mut saida);
+    }
+    saida
+}
+
+/// Os textos desenhados no último quadro, um por pedaço de texto.
+pub(super) fn textos_desenhados(session: &Session) -> Vec<String> {
+    formas_desenhadas(session)
+        .into_iter()
+        .filter_map(|forma| match forma {
+            egui::Shape::Text(texto) => Some(texto.galley.text().to_string()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// O botão com esse rótulo tem moldura (borda ou fundo) desenhada, e não só o texto solto.
+#[track_caller]
+fn tem_moldura(session: &Session, rotulo: &str) -> bool {
+    let caixa = session.harness.get_by_label(rotulo).rect();
+    formas_desenhadas(session).iter().any(|forma| match forma {
+        egui::Shape::Rect(retangulo) => {
+            let rect = retangulo.rect;
+            rect.intersects(caixa)
+                && rect.width() <= caixa.width() + 8.0
+                && rect.height() <= caixa.height() + 8.0
+                && rect.width() >= caixa.width() * 0.8
+                && ((retangulo.stroke.width > 0.0 && retangulo.stroke.color.a() > 0)
+                    || retangulo.fill.a() > 0)
+        }
+        _ => false,
+    })
+}
+
+#[test]
+fn os_botoes_so_com_nome_e_em_todas_as_notas_tem_moldura_mesmo_desligados() {
+    let mut session = tela_com_cinco_versoes();
+    // O filtro só aparece com alguma versão nomeada.
+    for _ in 0..3 {
+        session.harness.get_by_label("Versão anterior").click();
+        esperar_a_tela(&mut session);
+    }
+    click_label(&mut session, "Dar nome à versão");
+    session.type_text("Antes da feira");
+    click_label(&mut session, "Salvar");
+    esperar_a_tela(&mut session);
+    assert!(
+        tem_moldura(&session, "Só com nome"),
+        "o filtro desligado parece texto"
+    );
+    click_label(&mut session, "Apagar do histórico…");
+    session.settle();
+    assert!(
+        tem_moldura(&session, "Em todas as notas do cofre"),
+        "a opção desligada parece texto"
+    );
+}
+
+/// Grava `1-tela-com-filtro.png` e `2-apagar-em-todas.png` em `RUSTIDIAN_PRINTS_DIR`: os botões
+/// "Só com nome" e "Em todas as notas do cofre" desligados.
+#[test]
+#[ignore = "gera PNGs para o dono; precisa de RUSTIDIAN_PRINTS_DIR"]
+fn prints_do_acabamento_do_historico() {
+    let pasta = PathBuf::from(
+        std::env::var_os("RUSTIDIAN_PRINTS_DIR").expect("defina RUSTIDIAN_PRINTS_DIR"),
+    );
+    std::fs::create_dir_all(&pasta).expect("pasta dos prints");
+    let mut session = tela_com_cinco_versoes();
+    for _ in 0..3 {
+        session.harness.get_by_label("Versão anterior").click();
+        esperar_a_tela(&mut session);
+    }
+    click_label(&mut session, "Dar nome à versão");
+    session.type_text("Antes da feira");
+    click_label(&mut session, "Salvar");
+    esperar_a_tela(&mut session);
+    gravar_print_h2(&mut session, &pasta, "1-tela-com-filtro.png");
+    click_label(&mut session, "Apagar do histórico…");
+    session.settle();
+    gravar_print_h2(&mut session, &pasta, "2-apagar-em-todas.png");
+}

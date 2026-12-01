@@ -308,6 +308,30 @@ pub struct Manager {
     rolar_lista: bool,
 }
 
+/// Um botão alternável da tela: com borda mesmo desligado (sem ela, parecia texto) e, ligado, com
+/// fundo neutro, texto cheio e borda no acento (cheio no verde da seleção, competia com
+/// "Restaurar", a ação principal).
+fn opcao(ui: &egui::Ui, on: bool, label: &str, touch: egui::Vec2) -> egui::Button<'static> {
+    let visuals = ui.visuals();
+    let text = if on {
+        RichText::new(label).color(visuals.strong_text_color())
+    } else {
+        RichText::new(label)
+    };
+    let mut button = egui::Button::new(text)
+        .frame_when_inactive(true)
+        .stroke(visuals.widgets.noninteractive.bg_stroke)
+        .min_size(touch);
+    if on {
+        // Borda no acento: só o fundo neutro sumia no escuro, onde a janela é um tom acima do
+        // editor (rodada 9).
+        button = button
+            .fill(visuals.widgets.hovered.weak_bg_fill)
+            .stroke((1.5, theme::accent(ui)));
+    }
+    button
+}
+
 impl Manager {
     pub fn changed(&mut self, ctx: &egui::Context) {
         if self.open {
@@ -769,7 +793,7 @@ impl Manager {
                             let mut lista_h = height - 50.0;
                             if mostrando_versoes && com_nome {
                                 let filtro = ui.add(
-                                    egui::Button::selectable(self.only_named, "Só com nome")
+                                    opcao(ui, self.only_named, "Só com nome", touch)
                                         .min_size(egui::vec2(ui.available_width(), touch.y)),
                                 );
                                 ui_probe::record(ctx, "recovery-only-named", filtro.rect);
@@ -1009,26 +1033,8 @@ impl Manager {
                             // As duas opções com borda (sem ela, a desligada parecia texto) e, ligadas,
                             // com fundo neutro, texto cheio e borda no acento: cheias no verde da
                             // seleção, competiam com "Restaurar", a ação principal.
-                            let option = |ui: &egui::Ui, on: bool, label: &str| {
-                                let visuals = ui.visuals();
-                                let text = if on {
-                                    RichText::new(label).color(visuals.strong_text_color())
-                                } else {
-                                    RichText::new(label)
-                                };
-                                let mut button = egui::Button::new(text)
-                                    .frame_when_inactive(true)
-                                    .stroke(visuals.widgets.noninteractive.bg_stroke)
-                                    .min_size(touch);
-                                if on {
-                                    // Borda no acento: só o fundo neutro sumia no escuro, onde a
-                                    // janela é um tom acima do editor (rodada 9).
-                                    button = button
-                                        .fill(visuals.widgets.hovered.weak_bg_fill)
-                                        .stroke((1.5, theme::accent(ui)));
-                                }
-                                button
-                            };
+                            let option =
+                                |ui: &egui::Ui, on: bool, label: &str| opcao(ui, on, label, touch);
                             let changes = ui.add_enabled(
                                 ready,
                                 option(ui, self.show_changes, "Mostrar alterações"),
@@ -1395,10 +1401,12 @@ impl Manager {
                 }
                 ui_probe::record(ctx, "recovery-erase-field", field.rect);
                 // Um botão alternável como os da tela: o quadradinho do checkbox some no tema escuro.
-                let all = ui.add(
-                    egui::Button::selectable(self.erase_all, "Em todas as notas do cofre")
-                        .min_size(touch),
-                );
+                let all = ui.add(opcao(
+                    ui,
+                    self.erase_all,
+                    "Em todas as notas do cofre",
+                    touch,
+                ));
                 ui_probe::record(ctx, "recovery-erase-all", all.rect);
                 if all.clicked() {
                     self.erase_all = !self.erase_all;

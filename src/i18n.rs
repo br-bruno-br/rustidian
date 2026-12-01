@@ -311,6 +311,37 @@ pub fn contagem(n: usize, singular: &str, plural: &str) -> String {
     format!("{n} {}", if n == 1 { singular } else { plural })
 }
 
+/// Um número de campo: sem casa quando é inteiro ("5") e com vírgula quando não ("1,5").
+fn numero_do_campo_em_texto(n: f64) -> String {
+    let arredondado = (n * 10.0).round() / 10.0;
+    if arredondado.fract() == 0.0 {
+        format!("{arredondado:.0}")
+    } else {
+        format!("{arredondado:.1}").replace('.', ",")
+    }
+}
+
+/// Minutos para um campo numérico: "5 min", "1,5 min".
+pub fn minutos(n: f64) -> String {
+    format!("{} min", numero_do_campo_em_texto(n))
+}
+
+/// Dias para um campo numérico, com o plural certo: "1 dia", "2 dias", "1,5 dias".
+pub fn dias(n: f64) -> String {
+    let unidade = if n == 1.0 { "dia" } else { "dias" };
+    format!("{} {unidade}", numero_do_campo_em_texto(n))
+}
+
+/// O número que a pessoa digitou num campo com unidade ("10", "10 dias", "1,5 min"): vale o
+/// começo do texto, com vírgula ou ponto como separador decimal.
+pub fn numero_do_campo(texto: &str) -> Option<f64> {
+    let texto = texto.trim_start();
+    let fim = texto
+        .find(|c: char| !(c.is_ascii_digit() || matches!(c, '.' | ',')))
+        .unwrap_or(texto.len());
+    texto[..fim].replace(',', ".").parse().ok()
+}
+
 /// A mensagem sem o código técnico que o sistema põe no fim ("Acesso negado. (os error 5)").
 pub fn sem_codigo_do_sistema(message: &str) -> String {
     let mut out = String::with_capacity(message.len());
@@ -466,7 +497,7 @@ pub mod busca_na_nota {
 
 #[cfg(test)]
 mod tests {
-    use super::{contagem, sem_codigo_do_sistema, t};
+    use super::{contagem, dias, minutos, numero_do_campo, sem_codigo_do_sistema, t};
 
     #[test]
     fn o_codigo_do_sistema_sai_da_mensagem() {
@@ -483,6 +514,27 @@ mod tests {
         assert_eq!(contagem(1, "nota", "notas"), "1 nota");
         assert_eq!(contagem(0, "nota", "notas"), "0 notas");
         assert_eq!(contagem(4, "nota", "notas"), "4 notas");
+    }
+
+    #[test]
+    fn minutos_e_dias_saem_sem_casa_inutil_e_no_plural_certo() {
+        assert_eq!(minutos(5.0), "5 min");
+        assert_eq!(minutos(0.0), "0 min");
+        assert_eq!(minutos(1.5), "1,5 min");
+        assert_eq!(dias(1.0), "1 dia");
+        assert_eq!(dias(2.0), "2 dias");
+        assert_eq!(dias(30.0), "30 dias");
+        assert_eq!(dias(1.5), "1,5 dias");
+    }
+
+    #[test]
+    fn o_campo_com_unidade_le_o_numero_do_comeco() {
+        assert_eq!(numero_do_campo("10"), Some(10.0));
+        assert_eq!(numero_do_campo("5 min"), Some(5.0));
+        assert_eq!(numero_do_campo("  1,5 dias"), Some(1.5));
+        assert_eq!(numero_do_campo("2.5"), Some(2.5));
+        assert_eq!(numero_do_campo("dias"), None);
+        assert_eq!(numero_do_campo(""), None);
     }
 
     #[test]
