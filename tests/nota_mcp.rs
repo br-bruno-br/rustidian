@@ -865,8 +865,13 @@ struct Stdio2 {
 
 impl Stdio2 {
     fn subir(cofre: &str) -> Self {
+        Self::subir_com(cofre, &[])
+    }
+
+    fn subir_com(cofre: &str, extra: &[&str]) -> Self {
         let mut filho = comando_nota()
             .args(["mcp", "--cofre", cofre])
+            .args(extra)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -1083,4 +1088,842 @@ fn o_cabecalho_e_o_unit_ensinam_a_registrar_o_mcp_no_claude_code() {
         );
     }
     assert!(cabecalho.contains("nota mcp"), "mod.rs: falta o stdio");
+}
+
+// ---------------------------------------------------------------------------------------------
+// Escrita (H4): criar, editar e acrescentar, só com token `--escrita`
+// ---------------------------------------------------------------------------------------------
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+fn resultado_json(resposta: &Value) -> Value {
+    serde_json::from_str(texto_do_resultado(resposta))
+        .unwrap_or_else(|e| panic!("o resultado não é JSON ({e}): {resposta}"))
+}
+
+type Retrato = Vec<(std::path::PathBuf, Vec<u8>)>;
+
+fn retratar(base: &std::path::Path, pasta: &std::path::Path, dentro: &mut Retrato) {
+    for entrada in fs::read_dir(pasta).unwrap() {
+        let caminho = entrada.unwrap().path();
+        if caminho.is_dir() {
+            retratar(base, &caminho, dentro);
+        } else {
+            dentro.push((
+                caminho.strip_prefix(base).unwrap().to_owned(),
+                fs::read(&caminho).unwrap(),
+            ));
+        }
+    }
+}
+
+impl Cenario {
+    /// Um token que também escreve (`nota http-token novo --nome X --escrita`).
+    fn token_escrita(&self, nome: &str) -> String {
+        let args = [
+            "http-token".to_owned(),
+            "novo".into(),
+            "--nome".into(),
+            nome.into(),
+            "--escrita".into(),
+            "--estado".into(),
+            self.estado_str().to_owned(),
+        ];
+        let saida = rustidian::cli::executar(&args, None);
+        assert_eq!(saida.codigo, 0, "{}", saida.stderr);
+        saida.stdout.trim().to_owned()
+    }
+
+    fn arquivo(&self, relativo: &str) -> std::path::PathBuf {
+        self.cofre.path().join(relativo)
+    }
+
+    fn bytes(&self, relativo: &str) -> Vec<u8> {
+        fs::read(self.arquivo(relativo)).unwrap()
+    }
+
+    /// Todo arquivo do cofre, com o conteúdo.
+    fn retrato(&self) -> Retrato {
+        let mut dentro = Vec::new();
+        retratar(self.cofre.path(), self.cofre.path(), &mut dentro);
+        dentro.sort();
+        dentro
+    }
+
+    /// Arquivo escondido ou temporário que a gravação deixou para trás (fora do `.obsidian`).
+    fn sobras(&self) -> Vec<String> {
+        self.retrato()
+            .into_iter()
+            .map(|(caminho, _)| caminho)
+            .filter(|caminho| !caminho.starts_with(".obsidian"))
+            .filter(|caminho| {
+                caminho.components().any(|parte| {
+                    let nome = parte.as_os_str().to_string_lossy();
+                    nome.starts_with('.') || nome.ends_with(".tmp")
+                })
+            })
+            .map(|caminho| caminho.display().to_string())
+            .collect()
+    }
+}
+
+const FERRAMENTAS_DE_ESCRITA: [&str; 3] = ["criar", "editar", "acrescentar"];
+
+#[test]
+fn ler_devolve_a_versao_sha256_dos_bytes_do_arquivo() {
+    let c = Cenario::novo();
+    let token = c.token("leitor");
+    let servidor = c.subir();
+    let a = servidor.endereco();
+    for (pedido, arquivo) in [
+        ("Cafeteira", "Cafeteira.md"),
+        ("projetos/Projeto Alfa", "projetos/Projeto Alfa.md"),
+    ] {
+        let esperada = sha256_hex(&c.bytes(arquivo));
+        let pelo_mcp = resultado_json(&chamar(a, &token, "ler", &json!({ "caminho": pedido })));
+        assert_eq!(pelo_mcp["versao"], esperada, "{pedido}");
+        let alvo = format!("/v1/ler?caminho={}", pedido.replace(' ', "%20"));
+        assert_eq!(get(a, &alvo, &token).json()["versao"], esperada, "{pedido}");
+        // Nada do que já existia saiu.
+        for campo in ["caminho", "titulo", "tags", "apelidos", "texto"] {
+            assert!(pelo_mcp.get(campo).is_some(), "{campo}");
+        }
+    }
+}
+
+#[test]
+fn tools_list_so_mostra_as_de_escrita_para_quem_pode_escrever() {
+    let c = Cenario::novo();
+    let leitor = c.token("leitor");
+    let escritor = c.token_escrita("escritor");
+    let servidor = c.subir();
+    let a = servidor.endereco();
+    let lista = |token: &str| -> Vec<Value> {
+        rpc(
+            a,
+            token,
+            &json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}),
+        )["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .clone()
+    };
+    let nomes = |lista: &[Value]| -> Vec<String> {
+        let mut nomes: Vec<String> = lista
+            .iter()
+            .map(|f| f["name"].as_str().unwrap().to_owned())
+            .collect();
+        nomes.sort();
+        nomes
+    };
+    assert_eq!(
+        nomes(&lista(&leitor)),
+        ["backlinks", "buscar", "estado", "ler", "listar"]
+    );
+    let completa = lista(&escritor);
+    assert_eq!(
+        nomes(&completa),
+        [
+            "acrescentar",
+            "backlinks",
+            "buscar",
+            "criar",
+            "editar",
+            "estado",
+            "ler",
+            "listar"
+        ]
+    );
+    for nome in FERRAMENTAS_DE_ESCRITA {
+        let f = completa.iter().find(|f| f["name"] == nome).unwrap();
+        assert!(f["description"].as_str().unwrap().len() > 40, "{nome}");
+        assert_eq!(f["inputSchema"]["type"], "object", "{nome}");
+        assert_eq!(f["annotations"]["readOnlyHint"], false, "{nome}");
+        assert_eq!(f["annotations"]["destructiveHint"], false, "{nome}");
+        let mut obrigatorios: Vec<&str> = f["inputSchema"]["required"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap())
+            .collect();
+        obrigatorios.sort_unstable();
+        let esperados: &[&str] = if nome == "editar" {
+            &["caminho", "texto", "versao"]
+        } else {
+            &["caminho", "texto"]
+        };
+        assert_eq!(obrigatorios, esperados, "{nome}");
+        for chave in esperados {
+            assert_eq!(
+                f["inputSchema"]["properties"][chave]["type"], "string",
+                "{nome}.{chave}"
+            );
+        }
+    }
+    // O `editar` ensina o fluxo: ler, pegar a versão, editar e, no conflito, ler de novo.
+    let editar = completa.iter().find(|f| f["name"] == "editar").unwrap();
+    let descricao = editar["description"].as_str().unwrap();
+    for palavra in ["ler", "versao", "conflito"] {
+        assert!(
+            descricao.contains(palavra),
+            "falta {palavra:?}: {descricao}"
+        );
+    }
+    // As leituras continuam só leitura.
+    for f in completa
+        .iter()
+        .filter(|f| !FERRAMENTAS_DE_ESCRITA.contains(&f["name"].as_str().unwrap()))
+    {
+        assert_eq!(f["annotations"]["readOnlyHint"], true);
+    }
+
+    // As `instructions` acompanham a permissão.
+    let instrucoes = |token: &str| -> String {
+        rpc(
+            a,
+            token,
+            &json!({"jsonrpc":"2.0","id":2,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}),
+        )["result"]["instructions"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let so_leitura = instrucoes(&leitor);
+    assert!(so_leitura.contains("somente leitura"), "{so_leitura}");
+    assert!(!so_leitura.contains("acrescentar"), "{so_leitura}");
+    let com_escrita = instrucoes(&escritor);
+    for palavra in ["criar", "editar", "acrescentar", "versao"] {
+        assert!(
+            com_escrita.contains(palavra),
+            "falta {palavra:?}: {com_escrita}"
+        );
+    }
+    assert!(
+        !com_escrita.contains("Nenhuma ferramenta escreve"),
+        "{com_escrita}"
+    );
+    assert!(com_escrita.len() < 1500);
+}
+
+#[test]
+fn token_so_leitura_nao_usa_as_ferramentas_de_escrita() {
+    let c = Cenario::novo();
+    let leitor = c.token("leitor");
+    let servidor = c.subir();
+    let a = servidor.endereco();
+    let antes = c.retrato();
+    let versao = sha256_hex(&c.bytes("Inicio.md"));
+    for (nome, argumentos) in [
+        ("criar", json!({"caminho":"Novo","texto":"x"})),
+        (
+            "editar",
+            json!({"caminho":"Inicio","texto":"x","versao":versao}),
+        ),
+        ("acrescentar", json!({"caminho":"Inicio","texto":"x"})),
+    ] {
+        let r = chamar(a, &leitor, nome, &argumentos);
+        assert!(deu_erro(&r), "{nome}: {r}");
+        let mensagem = texto_do_resultado(&r);
+        assert!(mensagem.contains("somente leitura"), "{nome}: {mensagem}");
+        assert!(mensagem.contains("--escrita"), "{nome}: {mensagem}");
+    }
+    assert_eq!(c.retrato(), antes, "nada foi gravado");
+    // Ferramenta que não existe continua sendo erro de protocolo.
+    let r = chamar(a, &leitor, "apagar", &json!({"caminho":"Inicio"}));
+    assert_eq!(r["error"]["code"], -32602);
+}
+
+#[test]
+fn criar_grava_a_nota_nova_recusa_a_existente_e_a_nota_ja_aparece_para_ler() {
+    let c = Cenario::novo();
+    let token = c.token_escrita("escritor");
+    let servidor = c.subir();
+    let a = servidor.endereco();
+
+    // Aquece o índice antes: a nota nova tem de aparecer sem esperar o índice vencer.
+    let r = chamar(a, &token, "ler", &json!({"caminho":"Inicio"}));
+    assert!(!deu_erro(&r), "{r}");
+
+    let r = chamar(
+        a,
+        &token,
+        "criar",
+        &json!({"caminho":"Ideias/Primeira","texto":"# Primeira\n\nUma ideia.\n"}),
+    );
+    assert!(!deu_erro(&r), "{r}");
+    let feito = resultado_json(&r);
+    assert_eq!(feito["caminho"], "Ideias/Primeira.md");
+    assert_eq!(feito["criada"], true);
+    assert_eq!(c.bytes("Ideias/Primeira.md"), b"# Primeira\n\nUma ideia.\n");
+    assert_eq!(feito["versao"], sha256_hex(&c.bytes("Ideias/Primeira.md")));
+
+    // Ler logo depois acha a nota e dá a mesma versão.
+    let lida = resultado_json(&chamar(
+        a,
+        &token,
+        "ler",
+        &json!({"caminho":"Ideias/Primeira"}),
+    ));
+    assert_eq!(lida["versao"], feito["versao"]);
+    assert_eq!(lida["texto"], "# Primeira\n\nUma ideia.\n");
+    let por_nome = chamar(a, &token, "ler", &json!({"caminho":"Primeira"}));
+    assert!(!deu_erro(&por_nome), "{por_nome}");
+
+    // Criar de novo: recusa e o texto continua o de antes.
+    let r = chamar(
+        a,
+        &token,
+        "criar",
+        &json!({"caminho":"Ideias/Primeira.md","texto":"outro texto"}),
+    );
+    assert!(deu_erro(&r), "{r}");
+    assert!(texto_do_resultado(&r).contains("já existe"), "{r}");
+    assert_eq!(c.bytes("Ideias/Primeira.md"), b"# Primeira\n\nUma ideia.\n");
+    // Também recusa uma nota que já estava lá, peça-a com ou sem extensão.
+    let antes = c.bytes("Inicio.md");
+    for caminho in ["Inicio", "Inicio.md"] {
+        let r = chamar(a, &token, "criar", &json!({"caminho":caminho,"texto":"x"}));
+        assert!(deu_erro(&r), "{caminho}: {r}");
+    }
+    assert_eq!(c.bytes("Inicio.md"), antes);
+
+    // Texto vazio é uma nota vazia, e faltar argumento é erro de parâmetro.
+    let r = chamar(a, &token, "criar", &json!({"caminho":"Vazia","texto":""}));
+    assert!(!deu_erro(&r), "{r}");
+    assert_eq!(c.bytes("Vazia.md"), b"");
+    let r = chamar(a, &token, "criar", &json!({"caminho":"Sem texto"}));
+    assert_eq!(r["error"]["code"], -32602);
+    let r = chamar(a, &token, "criar", &json!({"texto":"x"}));
+    assert_eq!(r["error"]["code"], -32602);
+    assert!(c.sobras().is_empty(), "{:?}", c.sobras());
+}
+
+#[test]
+fn editar_com_a_versao_certa_grava_e_com_a_velha_da_conflito_sem_gravar() {
+    let c = Cenario::novo();
+    let token = c.token_escrita("escritor");
+    let servidor = c.subir();
+    let a = servidor.endereco();
+
+    let lida = resultado_json(&chamar(
+        a,
+        &token,
+        "ler",
+        &json!({"caminho":"projetos/Projeto Alfa"}),
+    ));
+    let v1 = lida["versao"].as_str().unwrap().to_owned();
+    let novo = lida["texto"].as_str().unwrap().replace("sexta", "segunda");
+
+    let r = chamar(
+        a,
+        &token,
+        "editar",
+        &json!({"caminho":"projetos/Projeto Alfa","texto":novo,"versao":v1}),
+    );
+    assert!(!deu_erro(&r), "{r}");
+    let feito = resultado_json(&r);
+    assert_eq!(feito["caminho"], "projetos/Projeto Alfa.md");
+    let v2 = feito["versao"].as_str().unwrap().to_owned();
+    assert_ne!(v1, v2);
+    assert_eq!(c.bytes("projetos/Projeto Alfa.md"), novo.as_bytes());
+    assert_eq!(v2, sha256_hex(novo.as_bytes()));
+
+    // Alguém (outro aparelho, o Obsidian) mexeu no arquivo: a versão v2 ficou velha.
+    let de_fora = format!("{novo}\nLinha escrita por outra ponta.\n");
+    fs::write(c.arquivo("projetos/Projeto Alfa.md"), &de_fora).unwrap();
+    let r = chamar(
+        a,
+        &token,
+        "editar",
+        &json!({"caminho":"projetos/Projeto Alfa","texto":"texto do modelo, sem a linha nova","versao":v2}),
+    );
+    assert!(deu_erro(&r), "{r}");
+    let conflito = resultado_json(&r);
+    assert_eq!(conflito["conflito"], true);
+    assert_eq!(conflito["versao_atual"], sha256_hex(de_fora.as_bytes()));
+    assert!(
+        conflito["mensagem"].as_str().unwrap().contains("ler"),
+        "a mensagem manda ler de novo: {conflito}"
+    );
+    assert_eq!(
+        c.bytes("projetos/Projeto Alfa.md"),
+        de_fora.as_bytes(),
+        "NÃO gravou"
+    );
+
+    // O fluxo certo: ler de novo, refazer sobre o texto novo e mandar com a versão nova.
+    let de_novo = resultado_json(&chamar(
+        a,
+        &token,
+        "ler",
+        &json!({"caminho":"projetos/Projeto Alfa"}),
+    ));
+    assert_eq!(de_novo["versao"], conflito["versao_atual"]);
+    let refeito = format!("{}Fechado.\n", de_novo["texto"].as_str().unwrap());
+    let r = chamar(
+        a,
+        &token,
+        "editar",
+        &json!({"caminho":"projetos/Projeto Alfa","texto":refeito,"versao":de_novo["versao"]}),
+    );
+    assert!(!deu_erro(&r), "{r}");
+    assert_eq!(c.bytes("projetos/Projeto Alfa.md"), refeito.as_bytes());
+
+    // Uma versão que nem é hash também é conflito (e não grava); a nota que não existe não se cria.
+    let antes = c.bytes("Inicio.md");
+    let r = chamar(
+        a,
+        &token,
+        "editar",
+        &json!({"caminho":"Inicio","texto":"x","versao":"lixo"}),
+    );
+    assert!(deu_erro(&r), "{r}");
+    assert_eq!(resultado_json(&r)["conflito"], true);
+    assert_eq!(c.bytes("Inicio.md"), antes);
+    let r = chamar(
+        a,
+        &token,
+        "editar",
+        &json!({"caminho":"Nao existe","texto":"x","versao":sha256_hex(b"")}),
+    );
+    assert!(deu_erro(&r), "{r}");
+    assert!(texto_do_resultado(&r).contains("não existe"), "{r}");
+    assert!(!c.arquivo("Nao existe.md").exists());
+    // Sem a versão é erro de parâmetro: editar às cegas não existe.
+    let r = chamar(
+        a,
+        &token,
+        "editar",
+        &json!({"caminho":"Inicio","texto":"x"}),
+    );
+    assert_eq!(r["error"]["code"], -32602);
+    assert!(c.sobras().is_empty(), "{:?}", c.sobras());
+}
+
+#[test]
+fn acrescentar_cria_o_arquivo_e_depois_acrescenta_com_quebra_de_linha() {
+    let c = Cenario::novo();
+    let token = c.token_escrita("escritor");
+    let servidor = c.subir();
+    let a = servidor.endereco();
+
+    let r = chamar(
+        a,
+        &token,
+        "acrescentar",
+        &json!({"caminho":"Captura/Rápida","texto":"- primeira ideia"}),
+    );
+    assert!(!deu_erro(&r), "{r}");
+    let feito = resultado_json(&r);
+    assert_eq!(feito["caminho"], "Captura/Rápida.md");
+    assert_eq!(feito["criada"], true);
+    assert_eq!(c.bytes("Captura/Rápida.md"), "- primeira ideia".as_bytes());
+
+    // O arquivo não acaba em quebra de linha: o novo texto começa na linha de baixo.
+    let r = chamar(
+        a,
+        &token,
+        "acrescentar",
+        &json!({"caminho":"Captura/Rápida.md","texto":"- segunda ideia\n"}),
+    );
+    assert!(!deu_erro(&r), "{r}");
+    let segundo = resultado_json(&r);
+    assert_eq!(segundo["criada"], false);
+    assert_eq!(
+        c.bytes("Captura/Rápida.md"),
+        "- primeira ideia\n- segunda ideia\n".as_bytes()
+    );
+    assert_eq!(segundo["versao"], sha256_hex(&c.bytes("Captura/Rápida.md")));
+
+    // Já acaba em quebra de linha: não entra linha em branco a mais.
+    chamar(
+        a,
+        &token,
+        "acrescentar",
+        &json!({"caminho":"Captura/Rápida","texto":"- terceira"}),
+    );
+    assert_eq!(
+        c.bytes("Captura/Rápida.md"),
+        "- primeira ideia\n- segunda ideia\n- terceira".as_bytes()
+    );
+
+    // Numa nota que já existia (com front matter), o resto não muda.
+    let antes = c.bytes("projetos/Projeto Alfa.md");
+    let r = chamar(
+        a,
+        &token,
+        "acrescentar",
+        &json!({"caminho":"projetos/Projeto Alfa","texto":"\n## Novo\nTexto."}),
+    );
+    assert!(!deu_erro(&r), "{r}");
+    let depois = c.bytes("projetos/Projeto Alfa.md");
+    assert!(depois.starts_with(&antes));
+    assert_eq!(&depois[antes.len()..], "\n## Novo\nTexto.".as_bytes());
+    assert!(c.sobras().is_empty(), "{:?}", c.sobras());
+}
+
+#[test]
+fn oito_acrescentos_ao_mesmo_tempo_nao_perdem_nenhuma_linha() {
+    let c = Cenario::novo();
+    let token = c.token_escrita("escritor");
+    let servidor = c.subir();
+    let a = servidor.endereco();
+    std::thread::scope(|escopo| {
+        for numero in 0..8 {
+            let token = &token;
+            escopo.spawn(move || {
+                let r = chamar(
+                    a,
+                    token,
+                    "acrescentar",
+                    &json!({"caminho":"Fila","texto":format!("linha {numero}\n")}),
+                );
+                assert!(!deu_erro(&r), "{r}");
+            });
+        }
+    });
+    let texto = String::from_utf8(c.bytes("Fila.md")).unwrap();
+    let mut linhas: Vec<&str> = texto.lines().collect();
+    linhas.sort_unstable();
+    let esperadas: Vec<String> = (0..8).map(|n| format!("linha {n}")).collect();
+    assert_eq!(linhas, esperadas, "{texto:?}");
+    assert!(c.sobras().is_empty(), "{:?}", c.sobras());
+}
+
+#[test]
+fn o_crlf_do_arquivo_e_preservado_no_editar_e_no_acrescentar() {
+    let c = Cenario::novo();
+    let token = c.token_escrita("escritor");
+    let servidor = c.subir();
+    let a = servidor.endereco();
+
+    // `Cafeteira.md` é CRLF. O modelo manda só LF: a nota continua CRLF de ponta a ponta.
+    let lida = resultado_json(&chamar(a, &token, "ler", &json!({"caminho":"Cafeteira"})));
+    assert!(lida["texto"].as_str().unwrap().contains("\r\n"));
+    let r = chamar(
+        a,
+        &token,
+        "editar",
+        &json!({
+            "caminho":"Cafeteira",
+            "texto":"# Cafeteira\n\nAgora é uma prensa francesa.\n",
+            "versao":lida["versao"]
+        }),
+    );
+    assert!(!deu_erro(&r), "{r}");
+    assert_eq!(
+        c.bytes("Cafeteira.md"),
+        "# Cafeteira\r\n\r\nAgora é uma prensa francesa.\r\n".as_bytes()
+    );
+
+    // Acrescentar numa nota CRLF sem quebra no fim: a quebra que entra é CRLF.
+    fs::write(c.arquivo("Win.md"), "um\r\ndois").unwrap();
+    let r = chamar(
+        a,
+        &token,
+        "acrescentar",
+        &json!({"caminho":"Win","texto":"três\nquatro\n"}),
+    );
+    assert!(!deu_erro(&r), "{r}");
+    assert_eq!(
+        c.bytes("Win.md"),
+        "um\r\ndois\r\ntrês\r\nquatro\r\n".as_bytes()
+    );
+
+    // O contrário: nota LF recebe LF mesmo que o texto venha com CRLF.
+    fs::write(c.arquivo("Unix.md"), "um\ndois\n").unwrap();
+    let lida = resultado_json(&chamar(a, &token, "ler", &json!({"caminho":"Unix"})));
+    chamar(
+        a,
+        &token,
+        "editar",
+        &json!({"caminho":"Unix","texto":"um\r\ndois\r\ntrês\r\n","versao":lida["versao"]}),
+    );
+    assert_eq!(c.bytes("Unix.md"), "um\ndois\ntrês\n".as_bytes());
+
+    // Quem manda o texto já com o CRLF do arquivo (o que `ler` devolveu) não sofre dobra.
+    let lida = resultado_json(&chamar(a, &token, "ler", &json!({"caminho":"Win"})));
+    let texto = format!("{}cinco\r\n", lida["texto"].as_str().unwrap());
+    chamar(
+        a,
+        &token,
+        "editar",
+        &json!({"caminho":"Win","texto":texto,"versao":lida["versao"]}),
+    );
+    assert_eq!(
+        c.bytes("Win.md"),
+        "um\r\ndois\r\ntrês\r\nquatro\r\ncinco\r\n".as_bytes()
+    );
+    assert!(c.sobras().is_empty(), "{:?}", c.sobras());
+}
+
+#[test]
+fn caminhos_fora_do_cofre_pastas_ocultas_e_outras_extensoes_sao_recusados() {
+    let c = Cenario::novo();
+    let token = c.token_escrita("escritor");
+    let servidor = c.subir();
+    let a = servidor.endereco();
+    let antes = c.retrato();
+    let versao = sha256_hex(&c.bytes("Inicio.md"));
+    let fora = c.cofre.path().parent().unwrap().to_path_buf();
+    let ruins = [
+        "../fora.md",
+        "a/../../fora.md",
+        "/etc/fora.md",
+        "\\fora.md",
+        "C:/fora.md",
+        "C:\\fora.md",
+        "\\\\servidor\\pasta\\fora.md",
+        ".obsidian/x.md",
+        ".obsidian/plugins/x.md",
+        ".trash/x.md",
+        ".git/config.md",
+        "pasta/.oculta/x.md",
+        ".oculta.md",
+        "x.txt",
+        "projetos/x.json",
+        "img.png",
+        "",
+        "   ",
+        "pasta/",
+        "a\u{0}b.md",
+    ];
+    for caminho in ruins {
+        for (nome, argumentos) in [
+            ("criar", json!({"caminho":caminho,"texto":"x"})),
+            ("acrescentar", json!({"caminho":caminho,"texto":"x"})),
+            (
+                "editar",
+                json!({"caminho":caminho,"texto":"x","versao":versao}),
+            ),
+        ] {
+            let r = chamar(a, &token, nome, &argumentos);
+            assert!(
+                deu_erro(&r) || r["error"]["code"] == -32602,
+                "{nome} {caminho:?} devia ser recusado: {r}"
+            );
+        }
+    }
+    assert_eq!(c.retrato(), antes, "nada mudou no cofre");
+    assert!(!fora.join("fora.md").exists(), "nada saiu do cofre");
+    assert!(c.sobras().is_empty(), "{:?}", c.sobras());
+    // Sem extensão ganha .md; com .MD também vale.
+    let r = chamar(
+        a,
+        &token,
+        "criar",
+        &json!({"caminho":"sem extensão","texto":"x"}),
+    );
+    assert_eq!(resultado_json(&r)["caminho"], "sem extensão.md");
+    let r = chamar(
+        a,
+        &token,
+        "criar",
+        &json!({"caminho":"Grande.MD","texto":"x"}),
+    );
+    assert!(!deu_erro(&r), "{r}");
+}
+
+#[test]
+fn as_rotas_v1_continuam_so_get_mesmo_com_token_de_escrita() {
+    let c = Cenario::novo();
+    let token = c.token_escrita("escritor");
+    let servidor = c.subir();
+    let a = servidor.endereco();
+    for rota in [
+        "/v1/ler?caminho=Inicio",
+        "/v1/criar",
+        "/v1/editar",
+        "/v1/acrescentar",
+    ] {
+        let r = cru(
+            a,
+            &montar(
+                "POST",
+                rota,
+                Some(&token),
+                Some("application/json"),
+                b"{}",
+                &[],
+            ),
+        );
+        assert_eq!(r.status, 405, "{rota}");
+    }
+    for rota in [
+        "/v1/criar?caminho=Nova&texto=x",
+        "/v1/editar?caminho=Inicio&texto=x&versao=y",
+        "/v1/acrescentar?caminho=Inicio&texto=x",
+    ] {
+        assert_eq!(get(a, rota, &token).status, 404, "{rota}");
+    }
+    assert!(!c.arquivo("Nova.md").exists());
+}
+
+#[test]
+fn o_token_diz_se_escreve_e_o_arquivo_antigo_sem_o_campo_vale_como_so_leitura() {
+    let c = Cenario::novo();
+    // Um http-tokens.json do tempo da H3: sem o campo `escrita`.
+    let velho = "nht_token-do-tempo-antigo";
+    fs::write(
+        c.estado.path().join("http-tokens.json"),
+        json!({"tokens":[{"nome":"velho","hash":sha256_hex(velho.as_bytes()),"criado":"2026-11-01 10:00:00"}]})
+            .to_string(),
+    )
+    .unwrap();
+    let escritor = c.token_escrita("novo-com-escrita");
+    let leitor = c.token("novo-so-leitura");
+    let servidor = c.subir();
+    let a = servidor.endereco();
+
+    let quantas = |token: &str| -> usize {
+        rpc(
+            a,
+            token,
+            &json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}),
+        )["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .len()
+    };
+    assert_eq!(quantas(velho), 5, "token antigo só lê");
+    assert_eq!(quantas(&leitor), 5);
+    assert_eq!(quantas(&escritor), 8);
+    let r = chamar(a, velho, "criar", &json!({"caminho":"Velho","texto":"x"}));
+    assert!(deu_erro(&r), "{r}");
+    assert!(!c.arquivo("Velho.md").exists());
+
+    // `listar` mostra quem escreve, em texto e em JSON.
+    let listar = |json: bool| -> rustidian::cli::Saida {
+        let mut args = vec![
+            "http-token".to_owned(),
+            "listar".into(),
+            "--estado".into(),
+            c.estado_str().into(),
+        ];
+        if json {
+            args.push("--json".into());
+        }
+        let saida = rustidian::cli::executar(&args, None);
+        assert_eq!(saida.codigo, 0, "{}", saida.stderr);
+        saida
+    };
+    let lista: Value = serde_json::from_str(&listar(true).stdout).unwrap();
+    let escreve = |nome: &str| -> bool {
+        lista
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["nome"] == nome)
+            .unwrap_or_else(|| panic!("{nome} não está em {lista}"))["escrita"]
+            .as_bool()
+            .expect("o campo escrita é booleano")
+    };
+    assert!(!escreve("velho"));
+    assert!(!escreve("novo-so-leitura"));
+    assert!(escreve("novo-com-escrita"));
+    assert!(!lista.to_string().contains("hash"), "nunca o hash");
+    let texto = listar(false).stdout;
+    let linha = |nome: &str| {
+        texto
+            .lines()
+            .find(|l| l.starts_with(nome))
+            .unwrap()
+            .to_owned()
+    };
+    assert!(
+        linha("novo-com-escrita").contains("leitura e escrita"),
+        "{texto}"
+    );
+    assert!(linha("velho").contains("somente leitura"), "{texto}");
+
+    // Revogar vale na hora também para as ferramentas de escrita.
+    let saida = rustidian::cli::executar(
+        &[
+            "http-token".into(),
+            "revogar".into(),
+            "--nome".into(),
+            "novo-com-escrita".into(),
+            "--estado".into(),
+            c.estado_str().into(),
+        ],
+        None,
+    );
+    assert_eq!(saida.codigo, 0, "{}", saida.stderr);
+    let pedido = json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"criar","arguments":{"caminho":"Tarde","texto":"x"}}});
+    let r = post_mcp(a, Some(&escritor), &pedido.to_string());
+    assert_eq!(r.status, 401);
+    assert!(!c.arquivo("Tarde.md").exists());
+
+    // `--escrita` só vale para `http-token novo`.
+    for args in [
+        vec!["http-token", "listar", "--escrita"],
+        vec!["http-token", "revogar", "--nome", "velho", "--escrita"],
+    ] {
+        let mut completo: Vec<String> = args.iter().map(|s| (*s).to_owned()).collect();
+        completo.extend(["--estado".into(), c.estado_str().into()]);
+        assert_eq!(
+            rustidian::cli::executar(&completo, None).codigo,
+            2,
+            "{args:?}"
+        );
+    }
+}
+
+#[test]
+fn nota_mcp_por_stdio_so_escreve_com_escrita_na_linha_de_comando() {
+    let c = Cenario::novo();
+    let pedir_criar = |p: &mut Stdio2, id: u32, caminho: &str| -> Value {
+        p.pedir(&json!({
+            "jsonrpc":"2.0","id":id,"method":"tools/call",
+            "params":{"name":"criar","arguments":{"caminho":caminho,"texto":"# Do stdio\n"}}
+        }))
+    };
+
+    // Sem --escrita: recusa, e a lista nem mostra as ferramentas.
+    let mut p = Stdio2::subir(c.cofre_str());
+    let r = p.pedir(&json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}));
+    assert_eq!(r["result"]["tools"].as_array().unwrap().len(), 5);
+    let r = pedir_criar(&mut p, 2, "Do stdio");
+    assert!(deu_erro(&r), "{r}");
+    assert!(texto_do_resultado(&r).contains("--escrita"), "{r}");
+    assert!(!c.arquivo("Do stdio.md").exists());
+    drop(p);
+
+    // Com --escrita: lista as oito e grava.
+    let mut p = Stdio2::subir_com(c.cofre_str(), &["--escrita"]);
+    let r = p.pedir(&json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}));
+    assert_eq!(r["result"]["tools"].as_array().unwrap().len(), 8);
+    let r = pedir_criar(&mut p, 2, "Do stdio");
+    assert!(!deu_erro(&r), "{r}");
+    assert_eq!(c.bytes("Do stdio.md"), b"# Do stdio\n");
+    let versao = resultado_json(&r)["versao"].as_str().unwrap().to_owned();
+    // Edita com a versão e vê o conflito com a velha.
+    let r = p.pedir(&json!({
+        "jsonrpc":"2.0","id":3,"method":"tools/call",
+        "params":{"name":"editar","arguments":{"caminho":"Do stdio","texto":"# Editado\n","versao":versao}}
+    }));
+    assert!(!deu_erro(&r), "{r}");
+    let r = p.pedir(&json!({
+        "jsonrpc":"2.0","id":4,"method":"tools/call",
+        "params":{"name":"editar","arguments":{"caminho":"Do stdio","texto":"# Velho\n","versao":versao}}
+    }));
+    assert!(deu_erro(&r), "{r}");
+    assert_eq!(resultado_json(&r)["conflito"], true);
+    assert_eq!(c.bytes("Do stdio.md"), b"# Editado\n");
+    drop(p);
+    assert!(c.sobras().is_empty(), "{:?}", c.sobras());
+
+    // `--escrita` não muda o que o mcp já recusava.
+    let saida = comando_nota()
+        .args(["mcp", "--cofre", c.cofre_str(), "--escrita", "--json"])
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(saida.status.code(), Some(2));
 }
