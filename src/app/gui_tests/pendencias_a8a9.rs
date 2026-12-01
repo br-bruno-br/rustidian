@@ -183,3 +183,89 @@ fn a8a9_capturas() {
         );
     }
 }
+
+// ---------------------------------------------------------------------------------------------
+// A9
+
+/// Abre as Configurações na página Atalhos.
+fn abrir_atalhos(session: &mut Session) {
+    session.command("Open settings");
+    session.wait_for(|app| app.dialog == Some(Dialog::Settings));
+    session.app_mut().dialog_input = "atalhos".to_owned();
+    session.settle();
+    session.wait_for(|app| app.settings_page == settings_ui::Page::Hotkeys);
+}
+
+#[test]
+#[ignore = "gera as capturas da pendência A9; precisa de RUSTIDIAN_PRINTS_DIR"]
+fn a9_capturas() {
+    let dir = PathBuf::from(
+        std::env::var_os("RUSTIDIAN_PRINTS_DIR").expect("defina RUSTIDIAN_PRINTS_DIR"),
+    );
+    std::fs::create_dir_all(&dir).expect("pasta das capturas");
+    // Os atalhos fixos, no fim da página Atalhos.
+    let mut session = Session::open();
+    abrir_atalhos(&mut session);
+    // Um filtro que casa um comando só deixa os atalhos fixos logo embaixo dele.
+    session.app_mut().dialog_input = "nota recente".to_owned();
+    session.settle();
+    let image = renderizar(&mut session);
+    image
+        .save(dir.join("a9-atalhos-fixos.png"))
+        .expect("gravar o PNG");
+    // A tela dividida: uma barra de status só, com o total de notas.
+    let mut session = Session::open();
+    session.open_note("Second");
+    session.command("Dividir à direita");
+    let image = renderizar(&mut session);
+    image
+        .save(dir.join("a9-dividida.png"))
+        .expect("gravar o PNG");
+    // Uma nota aberta, sem divisão: o total de notas no rodapé.
+    let mut session = Session::open();
+    session.open_note("Second");
+    let image = renderizar(&mut session);
+    image
+        .save(dir.join("a9-nota-aberta.png"))
+        .expect("gravar o PNG");
+}
+
+#[test]
+fn a9_a_lista_de_atalhos_fixos_diz_o_que_o_alt_enter_faz() {
+    let mut session = Session::open();
+    abrir_atalhos(&mut session);
+    for atalho in ["Alt+Enter", "Ctrl+Enter", "Ctrl+Alt+Enter"] {
+        assert!(
+            session.has_label(atalho),
+            "a lista de atalhos fixos não traz {atalho}"
+        );
+    }
+    assert!(
+        session.has_label("Seguir o link na mesma aba"),
+        "a lista diz o que o Alt+Enter faz"
+    );
+}
+
+#[test]
+fn a9_o_alt_enter_segue_o_link_com_o_cursor_nele_mesmo_fora_das_sugestoes() {
+    // Guarda: o Alt+Enter já seguia o link em qualquer ponto do link (como no Obsidian); a
+    // pendência só faz o atalho aparecer fora da dica do `[[`. O comportamento não muda.
+    let mut session = Session::open();
+    session.edit("Home", "Source editing");
+    session.key(CTRL, egui::Key::Home);
+    // Texto: cabeçalho, linha vazia e "Veja [[Second]]". O índice 23 é logo depois do link fechado.
+    for _ in 0..23 {
+        session.key(NONE, egui::Key::ArrowRight);
+    }
+    assert!(
+        !session.has_label("Enter: inserir"),
+        "com o link fechado não há sugestões"
+    );
+    session.key(ALT, egui::Key::Enter);
+    session.wait_for(|app| {
+        app.tabs
+            .get(app.active)
+            .is_some_and(|tab| tab.document.path.ends_with("Second.md"))
+    });
+    assert_eq!(session.app().tabs.len(), 1, "Alt+Enter segue na mesma aba");
+}

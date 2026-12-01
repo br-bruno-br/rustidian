@@ -237,6 +237,7 @@ pub fn t(english: &str) -> &str {
         }
         "Open a link in a new tab" => "Abrir um link em outra aba",
         "Open a link in the other pane" => "Abrir um link no outro painel",
+        "Follow a link in the same tab" => "Seguir o link na mesma aba",
         "Add a cursor" => "Adicionar um cursor",
         "Select the next occurrence" => "Selecionar a próxima ocorrência",
         "Add a cursor on the line above or below" => {

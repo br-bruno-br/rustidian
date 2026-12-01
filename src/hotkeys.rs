@@ -71,6 +71,9 @@ const fn fixed(shortcut: &'static str, action: &'static str) -> Fixed {
 pub const FIXED: &[Fixed] = &[
     fixed("Ctrl+clique", "Open a link in a new tab"),
     fixed("Ctrl+Alt+clique", "Open a link in the other pane"),
+    fixed("Alt+Enter", "Follow a link in the same tab"),
+    fixed("Ctrl+Enter", "Open a link in a new tab"),
+    fixed("Ctrl+Alt+Enter", "Open a link in the other pane"),
     fixed("Alt+clique", "Add a cursor"),
     fixed("Ctrl+D", "Select the next occurrence"),
     fixed("Ctrl+Alt+Up", "Add a cursor on the line above or below"),
