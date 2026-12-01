@@ -2458,6 +2458,39 @@ fn capturas_do_alternar_tema() {
     crate::theme::palette::remember_appearance(crate::theme::Appearance::System);
 }
 
+/// Grava as Configurações em Aparência com o Elpis Gold, claro e escuro, em
+/// `RUSTIDIAN_PRINTS_DIR`: dá para ver o "Usar paleta" dos cartões.
+#[test]
+#[ignore = "UX: grava as capturas do seletor de paleta; precisa de RUSTIDIAN_PRINTS_DIR"]
+fn capturas_do_seletor_de_paleta() {
+    use crate::theme::palette::Palette;
+    let dir = PathBuf::from(
+        std::env::var_os("RUSTIDIAN_PRINTS_DIR").expect("defina RUSTIDIAN_PRINTS_DIR"),
+    );
+    std::fs::create_dir_all(&dir).expect("pasta das capturas");
+    for dark in [false, true] {
+        let rotulo = if dark { "escuro" } else { "claro" };
+        let mut session = Session::open();
+        let ctx = session.app().ctx.clone();
+        session.app_mut().palette = Palette::ElpisGold;
+        crate::theme::palette::select(&ctx, Palette::ElpisGold);
+        let appearance = crate::theme::Appearance::from_dark(dark);
+        session.app_mut().appearance = appearance;
+        session.app_mut().dark = dark;
+        crate::theme::apply_appearance(&ctx, appearance);
+        session.command("Open settings");
+        session.wait_for(|app| app.dialog == Some(Dialog::Settings));
+        session.app_mut().settings_page = settings_ui::Page::Appearance;
+        session.settle();
+        let _ = session.harness.render();
+        session.settle();
+        let imagem = session.harness.render().expect("renderização com wgpu");
+        imagem
+            .save(dir.join(format!("seletor-de-paleta-elpis-{rotulo}.png")))
+            .expect("gravar o PNG");
+    }
+}
+
 // ---------------------------------------------------------------------------------------------
 // backlink-context
 // ---------------------------------------------------------------------------------------------

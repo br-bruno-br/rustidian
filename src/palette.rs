@@ -374,3 +374,31 @@ mod global_tests {
         assert!(read_global(base.path()).is_none());
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// O "Usar paleta" e o "Selecionada" de cada cartão são pintados no destaque da paleta sobre
+    /// o fundo da paleta (A17: o Elpis Gold parecia fraco). Texto pequeno pede 4,5:1.
+    #[test]
+    fn o_texto_do_cartao_da_paleta_tem_contraste_de_texto_em_todas_as_paletas() {
+        for paleta in [
+            Palette::Teal,
+            Palette::LoveSpace,
+            Palette::ElpisGold,
+            Palette::Signature,
+        ] {
+            for escuro in [false, true] {
+                let razao =
+                    crate::theme::contraste(paleta.accent(escuro), paleta.background(escuro));
+                assert!(
+                    razao >= 4.5,
+                    "{} {}: o texto do cartão só tem {razao:.2}:1",
+                    paleta.name(),
+                    if escuro { "escuro" } else { "claro" }
+                );
+            }
+        }
+    }
+}
