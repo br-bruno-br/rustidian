@@ -295,3 +295,21 @@ fn a9_com_a_tela_dividida_a_barra_de_status_e_uma_so() {
             .count();
     assert!(barras <= 1, "o modo da nota aparece uma vez ({barras})");
 }
+
+#[test]
+fn a9_o_total_de_notas_continua_no_rodape_depois_de_abrir_uma_nota() {
+    let mut session = Session::open();
+    assert!(session.has_label("3 notas"), "o cofre recém-aberto");
+    session.open_note("Second");
+    assert!(
+        session.has_label("3 notas"),
+        "abrir uma nota não tira o total do rodapé"
+    );
+    session.command("Dividir à direita");
+    session.settle();
+    assert!(
+        session.has_label("3 notas"),
+        "dividir a tela não tira o total do rodapé"
+    );
+    assert_eq!(quantos(&session, "3 notas"), 1, "o total aparece uma vez");
+}

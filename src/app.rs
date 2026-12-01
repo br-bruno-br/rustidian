@@ -9062,9 +9062,19 @@ impl NotesApp {
                         .tabs
                         .get(self.active)
                         .is_some_and(|tab| tab.document.dirty());
-                if !stale_saved {
-                    ui.label(RichText::new(&self.status).size(11.0).weak());
-                }
+                // Sem mensagem, o rodapé diz quantas notas o cofre tem: o aviso de quando o cofre
+                // abre saía ao abrir a primeira nota, e o total passava a não aparecer em lugar
+                // nenhum (pendência A9).
+                let notas;
+                let texto = if stale_saved || self.status.is_empty() {
+                    notas = self.vault.as_ref().map_or_else(String::new, |vault| {
+                        rustidian::i18n::contagem(vault.notes.len(), "nota", "notas")
+                    });
+                    &notas
+                } else {
+                    &self.status
+                };
+                ui.label(RichText::new(texto).size(11.0).weak());
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.add_space(theme::space::M);
                     self.sync_status_label(ui);
