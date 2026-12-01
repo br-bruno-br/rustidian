@@ -36,13 +36,14 @@ pub fn show(
             ui.spacing_mut().item_spacing.y = space::XS;
             match &*outcome {
                 Err(error) => {
-                    ui.colored_label(
-                        ui.visuals().error_fg_color,
-                        format!("{}: {error}", texto::INVALIDA),
+                    ui.label(
+                        egui::RichText::new(format!("{}: {error}", texto::INVALIDA))
+                            .small()
+                            .color(ui.visuals().error_fg_color),
                     );
                 }
                 Ok(list) if list.total == 0 => {
-                    ui.weak(texto::NENHUMA);
+                    ui.label(egui::RichText::new(texto::NENHUMA).small().weak());
                 }
                 Ok(list) => {
                     ui.label(
