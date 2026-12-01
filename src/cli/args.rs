@@ -3,7 +3,7 @@
 
 /// Texto de ajuda do `nota --ajuda`.
 pub const AJUDA: &str = "\
-nota: lê um cofre de notas em pasta (compatível com o Obsidian), sem tela e sem escrever nada.
+nota: lê e escreve num cofre de notas em pasta (compatível com o Obsidian), sem tela.
 
 Uso: nota <comando> [texto...] [opções]
 
@@ -16,6 +16,19 @@ Comandos:
   backlinks <nota>     quem linka para a nota, com a linha
   mencoes <nota>       menções sem link ao título ou apelido da nota
   consulta <expressão> as notas que casam com a expressão (a mesma linguagem de buscar)
+
+Escrita (só notas .md, dentro do cofre, fora das pastas ocultas; grava direto em --cofre):
+  criar <caminho>      cria a nota com o texto (--texto T ou stdin); falha se o arquivo já existe
+  editar <caminho> --versao <V>
+                       troca o texto inteiro, só se <V> (o campo \"versao\" de `nota ler --json`,
+                       o SHA-256 do arquivo) ainda for a versão do arquivo: senão sai com 3 (conflito),
+                       diz a versão atual e NÃO grava; leia de novo, refaça e envie com a versão nova
+  acrescentar <caminho>
+                       acrescenta o texto ao fim (com uma quebra de linha entre o que havia e o novo)
+                       e cria a nota se faltar; não pede versão
+                       O caminho sem extensão ganha .md; o texto vai até 1 MB; o CRLF ou LF do arquivo
+                       é mantido; a gravação é atômica (temporário na mesma pasta e rename). Com --json
+                       a saída tem caminho, versao, criada e bytes.
 
 Sincronização (o aparelho headless; a chave do cofre só fica na memória do serviço):
   conectar             primeiro pareamento: --servidor <URL> --token-arquivo <arquivo> [--aparelho <nome>];
@@ -40,17 +53,20 @@ HTTP somente leitura (para os outros aparelhos da Tailscale consultarem o cofre;
                        ferramentas buscar, ler, listar, backlinks e estado, só de leitura e com o
                        mesmo token. Para o Claude Code de outro aparelho:
                        claude mcp add --transport http rustidian http://IP:PORTA/mcp --header \"Authorization: Bearer <token>\"
-  http-token novo --nome <aparelho>
+  http-token novo --nome <aparelho> [--escrita]
                        gera o token deste aparelho e o mostra UMA vez; só o hash fica em
-                       http-tokens.json, na pasta de estado (--estado)
-  http-token listar    nomes e datas dos tokens (--json); nunca o hash
+                       http-tokens.json, na pasta de estado (--estado). Nasce SOMENTE LEITURA; com
+                       --escrita o token também usa as ferramentas criar, editar e acrescentar do
+                       MCP (as rotas /v1/* continuam só de leitura)
+  http-token listar    nomes, datas e se o token escreve (--json); nunca o hash
   http-token revogar --nome <aparelho>
                        apaga o token; o serviço deixa de aceitá-lo na hora
 
 MCP local, por stdio (sem token: é um processo local, sobre --cofre ou NOTA_COFRE):
-  mcp                  o mesmo servidor MCP de leitura, uma mensagem JSON-RPC por linha no stdin e
-                       no stdout (o stdout só tem JSON-RPC; avisos vão para o stderr). Para o Claude
-                       Code desta máquina: claude mcp add rustidian -- nota mcp --cofre <pasta>
+  mcp [--escrita]      o mesmo servidor MCP, uma mensagem JSON-RPC por linha no stdin e no stdout
+                       (o stdout só tem JSON-RPC; avisos vão para o stderr). Só lê, a menos que receba
+                       --escrita (aí também criar, editar e acrescentar). Para o Claude Code desta
+                       máquina: claude mcp add rustidian -- nota mcp --cofre <pasta> [--escrita]
 
 Opções:
   --cofre <pasta>      a pasta do cofre (ou a variável de ambiente NOTA_COFRE)
@@ -65,11 +81,15 @@ Opções:
   --aparelho <nome>    conectar: o nome deste aparelho nas cópias de conflito (padrão: o do computador)
   --http <IP:PORTA>    servico: liga o HTTP somente leitura (veja acima)
   --nome <aparelho>    http-token novo e revogar: o nome do aparelho dono do token
+  --texto <T>          criar, editar, acrescentar: o texto (sem ele, vem do stdin; até 1 MB)
+  --versao <V>         editar: a versão da nota que se leu (campo \"versao\" de `nota ler --json`)
+  --escrita            http-token novo e mcp: autoriza a escrita no cofre (sem ela, só leitura)
   --sem-foto           não lê nem grava a foto do índice (vale também no mcp)
   --verboso            mostra no stderr o que o índice fez (notas lidas e reaproveitadas)
   -h, --ajuda          esta ajuda
 
-Saída: 0 deu certo; 1 nada encontrado ou nota inexistente; 2 uso errado.
+Saída: 0 deu certo; 1 nada encontrado, nota inexistente, nota que já existe (criar) ou falha do disco;
+2 uso errado (caminho recusado, texto grande demais); 3 conflito (editar com versão velha: nada foi gravado).
 O índice fica na pasta de estado do app (a \"foto do índice\"), nunca dentro do cofre.
 ";
 
@@ -88,6 +108,9 @@ pub enum Comando {
     Estado,
     HttpToken,
     Mcp,
+    Criar,
+    Editar,
+    Acrescentar,
 }
 
 impl Comando {
@@ -102,6 +125,11 @@ impl Comando {
                 | Self::Estado
                 | Self::HttpToken
         )
+    }
+
+    /// Os comandos que escrevem no cofre (`escrita.rs`): não abrem o índice.
+    pub fn e_de_escrita(self) -> bool {
+        matches!(self, Self::Criar | Self::Editar | Self::Acrescentar)
     }
 
     fn de(nome: &str) -> Option<Self> {
@@ -119,6 +147,9 @@ impl Comando {
             "estado" => Self::Estado,
             "http-token" => Self::HttpToken,
             "mcp" => Self::Mcp,
+            "criar" => Self::Criar,
+            "editar" => Self::Editar,
+            "acrescentar" => Self::Acrescentar,
             _ => return None,
         })
     }
@@ -141,6 +172,12 @@ pub struct Opcoes {
     pub http: Option<std::net::SocketAddr>,
     /// `http-token`: o nome do aparelho.
     pub nome: Option<String>,
+    /// `criar`, `editar` e `acrescentar`: o texto, se veio por `--texto` (senão vem do stdin).
+    pub texto_novo: Option<String>,
+    /// `editar`: a versão da nota que se leu.
+    pub versao: Option<String>,
+    /// `http-token novo` e `mcp`: também escreve no cofre.
+    pub escrita: bool,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -197,6 +234,9 @@ pub fn interpretar(args: &[String]) -> Result<Pedido, String> {
             "--aparelho" => opcoes.aparelho = Some(valor(nome)?),
             "--http" => opcoes.http = Some(super::http::validar_endereco(&valor(nome)?)?),
             "--nome" => opcoes.nome = Some(valor(nome)?),
+            "--texto" => opcoes.texto_novo = Some(valor(nome)?),
+            "--versao" => opcoes.versao = Some(valor(nome)?),
+            "--escrita" => opcoes.escrita = true,
             "--cofre" => opcoes.cofre = Some(valor(nome)?),
             "--pasta" => opcoes.pasta = Some(valor(nome)?),
             "--tag" => opcoes.tag = Some(valor(nome)?),
@@ -222,6 +262,12 @@ pub fn interpretar(args: &[String]) -> Result<Pedido, String> {
     };
     let comando = Comando::de(nome).ok_or_else(|| format!("Comando desconhecido: {nome}."))?;
     let texto = texto.join(" ").trim().to_owned();
+    if (opcoes.texto_novo.is_some() || opcoes.versao.is_some()) && !comando.e_de_escrita() {
+        return Err("--texto e --versao só valem para criar, editar e acrescentar.".into());
+    }
+    if opcoes.escrita && !matches!(comando, Comando::HttpToken | Comando::Mcp) {
+        return Err("--escrita só vale para http-token novo e para mcp.".into());
+    }
     if comando == Comando::HttpToken {
         return http_token(texto, opcoes);
     }
@@ -233,6 +279,9 @@ pub fn interpretar(args: &[String]) -> Result<Pedido, String> {
     }
     if opcoes.nome.is_some() {
         return Err("--nome só vale para o comando http-token.".into());
+    }
+    if comando.e_de_escrita() {
+        return escrita(comando, nome, texto, opcoes);
     }
     if comando.e_de_sincronizacao() {
         if !texto.is_empty() {
@@ -288,15 +337,68 @@ pub fn interpretar(args: &[String]) -> Result<Pedido, String> {
     })
 }
 
-/// `nota mcp`: sem texto e só com `--cofre` e `--sem-foto` (o stdout é só do protocolo).
+/// `nota criar|editar|acrescentar <caminho>`: o texto livre é o caminho; o texto da nota vem de
+/// `--texto` ou do stdin.
+fn escrita(
+    comando: Comando,
+    nome: &str,
+    caminho: String,
+    opcoes: Opcoes,
+) -> Result<Pedido, String> {
+    if caminho.is_empty() {
+        return Err(format!("O comando {nome} precisa do caminho da nota."));
+    }
+    if opcoes.estado.is_some()
+        || opcoes.servidor.is_some()
+        || opcoes.token_arquivo.is_some()
+        || opcoes.aparelho.is_some()
+        || opcoes.pasta.is_some()
+        || opcoes.tag.is_some()
+        || opcoes.limite.is_some()
+    {
+        return Err(format!(
+            "O comando {nome} só aceita --cofre, --texto, --json{}.",
+            if comando == Comando::Editar {
+                " e --versao"
+            } else {
+                ""
+            }
+        ));
+    }
+    match (comando, opcoes.versao.as_deref().map(str::trim)) {
+        (Comando::Editar, None | Some("")) => {
+            return Err(
+                "O comando editar precisa de --versao <versão>: o campo \"versao\" de `nota ler --json`."
+                    .into(),
+            );
+        }
+        (Comando::Editar, Some(_)) => {}
+        (_, Some(_)) => {
+            return Err(format!(
+                "--versao só vale para o comando editar, não {nome}."
+            ));
+        }
+        (_, None) => {}
+    }
+    Ok(Pedido::Executar {
+        comando,
+        texto: caminho,
+        opcoes,
+    })
+}
+
+/// `nota mcp`: sem texto e só com `--cofre`, `--sem-foto` e `--escrita` (o stdout é só do protocolo).
 fn mcp(texto: String, opcoes: Opcoes) -> Result<Pedido, String> {
     let so_as_dele = Opcoes {
         cofre: opcoes.cofre.clone(),
         sem_foto: opcoes.sem_foto,
+        escrita: opcoes.escrita,
         ..Opcoes::default()
     };
     if !texto.is_empty() || so_as_dele != opcoes {
-        return Err("O comando mcp não recebe texto e só aceita --cofre e --sem-foto.".into());
+        return Err(
+            "O comando mcp não recebe texto e só aceita --cofre, --sem-foto e --escrita.".into(),
+        );
     }
     Ok(Pedido::Executar {
         comando: Comando::Mcp,
@@ -315,10 +417,16 @@ fn http_token(sub: String, opcoes: Opcoes) -> Result<Pedido, String> {
                     "O comando http-token {sub} precisa de --nome <aparelho>."
                 ));
             }
+            if sub == "revogar" && opcoes.escrita {
+                return Err("--escrita só vale para http-token novo.".into());
+            }
         }
         "listar" => {
             if opcoes.nome.is_some() {
                 return Err("http-token listar não recebe --nome.".into());
+            }
+            if opcoes.escrita {
+                return Err("--escrita só vale para http-token novo.".into());
             }
         }
         _ => {

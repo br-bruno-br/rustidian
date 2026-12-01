@@ -37,6 +37,23 @@ pub fn frase_do_stdin() -> Result<String, String> {
     Ok(linha)
 }
 
+/// Lê o stdin inteiro como o texto de uma nota (`nota criar|editar|acrescentar` sem `--texto`),
+/// até `maior + 1` bytes: um byte a mais que o limite basta para quem chamou recusar o texto
+/// sem a memória crescer. Num terminal avisa que espera o texto e o fim (Ctrl+D).
+pub fn texto_do_stdin(maior: usize) -> Result<Vec<u8>, String> {
+    use std::io::Read;
+    if std::io::stdin().is_terminal() {
+        eprintln!("nota: digite o texto e termine com Ctrl+D (ou use --texto).");
+    }
+    let mut bytes = Vec::new();
+    std::io::stdin()
+        .lock()
+        .take(maior as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| format!("Não foi possível ler o texto do stdin: {e}"))?;
+    Ok(bytes)
+}
+
 /// Desliga o eco do terminal enquanto existir; religa ao ser largado.
 struct SemEco(bool);
 

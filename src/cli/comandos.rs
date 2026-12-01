@@ -8,6 +8,9 @@
 //! | `backlinks` | `Vault::backlink_mentions`                                            |
 //! | `mencoes`   | `Vault::unlinked_mentions` (`unlinked::spans`)                        |
 //! | `consulta`  | `Vault::query` (`query::Query`)                                       |
+//!
+//! Estes comandos só leem. A escrita (`criar`, `editar`, `acrescentar`) mora em `escrita.rs`;
+//! `ler --json` devolve a `versao` (SHA-256 dos bytes) que o `editar` pede de volta.
 
 use super::{Comando, Falha, Opcoes};
 use crate::{
@@ -61,8 +64,11 @@ pub(super) fn executar(
         | Comando::Trancar
         | Comando::Estado
         | Comando::HttpToken
-        | Comando::Mcp => Err(Falha::Uso(
-            "Este comando é da sincronização e não lê o índice do cofre.".into(),
+        | Comando::Mcp
+        | Comando::Criar
+        | Comando::Editar
+        | Comando::Acrescentar => Err(Falha::Uso(
+            "Este comando não lê o índice do cofre (é da sincronização ou da escrita).".into(),
         )),
     }
 }
@@ -143,6 +149,8 @@ fn ler(vault: &Vault, pedido: &str, json: bool) -> Result<String, Falha> {
         || json!({ "caminho": slashed(&caminho), "titulo": documento.title(), "tags": [], "apelidos": [] }),
         dados_da_nota,
     );
+    // O SHA-256 dos bytes do arquivo: o `editar` só grava se a versão ainda for esta.
+    dados["versao"] = Value::String(super::escrita::versao_de(documento.text.as_bytes()));
     dados["texto"] = Value::String(documento.text);
     Ok(format!("{dados}\n"))
 }

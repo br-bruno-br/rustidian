@@ -1,7 +1,7 @@
-//! `nota`: lê um cofre de notas em pasta e o mantém em sincronia (H1 e H2), sem tela. Veja `nota --ajuda`.
+//! `nota`: lê e escreve num cofre de notas em pasta e o mantém em sincronia (H1 a H4), sem tela. Veja `nota --ajuda`.
 //!
 //! Compila com `--no-default-features`. O trabalho está em `rustidian::cli`; aqui só se escreve
-//! o que ele devolveu e se sai com o código dele (0, 1 ou 2).
+//! o que ele devolveu e se sai com o código dele (0, 1, 2 ou 3: conflito do `editar`).
 use std::io::Write;
 
 fn main() {

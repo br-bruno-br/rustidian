@@ -4,8 +4,9 @@
 //! sem imprimir nada: o binário (`src/bin/nota.rs`) só escreve e sai, e o HTTP (H3a) e o MCP (H3b)
 //! chamam os mesmos comandos. Os textos são em pt-BR, direto no código.
 //!
-//! Códigos de saída: 0 deu certo; 1 nada encontrado, nota inexistente ou falha da sincronização;
-//! 2 uso errado.
+//! Códigos de saída: 0 deu certo; 1 nada encontrado, nota inexistente, nota que já existe
+//! (`criar`), falha do disco ou da sincronização; 2 uso errado (caminho recusado, texto grande
+//! demais...); 3 conflito (`editar` com uma versão que já não é a do arquivo: nada foi gravado).
 //!
 //! **Leitura (H1)**: buscar, ler, listar, backlinks, menções e consulta. O índice é o do app:
 //! `Vault::open_with_photo` com a foto do índice na pasta de estado (`paths::state_file`), a
@@ -21,14 +22,23 @@
 //! - Em disco, fora do cofre (`estado.rs`): `sync.json`, `sync.redb` e `controle.json` (0600).
 //!   Só na memória (`segredos.rs`): a chave K, o token e, por um instante, a frase.
 //!
+//! **Escrita (H4)** (`escrita.rs`): `nota criar|editar|acrescentar <caminho> [--texto T | stdin]`
+//! gravam direto no `--cofre`, e as mesmas três operações são as ferramentas de escrita do MCP.
+//! Só notas `.md` dentro do cofre (nada de `..`, caminho absoluto ou pasta oculta), até 1 MB por
+//! texto, gravação atômica e o CRLF/LF do arquivo mantido. `ler --json` devolve a `versao` (SHA-256
+//! dos bytes) e o `editar` só grava se ela ainda valer; senão sai com 3, diz a versão atual e NÃO
+//! grava. Quem tem o conflito lê de novo, refaz a edição e manda com a versão nova. A permissão do
+//! MCP é por token (`nota http-token novo --nome X --escrita`; sem `--escrita` o token só lê) e,
+//! no stdio, por `nota mcp --escrita`. As rotas `/v1/*` continuam só GET.
+//!
 //! **HTTP somente leitura (H3a)**: `nota servico --http <IP:PORTA>` (`http.rs`) deixa os outros
 //! aparelhos da Tailscale consultarem o cofre (`/v1/estado`, `buscar`, `ler`, `listar`,
 //! `backlinks`), com um token por aparelho (`nota http-token novo|listar|revogar`,
 //! `tokens_http.rs`). Só o IP da Tailscale ou o loopback; nunca destrava, tranca nem escreve.
 //!
-//! **MCP somente leitura (H3b)** (`mcp.rs`): o Claude de outro aparelho consulta o cofre pelas
-//! ferramentas `buscar`, `ler`, `listar`, `backlinks` e `estado` (as mesmas rotas do HTTP, sem
-//! escrita; criar e editar vêm na H4).
+//! **MCP (H3b e H4)** (`mcp.rs`): o Claude de outro aparelho consulta o cofre pelas ferramentas
+//! `buscar`, `ler`, `listar`, `backlinks` e `estado` (as mesmas rotas do HTTP, somente leitura) e,
+//! com permissão de escrita, também `criar`, `editar` e `acrescentar`.
 //! - **Pelo HTTP**: `POST /mcp` no mesmo servidor do `--http` (JSON-RPC 2.0 em `application/json`, sem
 //!   SSE), com o mesmo token Bearer e o mesmo freio de 429. Qualquer `Origin` é recusado (403).
 //!   Para registrar no Claude Code do outro aparelho (a Tailscale já cifra o caminho), com o IP da
@@ -37,10 +47,11 @@
 //!   (o nome vem antes das opções `--header`, que aceitam vários valores).
 //! - **Por stdio**: `nota mcp --cofre <pasta>` fala o mesmo protocolo, uma mensagem JSON por linha no
 //!   stdin e no stdout, sobre o cofre local e sem token (é um processo local). Registro:
-//!   `claude mcp add rustidian -- nota mcp --cofre /caminho/do/cofre`
+//!   `claude mcp add rustidian -- nota mcp --cofre /caminho/do/cofre` (só lê; com `--escrita` no fim
+//!   também escreve)
 //!
 //! Exemplo completo de unidade do systemd (token por `LoadCredentialEncrypted`, endurecimento,
-//! `Restart=on-failure`, `MemoryMax`): `packaging/headless/nota.service`. Depois de cada início:
+//! `Restart=on-failure`, `MemoryMax`, `--http`): `packaging/headless/nota.service`. Depois de cada início:
 //! `nota destravar --cofre <cofre> --estado <pasta>`.
 
 mod args;
@@ -48,6 +59,7 @@ mod comandos;
 mod conectar;
 pub mod controle;
 pub mod entrada;
+pub mod escrita;
 pub mod estado;
 pub mod http;
 mod mcp;
@@ -147,7 +159,13 @@ pub fn executar_com(
     };
     if comando == Comando::Mcp {
         // O `nota mcp` fala pelo stdin e pelo stdout, e não devolve texto no fim.
-        return mcp::executar_stdio(&cofre, opcoes.sem_foto);
+        return mcp::executar_stdio(&cofre, opcoes.sem_foto, opcoes.escrita);
+    }
+    if comando.e_de_escrita() {
+        // Escrever não precisa do índice: vai direto ao arquivo.
+        return escrita::executar_cli(comando, &texto, &opcoes, &cofre, &|| {
+            entrada::texto_do_stdin(escrita::MAIOR_TEXTO)
+        });
     }
     let foto = if opcoes.sem_foto {
         IndexPhoto::Off

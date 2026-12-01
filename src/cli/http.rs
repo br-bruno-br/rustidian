@@ -1,7 +1,8 @@
-//! O HTTP somente leitura do `nota servico` (H3a do plano headless): outros aparelhos da Tailscale
-//! consultam o cofre do HP. Só leitura: nada daqui escreve no cofre, destrava, tranca nem
-//! sincroniza (a frase só entra pelo canal de controle local, em `controle.rs`). O MCP é da H3b e a
-//! escrita, da H4.
+//! O HTTP do `nota servico` (H3a do plano headless): outros aparelhos da Tailscale consultam o
+//! cofre do HP. As rotas `/v1/*` são só de leitura e só GET: nada nelas escreve no cofre, destrava,
+//! tranca nem sincroniza (a frase só entra pelo canal de controle local, em `controle.rs`). A
+//! ÚNICA escrita remota é pelo `POST /mcp` (H3b e H4), e só para um token criado com `--escrita`
+//! (`tokens_http.rs`); o conteúdo e as regras dela estão em `escrita.rs`.
 //!
 //! - **Endereço** (`--http IP:PORTA`): só o IPv4 da Tailscale (`100.64.0.0/10`), o IPv6 dela
 //!   (`fd7a:115c:a1e0::/48`) ou o loopback (para teste). `0.0.0.0`, `::` e qualquer outro são
@@ -171,7 +172,8 @@ impl Tentativas {
 
 /// O que as consultas precisam, sem rede nem token: o cofre, o índice aberto e de onde vem o estado.
 /// O HTTP (`/v1/*` e `/mcp`) e o `nota mcp` por stdio usam o mesmo `Nucleo`, então a busca, a leitura
-/// e a recusa de caminho fora do cofre são sempre as mesmas.
+/// e a recusa de caminho fora do cofre são sempre as mesmas. As ferramentas de escrita do MCP
+/// também passam por ele: gravam em `cofre()` e depois soltam o índice (`invalidar_indice`).
 pub(super) struct Nucleo {
     cofre: PathBuf,
     foto: IndexPhoto,
@@ -560,6 +562,7 @@ fn tratar(interno: &Interno, pedido: &Pedido, ip: IpAddr, agora: Instant) -> Res
         Some(token) => interno.tokens.conferir(token),
         None => Ok(None),
     };
+    let escrita = matches!(&dono, Ok(Some(acesso)) if acesso.escrita);
     match dono {
         Err(_) => {
             return Resposta::erro(500, "O arquivo de tokens do serviço está com problema.");
@@ -581,7 +584,7 @@ fn tratar(interno: &Interno, pedido: &Pedido, ip: IpAddr, agora: Instant) -> Res
     }
     let caminho = pedido.alvo.split('?').next().unwrap_or_default();
     if caminho == "/mcp" {
-        return tratar_mcp(interno, pedido);
+        return tratar_mcp(interno, pedido, escrita);
     }
     if pedido.metodo != "GET" {
         return Resposta::erro(405, "Só GET: este servidor é somente leitura.").com("Allow", "GET");
@@ -590,8 +593,9 @@ fn tratar(interno: &Interno, pedido: &Pedido, ip: IpAddr, agora: Instant) -> Res
 }
 
 /// `POST /mcp`: o transporte "Streamable HTTP" do MCP, só com resposta `application/json` (sem SSE).
-/// Já passou pela autenticação e pelo freio de falhas.
-fn tratar_mcp(interno: &Interno, pedido: &Pedido) -> Resposta {
+/// Já passou pela autenticação e pelo freio de falhas; `escrita` diz se o token pode usar as
+/// ferramentas que escrevem no cofre.
+fn tratar_mcp(interno: &Interno, pedido: &Pedido, escrita: bool) -> Resposta {
     // Um navegador sempre manda Origin; clientes de linha de comando, não. Recusa qualquer um
     // (proteção contra DNS rebinding).
     if pedido.origem {
@@ -609,7 +613,7 @@ fn tratar_mcp(interno: &Interno, pedido: &Pedido) -> Resposta {
     if !json {
         return Resposta::erro(415, "O corpo precisa ser application/json.");
     }
-    match mcp::tratar(&pedido.corpo, &interno.nucleo) {
+    match mcp::tratar(&pedido.corpo, &interno.nucleo, escrita) {
         mcp::Retorno::Nenhum => Resposta::json(202, String::new()),
         mcp::Retorno::Resposta(corpo) => Resposta::json(200, corpo),
         mcp::Retorno::Invalida(corpo) => Resposta::json(400, corpo),
@@ -635,6 +639,17 @@ impl Nucleo {
             fonte,
             vault: Mutex::new(None),
         }
+    }
+
+    /// A pasta do cofre (onde a escrita do MCP grava).
+    pub(super) fn cofre(&self) -> &std::path::Path {
+        &self.cofre
+    }
+
+    /// Solta o índice em memória: depois de uma escrita, o pedido seguinte já vê a nota nova (o
+    /// índice só se renovaria depois de `VALIDADE_DO_INDICE`).
+    pub(super) fn invalidar_indice(&self) {
+        *self.vault.lock().unwrap_or_else(PoisonError::into_inner) = None;
     }
 
     /// As rotas de leitura, pelo caminho (`/v1/buscar`...) e os parâmetros já decodificados. O

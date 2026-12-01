@@ -102,23 +102,29 @@ fn servico(
     Ok(String::new())
 }
 
-/// `nota http-token novo|listar|revogar`: os tokens do HTTP somente leitura (`tokens_http.rs`).
-/// O token novo vai para o stdout (e só para lá); o aviso, para o stderr.
+/// `nota http-token novo|listar|revogar`: os tokens do HTTP (`tokens_http.rs`). O token novo vai
+/// para o stdout (e só para lá); o aviso, para o stderr. Nasce somente leitura; `--escrita` o deixa
+/// usar as ferramentas de escrita do MCP.
 fn http_token(estado: &Estado, sub: &str, opcoes: &Opcoes) -> Result<String, String> {
     let tokens = Tokens::em(estado);
     let nome = opcoes.nome.as_deref().unwrap_or_default();
     match sub {
         "novo" => {
-            let token = tokens.novo(nome)?;
+            let token = tokens.novo(nome, opcoes.escrita)?;
             eprintln!(
-                "nota: token do aparelho \"{}\" criado. Ele aparece só desta vez e só o hash fica em {}; entregue-o ao aparelho agora (Authorization: Bearer <token>).",
+                "nota: token do aparelho \"{}\" criado ({}). Ele aparece só desta vez e só o hash fica em {}; entregue-o ao aparelho agora (Authorization: Bearer <token>).",
                 nome.trim(),
+                if opcoes.escrita {
+                    "leitura e escrita: o MCP pode criar, editar e acrescentar notas"
+                } else {
+                    "somente leitura"
+                },
                 estado.http_tokens.display()
             );
             if opcoes.json {
                 Ok(format!(
                     "{}\n",
-                    serde_json::json!({ "nome": nome.trim(), "token": token })
+                    serde_json::json!({ "nome": nome.trim(), "token": token, "escrita": opcoes.escrita })
                 ))
             } else {
                 Ok(format!("{token}\n"))
@@ -143,7 +149,18 @@ fn http_token(estado: &Estado, sub: &str, opcoes: &Opcoes) -> Result<String, Str
             }
             Ok(lista
                 .iter()
-                .map(|token| format!("{}  (criado em {})\n", token.nome, token.criado))
+                .map(|token| {
+                    format!(
+                        "{}  (criado em {})  {}\n",
+                        token.nome,
+                        token.criado,
+                        if token.escrita {
+                            "leitura e escrita"
+                        } else {
+                            "somente leitura"
+                        }
+                    )
+                })
                 .collect())
         }
     }

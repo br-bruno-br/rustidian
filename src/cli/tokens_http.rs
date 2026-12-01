@@ -1,10 +1,13 @@
-//! Os tokens do HTTP somente leitura (H3a): um por aparelho, em `http-tokens.json` na pasta de
-//! estado (0600 no Linux).
+//! Os tokens do HTTP (H3a): um por aparelho, em `http-tokens.json` na pasta de estado (0600 no
+//! Linux).
 //!
 //! - `nota http-token novo --nome <aparelho>` gera um token de 32 bytes do gerador do sistema,
-//!   em base64url com o prefixo `nht_`, e o imprime UMA vez. No disco ficam só o nome, a data e o
-//!   SHA-256 do token: com o arquivo na mão ninguém consegue usar o servidor.
-//! - `nota http-token listar` mostra nome e data, nunca o hash.
+//!   em base64url com o prefixo `nht_`, e o imprime UMA vez. No disco ficam só o nome, a data, o
+//!   SHA-256 do token e se ele escreve: com o arquivo na mão ninguém consegue usar o servidor.
+//! - **Permissão (H4)**: o token nasce SOMENTE LEITURA. Com `--escrita` ele também pode usar as
+//!   ferramentas `criar`, `editar` e `acrescentar` do MCP. O campo `escrita` do arquivo é
+//!   opcional: um `http-tokens.json` antigo, sem o campo, vale como somente leitura.
+//! - `nota http-token listar` mostra nome, data e se escreve, nunca o hash.
 //! - `nota http-token revogar --nome <aparelho>` apaga o registro; o servidor relê o arquivo a
 //!   cada pedido, então a revogação vale na hora.
 //!
@@ -32,6 +35,9 @@ struct Registro {
     hash: String,
     /// Quando foi emitido (hora local).
     criado: String,
+    /// Se o token pode usar as ferramentas de escrita do MCP. Ausente (arquivo antigo): não pode.
+    #[serde(default)]
+    escrita: bool,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -45,6 +51,14 @@ struct Arquivo {
 pub struct InfoToken {
     pub nome: String,
     pub criado: String,
+    pub escrita: bool,
+}
+
+/// De quem é um token confirmado e o que ele pode.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Acesso {
+    pub nome: String,
+    pub escrita: bool,
 }
 
 /// O arquivo de tokens. Não guarda nada na memória: cada chamada lê o arquivo de novo.
@@ -107,8 +121,9 @@ impl Tokens {
         })
     }
 
-    /// Emite um token para `nome` e o devolve (a única vez que ele existe em claro).
-    pub fn novo(&self, nome: &str) -> Result<String, String> {
+    /// Emite um token para `nome` e o devolve (a única vez que ele existe em claro). Com `escrita`
+    /// ele também pode escrever no cofre pelo MCP.
+    pub fn novo(&self, nome: &str, escrita: bool) -> Result<String, String> {
         let nome = nome_valido(nome)?;
         let mut arquivo = self.ler()?;
         if arquivo
@@ -129,6 +144,7 @@ impl Tokens {
             nome,
             hash: hash(&token),
             criado: chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
+            escrita,
         });
         self.gravar(&arquivo)?;
         Ok(token)
@@ -142,6 +158,7 @@ impl Tokens {
             .map(|registro| InfoToken {
                 nome: registro.nome,
                 criado: registro.criado,
+                escrita: registro.escrita,
             })
             .collect())
     }
@@ -159,14 +176,17 @@ impl Tokens {
         self.gravar(&arquivo)
     }
 
-    /// O nome do aparelho dono de `token`, ou `None`. Compara o hash com TODOS os registros, em
+    /// O dono de `token` e a permissão dele, ou `None`. Compara o hash com TODOS os registros, em
     /// tempo constante, sem parar no primeiro que casa.
-    pub fn conferir(&self, token: &str) -> Result<Option<String>, String> {
+    pub fn conferir(&self, token: &str) -> Result<Option<Acesso>, String> {
         let procurado = hash(token);
         let mut dono = None;
         for registro in self.ler()?.tokens {
             if iguais(&registro.hash, &procurado) && dono.is_none() {
-                dono = Some(registro.nome);
+                dono = Some(Acesso {
+                    nome: registro.nome,
+                    escrita: registro.escrita,
+                });
             }
         }
         Ok(dono)
@@ -194,12 +214,18 @@ mod testes {
     #[test]
     fn emitir_conferir_e_revogar() {
         let (_pasta, tokens) = tokens();
-        let token = tokens.novo("celular").unwrap();
+        let token = tokens.novo("celular", false).unwrap();
         assert!(token.starts_with("nht_") && token.len() >= 47, "{token}");
-        assert_eq!(tokens.conferir(&token).unwrap().as_deref(), Some("celular"));
+        assert_eq!(
+            tokens.conferir(&token).unwrap(),
+            Some(Acesso {
+                nome: "celular".into(),
+                escrita: false
+            })
+        );
         assert_eq!(tokens.conferir("nht_outro").unwrap(), None);
         assert_eq!(tokens.conferir("").unwrap(), None);
-        assert_ne!(tokens.novo("tablet").unwrap(), token);
+        assert_ne!(tokens.novo("tablet", false).unwrap(), token);
         assert_eq!(tokens.listar().unwrap().len(), 2);
         tokens.revogar("Celular").unwrap();
         assert_eq!(tokens.conferir(&token).unwrap(), None);
@@ -207,13 +233,51 @@ mod testes {
     }
 
     #[test]
+    fn a_permissao_de_escrita_fica_no_arquivo_e_o_arquivo_antigo_so_le() {
+        let (pasta, tokens) = tokens();
+        let antigo = "nht_antigo";
+        std::fs::write(
+            pasta.path().join("http-tokens.json"),
+            format!(
+                r#"{{"tokens":[{{"nome":"velho","hash":"{}","criado":"2026-11-01 10:00:00"}}]}}"#,
+                hash(antigo)
+            ),
+        )
+        .unwrap();
+        let escritor = tokens.novo("escritor", true).unwrap();
+        let leitor = tokens.novo("leitor", false).unwrap();
+        let escreve = |token: &str| tokens.conferir(token).unwrap().unwrap().escrita;
+        assert!(!escreve(antigo));
+        assert!(!escreve(&leitor));
+        assert!(escreve(&escritor));
+        let lista = tokens.listar().unwrap();
+        let escritas: Vec<(&str, bool)> = lista
+            .iter()
+            .map(|info| (info.nome.as_str(), info.escrita))
+            .collect();
+        assert_eq!(
+            escritas,
+            [("velho", false), ("escritor", true), ("leitor", false)]
+        );
+        // Regravar o arquivo (por um token novo ou uma revogação) não muda a permissão dos outros.
+        tokens.revogar("leitor").unwrap();
+        assert!(escreve(&escritor));
+        assert!(!escreve(antigo));
+    }
+
+    #[test]
     fn nomes_ruins_e_repetidos_sao_recusados() {
         let (_pasta, tokens) = tokens();
         for ruim in ["", "   ", "a\nb", &"x".repeat(65)] {
-            assert!(tokens.novo(ruim).is_err(), "{ruim:?}");
+            assert!(tokens.novo(ruim, false).is_err(), "{ruim:?}");
         }
-        tokens.novo("celular").unwrap();
-        assert!(tokens.novo(" CELULAR ").unwrap_err().contains("Já existe"));
+        tokens.novo("celular", false).unwrap();
+        assert!(
+            tokens
+                .novo(" CELULAR ", true)
+                .unwrap_err()
+                .contains("Já existe")
+        );
     }
 
     #[test]
@@ -224,6 +288,9 @@ mod testes {
         std::fs::write(pasta.path().join("http-tokens.json"), "lixo").unwrap();
         assert!(tokens.listar().unwrap_err().contains("danificado"));
         assert!(tokens.conferir("x").is_err());
-        assert!(tokens.novo("a").is_err(), "não sobrescreve um arquivo ruim");
+        assert!(
+            tokens.novo("a", false).is_err(),
+            "não sobrescreve um arquivo ruim"
+        );
     }
 }
