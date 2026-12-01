@@ -22,9 +22,9 @@ Para cada item, o fluxo é o da `/orquestra`:
 | A2 | Tabela no modo fonte: alinhar ao sair, Tab célula a célula, CSV colado sem tab, colar coluna, números à direita na Leitura (`PLANO.md:117`, `UXS:51`) | tabela | M | pendente |
 | A3 | Item 4 dez: rolagem automática ao arrastar a seleção (reproduzir o defeito antes) | editor (`editor_ui.rs`) | M | feito (7318a86) |
 | A4 | Quebra de tarefa longa sem recuo no editor ao vivo (`UXD:108,234,262`) | editor | M | pendente |
-| A5 | Listas numeradas sem recuo (`UXD:37,235,311`) | editor | P | pendente |
-| A6 | `---` do front matter aparecendo na pré-visualização (`UXD:34,235`); conferir antes | editor | P | pendente |
-| A7 | Link quebrado volta para baixo da caixa de seleção (`UXD:38`); conferir antes | editor | P | pendente |
+| A5 | Listas numeradas sem recuo (`UXD:37,235,311`) | editor | P | feito (só no ao vivo; a leitura já alinhava) |
+| A6 | `---` do front matter aparecendo na pré-visualização (`UXD:34,235`); conferir antes | editor | P | já resolvido (teste `a6_o_front_matter_nao_aparece_na_leitura_nem_na_pre_visualizacao_ao_vivo`) |
+| A7 | Link quebrado volta para baixo da caixa de seleção (`UXD:38`); conferir antes | editor | P | feito (era a tarefa longa que quebra a linha no ao vivo; recuo pendurado no epaint do projeto; a A4 é o mesmo defeito) |
 | A8 | Vários cursores: "3 cursores" na barra de status; a 3ª ocorrência com outra cor (`UXS:10,37`, `UXD:57,119`) | editor | P | pendente |
 | A9 | Alt+Enter só nas sugestões do `[[`; barra de status repetida em cada painel; "N notas" some (`UXD:298`) | editor | P | pendente |
 | A10 | Limites do multicursor: Enter, ↑/↓ sem coluna, `[[` e pares, Ctrl+A/Z/B/I, IME, Ctrl+Alt+↑/↓ (`PLANO.md:118`) | editor | G | pendente |
