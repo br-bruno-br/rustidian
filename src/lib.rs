@@ -13,6 +13,7 @@ pub mod canvas_section;
 pub mod cli;
 pub mod commands;
 pub mod editor;
+pub mod excalidraw;
 pub mod export;
 pub mod folding;
 pub mod graph;
