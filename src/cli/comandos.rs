@@ -60,7 +60,8 @@ pub(super) fn executar(
         | Comando::Destravar
         | Comando::Trancar
         | Comando::Estado
-        | Comando::HttpToken => Err(Falha::Uso(
+        | Comando::HttpToken
+        | Comando::Mcp => Err(Falha::Uso(
             "Este comando é da sincronização e não lê o índice do cofre.".into(),
         )),
     }

@@ -29,19 +29,28 @@ Sincronização (o aparelho headless; a chave do cofre só fica na memória do s
   trancar              o serviço esquece a chave e para de sincronizar
   estado               trancado ou destravado, último ciclo, erros, conflitos e número de notas (--json)
 
-HTTP somente leitura (para os outros aparelhos da Tailscale consultarem o cofre; o MCP e a escrita vêm depois):
+HTTP somente leitura (para os outros aparelhos da Tailscale consultarem o cofre; a escrita vem depois):
   servico --http <IP:PORTA>
                        liga o HTTP dentro do serviço. Só o IP da Tailscale deste computador
                        (100.64.0.0/10 ou fd7a:115c:a1e0::/48) ou 127.0.0.1/::1; 0.0.0.0 e :: são
                        recusados. Rotas GET, em JSON, com \"Authorization: Bearer <token>\":
                        /v1/estado, /v1/buscar?q=&limite=, /v1/ler?caminho=, /v1/listar?pasta=&tag=&limite=,
                        /v1/backlinks?caminho=&limite=. Funciona com o serviço trancado.
+                       Também POST /mcp: o servidor MCP (JSON-RPC 2.0 em application/json) com as
+                       ferramentas buscar, ler, listar, backlinks e estado, só de leitura e com o
+                       mesmo token. Para o Claude Code de outro aparelho:
+                       claude mcp add --transport http rustidian http://IP:PORTA/mcp --header \"Authorization: Bearer <token>\"
   http-token novo --nome <aparelho>
                        gera o token deste aparelho e o mostra UMA vez; só o hash fica em
                        http-tokens.json, na pasta de estado (--estado)
   http-token listar    nomes e datas dos tokens (--json); nunca o hash
   http-token revogar --nome <aparelho>
                        apaga o token; o serviço deixa de aceitá-lo na hora
+
+MCP local, por stdio (sem token: é um processo local, sobre --cofre ou NOTA_COFRE):
+  mcp                  o mesmo servidor MCP de leitura, uma mensagem JSON-RPC por linha no stdin e
+                       no stdout (o stdout só tem JSON-RPC; avisos vão para o stderr). Para o Claude
+                       Code desta máquina: claude mcp add rustidian -- nota mcp --cofre <pasta>
 
 Opções:
   --cofre <pasta>      a pasta do cofre (ou a variável de ambiente NOTA_COFRE)
@@ -56,7 +65,7 @@ Opções:
   --aparelho <nome>    conectar: o nome deste aparelho nas cópias de conflito (padrão: o do computador)
   --http <IP:PORTA>    servico: liga o HTTP somente leitura (veja acima)
   --nome <aparelho>    http-token novo e revogar: o nome do aparelho dono do token
-  --sem-foto           não lê nem grava a foto do índice
+  --sem-foto           não lê nem grava a foto do índice (vale também no mcp)
   --verboso            mostra no stderr o que o índice fez (notas lidas e reaproveitadas)
   -h, --ajuda          esta ajuda
 
@@ -78,6 +87,7 @@ pub enum Comando {
     Trancar,
     Estado,
     HttpToken,
+    Mcp,
 }
 
 impl Comando {
@@ -108,6 +118,7 @@ impl Comando {
             "trancar" => Self::Trancar,
             "estado" => Self::Estado,
             "http-token" => Self::HttpToken,
+            "mcp" => Self::Mcp,
             _ => return None,
         })
     }
@@ -214,6 +225,9 @@ pub fn interpretar(args: &[String]) -> Result<Pedido, String> {
     if comando == Comando::HttpToken {
         return http_token(texto, opcoes);
     }
+    if comando == Comando::Mcp {
+        return mcp(texto, opcoes);
+    }
     if opcoes.http.is_some() && comando != Comando::Servico {
         return Err("--http só vale para o comando servico.".into());
     }
@@ -269,6 +283,23 @@ pub fn interpretar(args: &[String]) -> Result<Pedido, String> {
     }
     Ok(Pedido::Executar {
         comando,
+        texto,
+        opcoes,
+    })
+}
+
+/// `nota mcp`: sem texto e só com `--cofre` e `--sem-foto` (o stdout é só do protocolo).
+fn mcp(texto: String, opcoes: Opcoes) -> Result<Pedido, String> {
+    let so_as_dele = Opcoes {
+        cofre: opcoes.cofre.clone(),
+        sem_foto: opcoes.sem_foto,
+        ..Opcoes::default()
+    };
+    if !texto.is_empty() || so_as_dele != opcoes {
+        return Err("O comando mcp não recebe texto e só aceita --cofre e --sem-foto.".into());
+    }
+    Ok(Pedido::Executar {
+        comando: Comando::Mcp,
         texto,
         opcoes,
     })

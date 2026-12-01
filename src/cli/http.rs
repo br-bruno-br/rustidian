@@ -31,6 +31,7 @@ use serde_json::json;
 
 use super::comandos;
 use super::estado::Estado;
+use super::mcp;
 use super::servico::EstadoServico;
 use super::tokens_http::Tokens;
 use super::{Comando, Falha, Opcoes};
@@ -326,13 +327,16 @@ impl Resposta {
 fn razao(codigo: u16) -> &'static str {
     match codigo {
         200 => "OK",
+        202 => "Accepted",
         400 => "Bad Request",
         401 => "Unauthorized",
+        403 => "Forbidden",
         404 => "Not Found",
         405 => "Method Not Allowed",
         408 => "Request Timeout",
         413 => "Content Too Large",
         414 => "URI Too Long",
+        415 => "Unsupported Media Type",
         429 => "Too Many Requests",
         431 => "Request Header Fields Too Large",
         503 => "Service Unavailable",
@@ -341,8 +345,14 @@ fn razao(codigo: u16) -> &'static str {
 }
 
 fn escrever(conexao: &mut TcpStream, resposta: &Resposta, com_corpo: bool) {
+    // Sem corpo (o 202 do MCP) não há o que tipar.
+    let tipo = if resposta.corpo.is_empty() {
+        ""
+    } else {
+        "Content-Type: application/json; charset=utf-8\r\n"
+    };
     let mut bruto = format!(
-        "HTTP/1.1 {} {}\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: {}\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n",
+        "HTTP/1.1 {} {}\r\n{tipo}Content-Length: {}\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n",
         resposta.codigo,
         razao(resposta.codigo),
         resposta.corpo.len()
@@ -379,6 +389,11 @@ struct Pedido {
     metodo: String,
     alvo: String,
     token: Option<String>,
+    /// Veio um cabeçalho `Origin` (de um navegador): o `/mcp` recusa qualquer um.
+    origem: bool,
+    tipo: Option<String>,
+    /// O corpo, só do POST (os outros métodos o descartam).
+    corpo: Vec<u8>,
 }
 
 fn atender(interno: &Interno, mut conexao: TcpStream, ip: IpAddr) {
@@ -442,18 +457,32 @@ fn ler_pedido(conexao: &mut TcpStream) -> Result<Pedido, Resposta> {
             "Corpo grande demais (o limite é 64 KB).",
         ));
     }
-    // Um corpo pequeno (o GET não deveria ter) é lido e jogado fora, para fechar sem RST.
-    let mut falta = corpo.saturating_sub((lido.len() - tamanho_da_cabeca) as u64);
-    while falta > 0 {
+    // O corpo é lido até o fim: o do POST fica no pedido e o dos outros métodos (que não deveriam
+    // ter) é jogado fora, para fechar sem RST. Cabe em 64 KB, então a memória é pequena.
+    let mut pedido = pedido;
+    let mut lido_do_corpo = lido[tamanho_da_cabeca..].to_vec();
+    let mut falhou: Option<Resposta> = None;
+    while (lido_do_corpo.len() as u64) < corpo {
         let resta = fim.saturating_duration_since(Instant::now());
         if resta.is_zero() {
+            falhou = Some(Resposta::erro(408, "O pedido demorou demais."));
             break;
         }
         let _ = conexao.set_read_timeout(Some(resta));
         match conexao.read(&mut bloco) {
-            Ok(0) | Err(_) => break,
-            Ok(n) => falta = falta.saturating_sub(n as u64),
+            Ok(0) | Err(_) => {
+                falhou = Some(Resposta::erro(400, "Corpo incompleto."));
+                break;
+            }
+            Ok(n) => lido_do_corpo.extend_from_slice(&bloco[..n]),
         }
+    }
+    if pedido.metodo == "POST" {
+        if let Some(resposta) = falhou {
+            return Err(resposta);
+        }
+        lido_do_corpo.truncate(corpo as usize);
+        pedido.corpo = lido_do_corpo;
     }
     Ok(pedido)
 }
@@ -471,6 +500,8 @@ fn extrair(analise: &httparse::Request) -> Result<(Pedido, u64), Resposta> {
         return Err(Resposta::erro(414, "URL grande demais (o limite é 8 KB)."));
     }
     let mut token = None;
+    let mut origem = false;
+    let mut tipo = None;
     let mut corpo = 0u64;
     for cabecalho in analise.headers.iter() {
         let nome = cabecalho.name;
@@ -483,6 +514,12 @@ fn extrair(analise: &httparse::Request) -> Result<(Pedido, u64), Resposta> {
                 .ok_or_else(|| Resposta::erro(400, "Content-Length inválido."))?;
         } else if nome.eq_ignore_ascii_case("authorization") && token.is_none() {
             token = bearer(cabecalho.value);
+        } else if nome.eq_ignore_ascii_case("origin") {
+            origem = true;
+        } else if nome.eq_ignore_ascii_case("content-type") && tipo.is_none() {
+            tipo = std::str::from_utf8(cabecalho.value)
+                .ok()
+                .map(|valor| valor.trim().to_owned());
         }
     }
     Ok((
@@ -490,6 +527,9 @@ fn extrair(analise: &httparse::Request) -> Result<(Pedido, u64), Resposta> {
             metodo: metodo.to_owned(),
             alvo: alvo.to_owned(),
             token,
+            origem,
+            tipo,
+            corpo: Vec::new(),
         },
         corpo,
     ))
@@ -539,10 +579,41 @@ fn tratar(interno: &Interno, pedido: &Pedido, ip: IpAddr, agora: Instant) -> Res
             .unwrap_or_else(PoisonError::into_inner)
             .acertou(ip),
     }
+    let caminho = pedido.alvo.split('?').next().unwrap_or_default();
+    if caminho == "/mcp" {
+        return tratar_mcp(interno, pedido);
+    }
     if pedido.metodo != "GET" {
         return Resposta::erro(405, "Só GET: este servidor é somente leitura.").com("Allow", "GET");
     }
     rotear(&interno.nucleo, &pedido.alvo)
+}
+
+/// `POST /mcp`: o transporte "Streamable HTTP" do MCP, só com resposta `application/json` (sem SSE).
+/// Já passou pela autenticação e pelo freio de falhas.
+fn tratar_mcp(interno: &Interno, pedido: &Pedido) -> Resposta {
+    // Um navegador sempre manda Origin; clientes de linha de comando, não. Recusa qualquer um
+    // (proteção contra DNS rebinding).
+    if pedido.origem {
+        return Resposta::erro(403, "O MCP não aceita pedidos com o cabeçalho Origin.");
+    }
+    if pedido.metodo != "POST" {
+        return Resposta::erro(405, "O /mcp só aceita POST: não há fluxo do servidor.")
+            .com("Allow", "POST");
+    }
+    let json = pedido.tipo.as_deref().is_some_and(|tipo| {
+        tipo.split(';')
+            .next()
+            .is_some_and(|mime| mime.trim().eq_ignore_ascii_case("application/json"))
+    });
+    if !json {
+        return Resposta::erro(415, "O corpo precisa ser application/json.");
+    }
+    match mcp::tratar(&pedido.corpo, &interno.nucleo) {
+        mcp::Retorno::Nenhum => Resposta::json(202, String::new()),
+        mcp::Retorno::Resposta(corpo) => Resposta::json(200, corpo),
+        mcp::Retorno::Invalida(corpo) => Resposta::json(400, corpo),
+    }
 }
 
 fn rotear(nucleo: &Nucleo, alvo: &str) -> Resposta {

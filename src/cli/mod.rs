@@ -1,8 +1,8 @@
 //! O `nota`: um CLI sobre um cofre em pasta, sem tela (H1 e H2 do plano headless).
 //!
 //! `executar` recebe os argumentos e devolve o código de saída e os textos de stdout e stderr,
-//! sem imprimir nada: o binário (`src/bin/nota.rs`) só escreve e sai, e o HTTP (H3a) e, depois, o MCP
-//! (H3b) chamam os mesmos comandos. Os textos são em pt-BR, direto no código.
+//! sem imprimir nada: o binário (`src/bin/nota.rs`) só escreve e sai, e o HTTP (H3a) e o MCP (H3b)
+//! chamam os mesmos comandos. Os textos são em pt-BR, direto no código.
 //!
 //! Códigos de saída: 0 deu certo; 1 nada encontrado, nota inexistente ou falha da sincronização;
 //! 2 uso errado.
@@ -26,6 +26,19 @@
 //! `backlinks`), com um token por aparelho (`nota http-token novo|listar|revogar`,
 //! `tokens_http.rs`). Só o IP da Tailscale ou o loopback; nunca destrava, tranca nem escreve.
 //!
+//! **MCP somente leitura (H3b)** (`mcp.rs`): o Claude de outro aparelho consulta o cofre pelas
+//! ferramentas `buscar`, `ler`, `listar`, `backlinks` e `estado` (as mesmas rotas do HTTP, sem
+//! escrita; criar e editar vêm na H4).
+//! - **Pelo HTTP**: `POST /mcp` no mesmo servidor do `--http` (JSON-RPC 2.0 em `application/json`, sem
+//!   SSE), com o mesmo token Bearer e o mesmo freio de 429. Qualquer `Origin` é recusado (403).
+//!   Para registrar no Claude Code do outro aparelho (a Tailscale já cifra o caminho), com o IP da
+//!   Tailscale do HP e um token de `nota http-token novo --nome <aparelho>`:
+//!   `claude mcp add --transport http rustidian http://100.x.y.z:8081/mcp --header "Authorization: Bearer nht_..."`
+//!   (o nome vem antes das opções `--header`, que aceitam vários valores).
+//! - **Por stdio**: `nota mcp --cofre <pasta>` fala o mesmo protocolo, uma mensagem JSON por linha no
+//!   stdin e no stdout, sobre o cofre local e sem token (é um processo local). Registro:
+//!   `claude mcp add rustidian -- nota mcp --cofre /caminho/do/cofre`
+//!
 //! Exemplo completo de unidade do systemd (token por `LoadCredentialEncrypted`, endurecimento,
 //! `Restart=on-failure`, `MemoryMax`): `packaging/headless/nota.service`. Depois de cada início:
 //! `nota destravar --cofre <cofre> --estado <pasta>`.
@@ -37,6 +50,7 @@ pub mod controle;
 pub mod entrada;
 pub mod estado;
 pub mod http;
+mod mcp;
 pub mod segredos;
 pub mod servico;
 pub mod sinal;
@@ -131,6 +145,10 @@ pub fn executar_com(
     else {
         return uso_errado("Informe o cofre com --cofre <pasta> ou com a variável NOTA_COFRE.");
     };
+    if comando == Comando::Mcp {
+        // O `nota mcp` fala pelo stdin e pelo stdout, e não devolve texto no fim.
+        return mcp::executar_stdio(&cofre, opcoes.sem_foto);
+    }
     let foto = if opcoes.sem_foto {
         IndexPhoto::Off
     } else {
