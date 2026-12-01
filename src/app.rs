@@ -7996,11 +7996,20 @@ impl NotesApp {
             "Toggle left sidebar" => self.show_left = !self.show_left,
             "Toggle right sidebar" => self.show_right = !self.show_right,
             rustidian::commands::TOGGLE_FOCUS_MODE => self.set_focus_mode(!self.focus_mode),
+            // Sem atalho: só pela paleta de comandos. Troca claro e escuro e mantém a paleta de
+            // cores; grava como o seletor das Configurações (a sessão na hora e o app inteiro).
             "Switch appearance" => {
-                self.dark = !self.dark;
+                let (dark, appearance) = (self.dark, self.appearance);
+                self.dark = !dark;
                 self.appearance = theme::Appearance::from_dark(self.dark);
-                theme::palette::remember_appearance(self.appearance);
                 theme::apply(ctx, self.dark);
+                if let Err(error) = self.write_session() {
+                    (self.dark, self.appearance) = (dark, appearance);
+                    theme::apply_appearance(ctx, appearance);
+                    self.error = Some(format!("As configurações não foram salvas: {error}"));
+                } else {
+                    theme::palette::remember_appearance(self.appearance);
+                }
             }
             "Refresh vault" => {
                 if let Some(vault) = &self.vault {

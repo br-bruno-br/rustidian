@@ -2379,6 +2379,85 @@ fn aparencia_clara_e_escura_alternam_e_ficam_gravadas() {
     );
 }
 
+#[test]
+fn alternar_tema_na_paleta_grava_na_hora_e_respeita_a_paleta_escolhida() {
+    use crate::theme::palette::Palette;
+    let mut session = Session::open();
+    session.open_note("Second");
+    let ctx = session.app().ctx.clone();
+    // Elpis Gold, a paleta escolhida nas Configurações: o comando troca só claro e escuro.
+    session.app_mut().palette = Palette::ElpisGold;
+    crate::theme::palette::select(&ctx, Palette::ElpisGold);
+    let inicio = crate::theme::Appearance::Light;
+    session.app_mut().appearance = inicio;
+    session.app_mut().dark = false;
+    crate::theme::apply_appearance(&ctx, inicio);
+    session.settle();
+
+    session.command("Switch appearance");
+    // Sem chamar `write_session`: o seletor das Configurações grava ao trocar, o comando também.
+    assert_eq!(session.app().appearance, crate::theme::Appearance::Dark);
+    assert_eq!(saved_state(&session)["dark"], true);
+    assert!(session.app().palette == Palette::ElpisGold);
+    assert_eq!(
+        ctx.style_of(egui::Theme::Dark).visuals.hyperlink_color,
+        Palette::ElpisGold.accent(true),
+        "o destaque do escuro da paleta Elpis Gold, não o do teal"
+    );
+
+    session.command("Switch appearance");
+    assert_eq!(session.app().appearance, crate::theme::Appearance::Light);
+    assert_eq!(saved_state(&session)["dark"], false);
+    assert!(session.app().palette == Palette::ElpisGold);
+    assert_eq!(
+        ctx.style_of(egui::Theme::Light).visuals.hyperlink_color,
+        Palette::ElpisGold.accent(false)
+    );
+    // O app guarda a escolha para todos os cofres; devolve o padrão ao fim.
+    crate::theme::palette::remember_appearance(crate::theme::Appearance::System);
+}
+
+/// Grava a paleta de comandos com "tema" digitado e o app depois de alternar, no Elpis Gold, em
+/// `RUSTIDIAN_PRINTS_DIR`.
+#[test]
+#[ignore = "UX: grava as capturas do comando de alternar o tema; precisa de RUSTIDIAN_PRINTS_DIR"]
+fn capturas_do_alternar_tema() {
+    use crate::theme::palette::Palette;
+    let dir = PathBuf::from(
+        std::env::var_os("RUSTIDIAN_PRINTS_DIR").expect("defina RUSTIDIAN_PRINTS_DIR"),
+    );
+    std::fs::create_dir_all(&dir).expect("pasta das capturas");
+    let gravar = |session: &mut Session, nome: &str| {
+        session.settle();
+        let _ = session.harness.render();
+        session.settle();
+        let imagem = session.harness.render().expect("renderização com wgpu");
+        imagem.save(dir.join(nome)).expect("gravar o PNG");
+    };
+    for inicio_escuro in [false, true] {
+        let mut session = Session::open();
+        session.open_note("Second");
+        let ctx = session.app().ctx.clone();
+        session.app_mut().palette = Palette::ElpisGold;
+        crate::theme::palette::select(&ctx, Palette::ElpisGold);
+        let aparencia = crate::theme::Appearance::from_dark(inicio_escuro);
+        session.app_mut().appearance = aparencia;
+        session.app_mut().dark = inicio_escuro;
+        crate::theme::apply_appearance(&ctx, aparencia);
+        let (de, para) = if inicio_escuro {
+            ("escuro", "claro")
+        } else {
+            ("claro", "escuro")
+        };
+        session.key(CTRL, egui::Key::P);
+        session.type_text("tema");
+        gravar(&mut session, &format!("alternar-tema-paleta-{de}.png"));
+        session.key(egui::Modifiers::NONE, egui::Key::Enter);
+        gravar(&mut session, &format!("alternar-tema-depois-{para}.png"));
+    }
+    crate::theme::palette::remember_appearance(crate::theme::Appearance::System);
+}
+
 // ---------------------------------------------------------------------------------------------
 // backlink-context
 // ---------------------------------------------------------------------------------------------
