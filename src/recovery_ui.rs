@@ -154,6 +154,7 @@ fn texto_da_linha(
             max_rows: 2,
             break_anywhere: true,
             overflow_character: Some('…'),
+            hang: 0.0,
         },
         ..Default::default()
     };

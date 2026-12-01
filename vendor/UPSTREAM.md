@@ -43,6 +43,11 @@ Local corrections after reproducing failures:
   cannot open (empty, noise, an old `.fon`, a wrong collection index), and a file it opens
   but cannot draw (e.g. cut short) leaves its glyphs blank. The app checks once, when a
   font is chosen, and falls back to the bundled font (`patches/font-data-check.patch`).
+- Hanging indent for wrapped rows (`LayoutJob::hang_anchors`, `TextWrapping::hang`): in a
+  paragraph that holds an anchor, the rows after the first start where the anchor's glyph
+  starts on the unwrapped first row and wrap one hang earlier. The Live preview anchors a
+  task's text so a long task wraps under its text, not under its checkbox
+  (`patches/hanging-indent.patch`).
 
 Application tests exercise glyph counts, original Unicode, mark ownership,
 mixed-row end carets, real selection painting and the paragraph base direction.

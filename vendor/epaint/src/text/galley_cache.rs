@@ -178,6 +178,7 @@ impl GalleyCache {
                 },
                 round_output_to_gui: job.round_output_to_gui,
                 keep_trailing_whitespace: job.keep_trailing_whitespace,
+                hang_anchors: Vec::new(),
             };
 
             // Add overlapping sections:
@@ -270,20 +271,27 @@ impl GalleyCache {
                     paragraphs: Vec::new(),
                     galleys: Vec::new(),
                     indents: Vec::new(),
+                    hangs: Vec::new(),
                 },
             );
         };
         let job = Arc::new(job);
+        // Rustidian: where each paragraph's hanging indent anchors (see `LayoutJob::hang_anchors`).
+        let hangs: Vec<Option<usize>> = new
+            .iter()
+            .map(|paragraph| hang_glyph(&job, paragraph))
+            .collect();
         let previous = previous
             .filter(|previous| {
                 !previous.paragraphs.is_empty()
                     && previous.paragraphs.len() == previous.galleys.len()
                     && same_settings(&previous.job, &job)
             })
-            .map(|previous| (&*previous.job, &previous.paragraphs, &previous.galleys, &previous.indents));
-        let (prefix, suffix) = previous.as_ref().map_or((0, 0), |(old_job, old, _, old_indents)| {
+            .map(|previous| (&*previous.job, &previous.paragraphs, &previous.galleys, &previous.indents, &previous.hangs));
+        let (prefix, suffix) = previous.as_ref().map_or((0, 0), |(old_job, old, _, old_indents, old_hangs)| {
             let same = |i: usize, j: usize| paragraph_eq(old_job, &old[i], &job, &new[j])
-                && old_indents.get(i).copied().unwrap_or(0.0) == indents.get(j).copied().unwrap_or(0.0);
+                && old_indents.get(i).copied().unwrap_or(0.0) == indents.get(j).copied().unwrap_or(0.0)
+                && old_hangs.get(i).copied().flatten() == hangs.get(j).copied().flatten();
             let prefix = (0..old.len().min(new.len()))
                 .take_while(|&i| same(i, i))
                 .count();
@@ -294,7 +302,7 @@ impl GalleyCache {
         });
         let mut child_galleys = Vec::with_capacity(new.len());
         for (index, paragraph) in new.iter().enumerate() {
-            if let Some((_, old, old_galleys, _)) = &previous
+            if let Some((_, old, old_galleys, _, _)) = &previous
                 && let Some(old_index) = if index < prefix {
                     Some(index)
                 } else if index >= new.len() - suffix {
@@ -313,11 +321,40 @@ impl GalleyCache {
             if let Some(first) = paragraph_job.sections.first_mut() {
                 first.leading_space -= first.leading_space.min(indent);
             }
+            // Rustidian: a hanging indent starts the rows after the first where
+            // the glyph number `hang_glyph` of the unwrapped first row starts.
+            let hang = hangs
+                .get(index)
+                .copied()
+                .flatten()
+                .map_or(0.0, |hang_glyph| {
+                    let mut probe = paragraph_job.clone();
+                    probe.wrap.max_width = f32::INFINITY;
+                    let galley = layout(fonts, pixels_per_point, Arc::new(probe));
+                    galley.rows.first().and_then(|placed| {
+                        placed.row.glyphs.get(hang_glyph).map(|glyph| placed.pos.x + glyph.pos.x)
+                    })
+                    .unwrap_or(0.0)
+                })
+                .clamp(0.0, (job.wrap.max_width - 1.0).max(0.0));
+            paragraph_job.wrap.hang = hang;
             let mut galley = layout(
                 fonts,
                 pixels_per_point,
                 Arc::new(paragraph_job),
             );
+            if hang > 0.0 {
+                // An empty last row (after a final newline) has nothing to hang.
+                for placed in galley.rows.iter_mut().skip(1) {
+                    if !placed.row.glyphs.is_empty() {
+                        placed.pos.x += hang;
+                    }
+                }
+                if galley.rows.len() > 1 {
+                    let bounds = galley.mesh_bounds;
+                    galley.mesh_bounds = bounds.union(bounds.translate(crate::vec2(hang, 0.0)));
+                }
+            }
             if indent > 0.0 {
                 for row in &mut galley.rows { row.pos.x += indent; }
                 galley.rect.max.x += indent;
@@ -338,6 +375,7 @@ impl GalleyCache {
                 paragraphs: new,
                 galleys: child_galleys,
                 indents: indents.to_vec(),
+                hangs: hangs.to_vec(),
             },
         )
     }
@@ -359,6 +397,7 @@ pub struct ParagraphLayout {
     paragraphs: Vec<Paragraph>,
     galleys: Vec<Arc<Galley>>,
     indents: Vec<f32>,
+    hangs: Vec<Option<usize>>,
 }
 
 impl ParagraphLayout {
@@ -466,6 +505,15 @@ fn paragraph_eq(a_job: &LayoutJob, a: &Paragraph, b_job: &LayoutJob, b: &Paragra
             .all(|(x, y)| relative_section(x, a) == relative_section(y, b))
 }
 
+/// Rustidian: the glyph number, inside `paragraph`, of the first of the job's
+/// `hang_anchors` that falls in it.
+fn hang_glyph(job: &LayoutJob, paragraph: &Paragraph) -> Option<usize> {
+    let anchors = &job.hang_anchors;
+    let first = anchors.partition_point(|anchor| *anchor < paragraph.start);
+    let anchor = *anchors.get(first)?;
+    (anchor < paragraph.end).then(|| job.text[paragraph.start..anchor].chars().count())
+}
+
 /// The sub-job `layout_each_paragraph_individually` builds for one paragraph.
 fn paragraph_job(
     job: &LayoutJob,
@@ -500,6 +548,7 @@ fn paragraph_job(
         },
         round_output_to_gui: job.round_output_to_gui,
         keep_trailing_whitespace: job.keep_trailing_whitespace,
+        hang_anchors: Vec::new(),
     }
 }
 

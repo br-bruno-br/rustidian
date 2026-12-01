@@ -16,6 +16,8 @@ const MARCADORES_E_NUMEROS: &str =
 
 const FRONT_MATTER: &str = "---\ntags: [exemplo]\n---\n";
 
+const TAREFA_LONGA: &str = "- [ ] Conferir os preços da vitrine nova com a Maria e depois ver o [[Tabela de preços]] inteiro, para ninguém refazer o mesmo trabalho, nem esquecer nenhum item da lista que ficou combinada na reunião de segunda, com as fotos novas, as caixas e o texto final do banner da loja\n";
+
 impl Session {
     /// O layout do último quadro do editor e a posição dele na tela.
     fn layout_do_editor(&self) -> (Arc<egui::Galley>, egui::Pos2) {
@@ -123,6 +125,40 @@ fn a6_o_front_matter_nao_aparece_na_leitura_nem_na_pre_visualizacao_ao_vivo() {
         }
     }
     assert!(conferidas > 0, "o layout tem trechos do front matter");
+}
+
+#[test]
+fn a7_a_linha_quebrada_da_tarefa_volta_para_baixo_do_texto_e_nao_da_caixa() {
+    let session = Session::ao_vivo("Tarefa", TAREFA_LONGA);
+    let (galley, _) = session.layout_do_editor();
+    assert!(
+        galley.rows.len() >= 2,
+        "a tarefa longa quebra em mais de uma linha ({} linha)",
+        galley.rows.len()
+    );
+    let texto = galley.text();
+    let primeira = indice_do(texto, "Conferir");
+    let (linha, glifo) = linha_do_caractere(&galley, primeira);
+    assert_eq!(linha, 0);
+    let x_texto = x_do_glifo(&galley, 0, glifo);
+    // A última linha, vazia (depois da quebra de linha final), não tem glifo.
+    let continuacoes: Vec<usize> = (1..galley.rows.len())
+        .filter(|linha| !galley.rows[*linha].glyphs.is_empty())
+        .collect();
+    assert!(
+        !continuacoes.is_empty(),
+        "a tarefa longa tem linhas seguintes"
+    );
+    for continuacao in continuacoes {
+        let x = x_do_glifo(&galley, continuacao, 0);
+        assert!(
+            (x - x_texto).abs() < 1.0,
+            "a linha {continuacao} começa em x={x}, o texto da tarefa em x={x_texto}"
+        );
+    }
+    // O cursor na linha vazia depois da quebra final fica na margem, não no recuo da tarefa.
+    let ultima = galley.rows.last().expect("o layout tem linhas");
+    assert!(ultima.glyphs.is_empty() && ultima.pos.x < 1.0);
 }
 
 #[test]

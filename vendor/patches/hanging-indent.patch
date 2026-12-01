@@ -1,0 +1,241 @@
+diff --git a/epaint/src/text/galley_cache.rs b/epaint/src/text/galley_cache.rs
+index 167ff08..cbb67a1 100644
+--- a/epaint/src/text/galley_cache.rs
++++ b/epaint/src/text/galley_cache.rs
+@@ -178,6 +178,7 @@ impl GalleyCache {
+                 },
+                 round_output_to_gui: job.round_output_to_gui,
+                 keep_trailing_whitespace: job.keep_trailing_whitespace,
++                hang_anchors: Vec::new(),
+             };
+ 
+             // Add overlapping sections:
+@@ -270,20 +271,27 @@ impl GalleyCache {
+                     paragraphs: Vec::new(),
+                     galleys: Vec::new(),
+                     indents: Vec::new(),
++                    hangs: Vec::new(),
+                 },
+             );
+         };
+         let job = Arc::new(job);
++        // Rustidian: where each paragraph's hanging indent anchors (see `LayoutJob::hang_anchors`).
++        let hangs: Vec<Option<usize>> = new
++            .iter()
++            .map(|paragraph| hang_glyph(&job, paragraph))
++            .collect();
+         let previous = previous
+             .filter(|previous| {
+                 !previous.paragraphs.is_empty()
+                     && previous.paragraphs.len() == previous.galleys.len()
+                     && same_settings(&previous.job, &job)
+             })
+-            .map(|previous| (&*previous.job, &previous.paragraphs, &previous.galleys, &previous.indents));
+-        let (prefix, suffix) = previous.as_ref().map_or((0, 0), |(old_job, old, _, old_indents)| {
++            .map(|previous| (&*previous.job, &previous.paragraphs, &previous.galleys, &previous.indents, &previous.hangs));
++        let (prefix, suffix) = previous.as_ref().map_or((0, 0), |(old_job, old, _, old_indents, old_hangs)| {
+             let same = |i: usize, j: usize| paragraph_eq(old_job, &old[i], &job, &new[j])
+-                && old_indents.get(i).copied().unwrap_or(0.0) == indents.get(j).copied().unwrap_or(0.0);
++                && old_indents.get(i).copied().unwrap_or(0.0) == indents.get(j).copied().unwrap_or(0.0)
++                && old_hangs.get(i).copied().flatten() == hangs.get(j).copied().flatten();
+             let prefix = (0..old.len().min(new.len()))
+                 .take_while(|&i| same(i, i))
+                 .count();
+@@ -294,7 +302,7 @@ impl GalleyCache {
+         });
+         let mut child_galleys = Vec::with_capacity(new.len());
+         for (index, paragraph) in new.iter().enumerate() {
+-            if let Some((_, old, old_galleys, _)) = &previous
++            if let Some((_, old, old_galleys, _, _)) = &previous
+                 && let Some(old_index) = if index < prefix {
+                     Some(index)
+                 } else if index >= new.len() - suffix {
+@@ -313,11 +321,40 @@ impl GalleyCache {
+             if let Some(first) = paragraph_job.sections.first_mut() {
+                 first.leading_space -= first.leading_space.min(indent);
+             }
++            // Rustidian: a hanging indent starts the rows after the first where
++            // the glyph number `hang_glyph` of the unwrapped first row starts.
++            let hang = hangs
++                .get(index)
++                .copied()
++                .flatten()
++                .map_or(0.0, |hang_glyph| {
++                    let mut probe = paragraph_job.clone();
++                    probe.wrap.max_width = f32::INFINITY;
++                    let galley = layout(fonts, pixels_per_point, Arc::new(probe));
++                    galley.rows.first().and_then(|placed| {
++                        placed.row.glyphs.get(hang_glyph).map(|glyph| placed.pos.x + glyph.pos.x)
++                    })
++                    .unwrap_or(0.0)
++                })
++                .clamp(0.0, (job.wrap.max_width - 1.0).max(0.0));
++            paragraph_job.wrap.hang = hang;
+             let mut galley = layout(
+                 fonts,
+                 pixels_per_point,
+                 Arc::new(paragraph_job),
+             );
++            if hang > 0.0 {
++                // An empty last row (after a final newline) has nothing to hang.
++                for placed in galley.rows.iter_mut().skip(1) {
++                    if !placed.row.glyphs.is_empty() {
++                        placed.pos.x += hang;
++                    }
++                }
++                if galley.rows.len() > 1 {
++                    let bounds = galley.mesh_bounds;
++                    galley.mesh_bounds = bounds.union(bounds.translate(crate::vec2(hang, 0.0)));
++                }
++            }
+             if indent > 0.0 {
+                 for row in &mut galley.rows { row.pos.x += indent; }
+                 galley.rect.max.x += indent;
+@@ -338,6 +375,7 @@ impl GalleyCache {
+                 paragraphs: new,
+                 galleys: child_galleys,
+                 indents: indents.to_vec(),
++                hangs: hangs.to_vec(),
+             },
+         )
+     }
+@@ -359,6 +397,7 @@ pub struct ParagraphLayout {
+     paragraphs: Vec<Paragraph>,
+     galleys: Vec<Arc<Galley>>,
+     indents: Vec<f32>,
++    hangs: Vec<Option<usize>>,
+ }
+ 
+ impl ParagraphLayout {
+@@ -466,6 +505,15 @@ fn paragraph_eq(a_job: &LayoutJob, a: &Paragraph, b_job: &LayoutJob, b: &Paragra
+             .all(|(x, y)| relative_section(x, a) == relative_section(y, b))
+ }
+ 
++/// Rustidian: the glyph number, inside `paragraph`, of the first of the job's
++/// `hang_anchors` that falls in it.
++fn hang_glyph(job: &LayoutJob, paragraph: &Paragraph) -> Option<usize> {
++    let anchors = &job.hang_anchors;
++    let first = anchors.partition_point(|anchor| *anchor < paragraph.start);
++    let anchor = *anchors.get(first)?;
++    (anchor < paragraph.end).then(|| job.text[paragraph.start..anchor].chars().count())
++}
++
+ /// The sub-job `layout_each_paragraph_individually` builds for one paragraph.
+ fn paragraph_job(
+     job: &LayoutJob,
+@@ -500,6 +548,7 @@ fn paragraph_job(
+         },
+         round_output_to_gui: job.round_output_to_gui,
+         keep_trailing_whitespace: job.keep_trailing_whitespace,
++        hang_anchors: Vec::new(),
+     }
+ }
+ 
+diff --git a/epaint/src/text/text_layout.rs b/epaint/src/text/text_layout.rs
+index cd62194..9c7563d 100644
+--- a/epaint/src/text/text_layout.rs
++++ b/epaint/src/text/text_layout.rs
+@@ -904,6 +904,9 @@ fn line_break(
+     elided: &mut bool,
+ ) {
+     let wrap_width = job.effective_wrap_width();
++    // Rustidian: rows after the first of this paragraph start `hang` further right.
++    let first_row = out_rows.len();
++    let hang = job.wrap.hang.max(0.0);
+ 
+     // Keeps track of good places to insert row break if we exceed `wrap_width`.
+     let mut row_break_candidates = RowBreakCandidates::default();
+@@ -919,8 +922,13 @@ fn line_break(
+         }
+ 
+         let potential_row_width = paragraph.glyphs[i].max_x() - row_start_x;
++        let row_width = if out_rows.len() > first_row {
++            (wrap_width - hang).max(1.0)
++        } else {
++            wrap_width
++        };
+ 
+-        if wrap_width < potential_row_width {
++        if row_width < potential_row_width {
+             // Row break:
+ 
+             if first_row_indentation > 0.0
+diff --git a/epaint/src/text/text_layout_types.rs b/epaint/src/text/text_layout_types.rs
+index 285fedc..0a28700 100644
+--- a/epaint/src/text/text_layout_types.rs
++++ b/epaint/src/text/text_layout_types.rs
+@@ -94,6 +94,14 @@ pub struct LayoutJob {
+     /// If `true`, trailing whitespace is included in the row width used for alignment.
+     /// This is desirable for text editors where the user expects to see their spaces.
+     pub keep_trailing_whitespace: bool,
++
++    /// Rustidian: byte offsets into [`Self::text`], in ascending order, where a hanging
++    /// indent anchors. In the paragraph that holds an anchor, the rows after the first
++    /// start where the glyph at the anchor starts on the unwrapped first row, and wrap
++    /// one hang earlier. Only paragraphs laid out one by one
++    /// (`FontsView::layout_job_incremental`) honour it. The Live preview anchors a task's
++    /// text so a long task wraps under its text, not under its checkbox.
++    pub hang_anchors: Vec<usize>,
+ }
+ 
+ impl Default for LayoutJob {
+@@ -109,6 +117,7 @@ impl Default for LayoutJob {
+             justify: false,
+             round_output_to_gui: true,
+             keep_trailing_whitespace: false,
++            hang_anchors: Vec::new(),
+         }
+     }
+ }
+@@ -317,6 +326,7 @@ impl core::hash::Hash for LayoutJob {
+             justify,
+             round_output_to_gui,
+             keep_trailing_whitespace,
++            hang_anchors,
+         } = self;
+ 
+         text.hash(state);
+@@ -328,6 +338,7 @@ impl core::hash::Hash for LayoutJob {
+         justify.hash(state);
+         round_output_to_gui.hash(state);
+         keep_trailing_whitespace.hash(state);
++        hang_anchors.hash(state);
+     }
+ }
+ 
+@@ -660,6 +671,13 @@ pub struct TextWrapping {
+     ///
+     /// If not set, no character will be used (but the text will still be elided).
+     pub overflow_character: Option<char>,
++
++    /// Rustidian: how far every row after the first one starts from the left
++    /// edge (a hanging indent). Rows after the first wrap at `max_width - hang`,
++    /// and `FontsView::layout_job_incremental_hanging` shifts them by `hang`.
++    ///
++    /// Default value: `0.0`.
++    pub hang: f32,
+ }
+ 
+ impl core::hash::Hash for TextWrapping {
+@@ -670,11 +688,13 @@ impl core::hash::Hash for TextWrapping {
+             max_rows,
+             break_anywhere,
+             overflow_character,
++            hang,
+         } = self;
+         emath::OrderedFloat(*max_width).hash(state);
+         max_rows.hash(state);
+         break_anywhere.hash(state);
+         overflow_character.hash(state);
++        emath::OrderedFloat(*hang).hash(state);
+     }
+ }
+ 
+@@ -685,6 +705,7 @@ impl Default for TextWrapping {
+             max_rows: usize::MAX,
+             break_anywhere: false,
+             overflow_character: Some('…'),
++            hang: 0.0,
+         }
+     }
+ }

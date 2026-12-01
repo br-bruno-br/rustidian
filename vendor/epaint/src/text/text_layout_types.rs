@@ -94,6 +94,14 @@ pub struct LayoutJob {
     /// If `true`, trailing whitespace is included in the row width used for alignment.
     /// This is desirable for text editors where the user expects to see their spaces.
     pub keep_trailing_whitespace: bool,
+
+    /// Rustidian: byte offsets into [`Self::text`], in ascending order, where a hanging
+    /// indent anchors. In the paragraph that holds an anchor, the rows after the first
+    /// start where the glyph at the anchor starts on the unwrapped first row, and wrap
+    /// one hang earlier. Only paragraphs laid out one by one
+    /// (`FontsView::layout_job_incremental`) honour it. The Live preview anchors a task's
+    /// text so a long task wraps under its text, not under its checkbox.
+    pub hang_anchors: Vec<usize>,
 }
 
 impl Default for LayoutJob {
@@ -109,6 +117,7 @@ impl Default for LayoutJob {
             justify: false,
             round_output_to_gui: true,
             keep_trailing_whitespace: false,
+            hang_anchors: Vec::new(),
         }
     }
 }
@@ -317,6 +326,7 @@ impl core::hash::Hash for LayoutJob {
             justify,
             round_output_to_gui,
             keep_trailing_whitespace,
+            hang_anchors,
         } = self;
 
         text.hash(state);
@@ -328,6 +338,7 @@ impl core::hash::Hash for LayoutJob {
         justify.hash(state);
         round_output_to_gui.hash(state);
         keep_trailing_whitespace.hash(state);
+        hang_anchors.hash(state);
     }
 }
 
@@ -660,6 +671,13 @@ pub struct TextWrapping {
     ///
     /// If not set, no character will be used (but the text will still be elided).
     pub overflow_character: Option<char>,
+
+    /// Rustidian: how far every row after the first one starts from the left
+    /// edge (a hanging indent). Rows after the first wrap at `max_width - hang`,
+    /// and `FontsView::layout_job_incremental_hanging` shifts them by `hang`.
+    ///
+    /// Default value: `0.0`.
+    pub hang: f32,
 }
 
 impl core::hash::Hash for TextWrapping {
@@ -670,11 +688,13 @@ impl core::hash::Hash for TextWrapping {
             max_rows,
             break_anywhere,
             overflow_character,
+            hang,
         } = self;
         emath::OrderedFloat(*max_width).hash(state);
         max_rows.hash(state);
         break_anywhere.hash(state);
         overflow_character.hash(state);
+        emath::OrderedFloat(*hang).hash(state);
     }
 }
 
@@ -685,6 +705,7 @@ impl Default for TextWrapping {
             max_rows: usize::MAX,
             break_anywhere: false,
             overflow_character: Some('…'),
+            hang: 0.0,
         }
     }
 }

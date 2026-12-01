@@ -904,6 +904,9 @@ fn line_break(
     elided: &mut bool,
 ) {
     let wrap_width = job.effective_wrap_width();
+    // Rustidian: rows after the first of this paragraph start `hang` further right.
+    let first_row = out_rows.len();
+    let hang = job.wrap.hang.max(0.0);
 
     // Keeps track of good places to insert row break if we exceed `wrap_width`.
     let mut row_break_candidates = RowBreakCandidates::default();
@@ -919,8 +922,13 @@ fn line_break(
         }
 
         let potential_row_width = paragraph.glyphs[i].max_x() - row_start_x;
+        let row_width = if out_rows.len() > first_row {
+            (wrap_width - hang).max(1.0)
+        } else {
+            wrap_width
+        };
 
-        if wrap_width < potential_row_width {
+        if row_width < potential_row_width {
             // Row break:
 
             if first_row_indentation > 0.0

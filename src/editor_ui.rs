@@ -4847,6 +4847,20 @@ fn quote_indents(text: &str, parsed: &Markdown, job: &LayoutJob) -> Vec<f32> {
     indents
 }
 
+/// Onde começa o texto de cada tarefa, depois do `- [ ] ` e dos espaços (a tarefa vazia não conta).
+fn task_text_starts(text: &str, parsed: &Markdown) -> Vec<usize> {
+    parsed
+        .tasks
+        .iter()
+        .filter_map(|task| {
+            let after = &text[task.prefix.end..];
+            let blanks = after.len() - after.trim_start_matches([' ', '\t']).len();
+            let start = task.prefix.end + blanks;
+            (!text[start..].is_empty() && !text[start..].starts_with(['\n', '\r'])).then_some(start)
+        })
+        .collect()
+}
+
 fn layout(
     ui: &egui::Ui,
     text: &str,
@@ -4894,6 +4908,8 @@ fn layout(
     let semibold = crate::theme::fonts::text("semibold");
     let italic = crate::theme::fonts::text("italic");
     let mut character = 0;
+    // Where each task's text begins, in text order.
+    let mut task_texts = task_text_starts(text, parsed).into_iter().peekable();
     // Spans and code blocks are both in text order: walk the blocks once.
     let mut code_index = 0;
     for span in &parsed.spans {
@@ -5096,6 +5112,12 @@ fn layout(
                 },
                 ..Default::default()
             };
+            // A long task wraps under its text, not under its checkbox: the text after the
+            // hidden `- [ ] ` is where the rows after the first line up.
+            while task_texts.next_if(|anchor| *anchor < start).is_some() {}
+            if live && let Some(anchor) = task_texts.next_if(|anchor| *anchor < end) {
+                job.hang_anchors.push(job.text.len() + anchor - start);
+            }
             if code_block.is_some() && style.block_code && !style.fence && !hidden {
                 crate::code_ui::append_colored(&mut job, display, start, leading, format, &colors);
             } else {
