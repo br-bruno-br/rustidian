@@ -227,6 +227,9 @@ pub struct Editor {
     /// tela acharem a palavra sem coordenada fixa.
     #[cfg(test)]
     spell_rects: Vec<(Range<usize>, egui::Rect)>,
+    /// Onde o menu do botão direito ficou no último quadro em que estava aberto (só os testes).
+    #[cfg(test)]
+    spell_menu_rect: Option<egui::Rect>,
     /// A palavra errada sob o ultimo clique direito, para o menu da nota.
     spell_target: Option<SpellTarget>,
     /// Quando o texto mudou pela ultima vez: a palavra sendo digitada nao e marcada.
@@ -317,6 +320,13 @@ impl Editor {
         &self.spell_rects
     }
 
+    /// O retângulo do menu do botão direito no último quadro em que estava aberto, ou `None`
+    /// se ele fechou (só os testes de tela olham).
+    #[cfg(test)]
+    pub fn spell_menu_rect(&self) -> Option<egui::Rect> {
+        self.spell_menu_rect
+    }
+
     /// Troca o que o editor guarda do texto pelo jogo dado (chamar de novo desfaz a troca).
     pub fn swap_caches(&mut self, other: &mut DocCaches) {
         std::mem::swap(&mut self.source, &mut other.source);
@@ -328,12 +338,26 @@ impl Editor {
     }
 }
 
+/// Onde o menu do corretor pode abrir em volta da linha da palavra, na ordem de preferência:
+/// embaixo (alinhado à esquerda ou, perto da borda direita, à direita), em cima, e por último ao
+/// lado. Nenhuma delas cobre a palavra.
+const SPELL_MENU_ALIGNS: [egui::RectAlign; 6] = [
+    egui::RectAlign::BOTTOM_START,
+    egui::RectAlign::BOTTOM_END,
+    egui::RectAlign::TOP_START,
+    egui::RectAlign::TOP_END,
+    egui::RectAlign::RIGHT_START,
+    egui::RectAlign::LEFT_START,
+];
+
 /// A palavra errada em que o dono clicou com o botao direito e as correcoes dela.
 #[derive(Clone)]
 struct SpellTarget {
     tab: u64,
     word: String,
     chars: Range<usize>,
+    /// A linha da palavra onde o clique caiu, na tela: o menu abre embaixo dela, não em cima.
+    line: egui::Rect,
     suggestions: Vec<String>,
 }
 
@@ -1687,18 +1711,16 @@ impl Editor {
             .find(|word| word.chars.start <= character && character <= word.chars.end)?;
         // Um clique bem a direita do fim da linha cai no ultimo caractere: tem de estar em cima.
         let positioned = PositionedText::new(output);
-        let on_word = word_rects(&positioned, &word.chars)
-            .iter()
-            .any(|rect| rect.expand(2.0).contains(pos));
-        if !on_word {
-            return None;
-        }
+        let line = word_rects(&positioned, &word.chars)
+            .into_iter()
+            .find(|rect| rect.expand(2.0).contains(pos))?;
         let text = tab.document.text.get(word.bytes.clone())?.to_string();
         let suggestions = self.spelling.suggestions(&text);
         Some(SpellTarget {
             tab: tab.id(),
             word: text,
             chars: word.chars.clone(),
+            line,
             suggestions,
         })
     }
@@ -3251,12 +3273,29 @@ impl Editor {
         if let Some(pos) = right_click {
             self.spell_target = self.spell_target_at(tab, &output, pos);
         }
+        // Numa palavra errada o menu abre embaixo da linha dela (ou em cima, se embaixo não couber)
+        // e nunca sobre a palavra; em qualquer outro lugar abre no ponteiro, como sempre.
+        if let Some(target) = self.spell_target.as_ref().filter(|t| t.tab == tab.id()) {
+            menu = menu
+                .anchor(target.line)
+                .align(SPELL_MENU_ALIGNS[0])
+                .align_alternatives(&SPELL_MENU_ALIGNS)
+                .gap(crate::theme::space::XS);
+        }
         cp.at(2225);
         let context_menu_open =
             if let Some(menu) = menu.show(|ui| self.note_menu(ui, tab, id, body_start)) {
                 crate::ui_probe::record(ui.ctx(), "editor-menu", menu.response.rect);
+                #[cfg(test)]
+                {
+                    self.spell_menu_rect = Some(menu.response.rect);
+                }
                 true
             } else {
+                #[cfg(test)]
+                {
+                    self.spell_menu_rect = None;
+                }
                 false
             };
         cp.at(2228);

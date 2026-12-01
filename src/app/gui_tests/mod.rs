@@ -17,6 +17,7 @@ mod canvas;
 mod captura;
 mod conflito;
 mod convidado;
+mod corretor_a31;
 mod dividir;
 mod dobrar_listas;
 mod edicao;
