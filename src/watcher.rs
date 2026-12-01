@@ -55,6 +55,30 @@ impl Watch {
         })
     }
 
+    /// Drop the native watch on `folder` (relative to the root) and on every watched folder
+    /// below it; returns how many were released. On Windows each watch keeps an open
+    /// directory handle, and a folder with a watched folder anywhere below it cannot be
+    /// renamed, moved or deleted ("Acesso negado"). The released folders stay out of the set
+    /// until the next `update`, which watches them again at their current names.
+    pub fn release(&mut self, folder: &Path) -> usize {
+        // The root is never released: nothing above it is renamed.
+        if folder.as_os_str().is_empty() {
+            return 0;
+        }
+        let below = self
+            .folders
+            .iter()
+            .filter(|path| path.starts_with(folder))
+            .cloned()
+            .collect::<Vec<_>>();
+        for path in &below {
+            self.folders.remove(path);
+            // A folder already gone has no watch left to drop.
+            let _ = self.watcher.unwatch(&self.root.join(path));
+        }
+        below.len()
+    }
+
     /// Watch `folders` (relative to the root, which is always watched) and
     /// release folders that left the vault. Returns whether any folder gained a watch.
     pub fn update(&mut self, folders: &[PathBuf], cancelled: impl Fn() -> bool) -> Result<bool> {

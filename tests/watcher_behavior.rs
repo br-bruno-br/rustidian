@@ -151,3 +151,84 @@ fn folder_changes_update_the_existing_watches() {
     watch.update(&folders(&["kept"]), || false).unwrap();
     settle_watches(before + 2, "A removed folder must release its watch");
 }
+
+/// A19: on Windows each watch keeps an open directory handle, and a folder with a watched
+/// folder below it cannot be renamed or moved ("Acesso negado"). The app releases the watches
+/// under the folder first and watches the new names afterwards.
+#[test]
+fn renaming_a_watched_folder_with_subfolders_works() {
+    let _serial = SERIAL.lock().unwrap_or_else(|error| error.into_inner());
+    let dir = tempfile::tempdir().unwrap();
+    fs::create_dir_all(dir.path().join("Source/Nested")).unwrap();
+    fs::write(
+        dir.path().join("Source/Nested/Child.md"),
+        "# Child
+",
+    )
+    .unwrap();
+    fs::create_dir(dir.path().join("Target")).unwrap();
+    fs::create_dir(dir.path().join("Other")).unwrap();
+    let mut vault = rustidian::vault::Vault::open(dir.path()).unwrap();
+    let (sender, receiver) = mpsc::channel();
+    let mut watch = rustidian::watcher::Watch::new(&vault.root, move |event| {
+        let _ = sender.send(event);
+    })
+    .unwrap();
+    watch.update(&vault.folders, || false).unwrap();
+    // The folder and the one below it; "Other" and the root keep their watches.
+    assert_eq!(watch.release(Path::new("Source")), 2);
+    assert_eq!(
+        watch.release(Path::new("")),
+        0,
+        "the root is never released"
+    );
+    let plan = vault
+        .plan_rename(Path::new("Source"), Path::new("Target/Renamed"))
+        .unwrap();
+    vault.rename_note(plan).unwrap();
+    assert!(dir.path().join("Target/Renamed/Nested/Child.md").is_file());
+    assert!(!dir.path().join("Source").exists());
+    // Watching again picks the folders up at their new names.
+    assert!(watch.update(&vault.folders, || false).unwrap());
+    while receiver.try_recv().is_ok() {}
+    let child = vault.root.join("Target/Renamed/Nested/Child.md");
+    fs::write(
+        &child,
+        "# Child changed
+",
+    )
+    .unwrap();
+    wait_for(&receiver, &child, |kind| kind.is_modify());
+}
+
+/// The same on a failed operation: the released folders are watched again where they were.
+#[test]
+fn released_folders_are_watched_again_when_nothing_moved() {
+    let _serial = SERIAL.lock().unwrap_or_else(|error| error.into_inner());
+    let dir = tempfile::tempdir().unwrap();
+    fs::create_dir_all(dir.path().join("Source/Nested")).unwrap();
+    fs::write(
+        dir.path().join("Source/Nested/Child.md"),
+        "# Child
+",
+    )
+    .unwrap();
+    let vault = rustidian::vault::Vault::open(dir.path()).unwrap();
+    let (sender, receiver) = mpsc::channel();
+    let mut watch = rustidian::watcher::Watch::new(&vault.root, move |event| {
+        let _ = sender.send(event);
+    })
+    .unwrap();
+    watch.update(&vault.folders, || false).unwrap();
+    assert_eq!(watch.release(Path::new("Source")), 2);
+    assert!(watch.update(&vault.folders, || false).unwrap());
+    while receiver.try_recv().is_ok() {}
+    let child = vault.root.join("Source/Nested/Child.md");
+    fs::write(
+        &child,
+        "# Child changed
+",
+    )
+    .unwrap();
+    wait_for(&receiver, &child, |kind| kind.is_modify());
+}

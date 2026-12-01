@@ -6938,6 +6938,34 @@ impl NotesApp {
         }
     }
 
+    /// Windows keeps a directory handle open on every watched folder, and a folder with one
+    /// below it cannot be renamed, moved or deleted ("Acesso negado"; pendência A19). The
+    /// folders about to change give up their watches first; `watch_again` reads the vault
+    /// and watches the folders at their new names once the change is done. Elsewhere the
+    /// system lets a watched folder move, so nothing is released.
+    fn release_watches(&mut self, folders: &[PathBuf]) -> bool {
+        #[cfg(windows)]
+        if let Some(watch) = &self.watcher {
+            let mut watch = watch.lock().unwrap_or_else(PoisonError::into_inner);
+            // No short-circuit: every folder is released.
+            return folders
+                .iter()
+                .fold(0, |count, folder| count + watch.release(folder))
+                > 0;
+        }
+        let _ = folders;
+        false
+    }
+
+    /// Re-read the vault after `release_watches`: it puts the watches back and picks up
+    /// whatever changed outside the app while they were off.
+    fn watch_again(&mut self, released: bool) {
+        if released {
+            self.refresh_required = true;
+            self.refresh_due = Some(Instant::now());
+        }
+    }
+
     fn refresh_file_views(&mut self) {
         if let Some(vault) = &self.vault {
             self.tree = Tree::from_vault(vault);
@@ -7030,11 +7058,13 @@ impl NotesApp {
             );
             return;
         }
+        let released = self.release_watches(sources);
         let result = self
             .vault
             .as_mut()
             .ok_or_else(|| "Abra um cofre primeiro.".to_owned())
             .and_then(|vault| vault.begin_move_entries(sources, folder, create));
+        self.watch_again(released);
         match result {
             Ok(Some(moved)) => {
                 let count = moved.paths.len();
@@ -7089,6 +7119,7 @@ impl NotesApp {
         let mut removed = Vec::new();
         let mut failures = Vec::new();
         let in_vault = self.sync_trash_in_vault();
+        let released = self.release_watches(&paths);
         if let Some(vault) = &mut self.vault {
             for path in paths {
                 let moved = if in_vault {
@@ -7102,6 +7133,7 @@ impl NotesApp {
                 }
             }
         }
+        self.watch_again(released);
         for path in &removed {
             self.forget_recent_notes(path);
         }
@@ -7379,6 +7411,7 @@ impl NotesApp {
             if !self.save_all() {
                 return false;
             }
+            let released = self.release_watches(std::slice::from_ref(&source));
             let result = if dialog == Dialog::RenameNote {
                 let mut target = PathBuf::from(&input);
                 if target.extension().is_none()
@@ -7414,6 +7447,7 @@ impl NotesApp {
                         .map(|()| None)
                     })
             };
+            self.watch_again(released);
             match result {
                 Ok(Some(outcome)) => {
                     self.relocate_tabs(&source, &outcome.path);

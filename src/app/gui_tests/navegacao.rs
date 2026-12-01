@@ -2181,7 +2181,6 @@ fn explorador_com_milhares_de_notas_lista_so_as_visiveis_e_abre_a_ultima() {
 }
 
 #[test]
-#[ignore = "achado do harness: no Windows renomear/mover pasta com subpastas falha com 'Acesso negado' enquanto o vigia de arquivos está ligado; o app não deve ser alterado nesta fatia"]
 fn renomear_pasta_com_subpastas_com_o_vigia_ligado() {
     let mut session = Session::open();
     write_note(
