@@ -1,0 +1,40 @@
+---
+
+excalidraw-plugin: parsed
+tags: [excalidraw]
+
+---
+==⚠  Switch to EXCALIDRAW VIEW in the MORE OPTIONS menu of this document. ⚠== You can decompress Drawing data with the command palette: 'Decompress current Excalidraw file'. For more info check in plugin settings under 'Saving'
+
+
+Amostra de teste do Rustidian (sem conteúdo pessoal). O bloco abaixo é o mesmo desenho de minimo-json.excalidraw.md, comprimido com a biblioteca de referência lz-string 1.5.0 (MIT) no Node: LZString.compressToBase64(json), em pedaços de 256 caracteres separados por linha em branco, como o plugin do Obsidian grava.
+
+# Excalidraw Data
+
+## Text Elements
+Compras da semana ^Tq7mW2xa
+
+## Element Links
+Bx81kLmZ: [[Lista de compras]]
+
+## Embedded Files
+9f3e0c7a51d2: [[Anexos/recibo.png]]
+
+%%
+## Drawing
+```compressed-json
+N4IgLgngDgpiBcIYA8DGBDANgSwCYCd0B3EAGhADcZ8BnbAewDsEAmcm+gV31TkX040webOmbkYmGAFsYjMDQQBtAFAACUHgQgAQsgAcARgDWAGWkAtMuGh8Q+GKjBiA5lOvIEABnIRv5IjwwAAtWFh8QYJhsF2CwBABOCNd3eAihfHpjGABhekx6fG0AYkMYMrLrACN0VGMXTM5GXDyCosRi9ABWXH0AMz7rPuxMTABlSFSQDhxcawysmAB1IND
+
+4NmmwTOyJiCmZrXJG2MYYGkV4Q3J6KFrsSARDLwiGrigASVwLpQBdcj7CLJPghGJxRuRsM0UNp0F5rI1mqdzghQJBYAgAMwAX3YMBgc3gABYvIZDBsqLQGMx4BjyBS6EwAHJMXgIADsbLJXlpIGwNAAIpIYGB8Qg+lgaDByFUuM0AKJSWTyb6aAkgAAqAEc2dIlixkOhrGi7CLkPEcartABBfAJKAARS8AC9GUbbDD8JkSFi/iBOFBcOgRQTDGyA
+
+GyErpJZ4xiI4RjGbRKJSmPnONS4GBqVD0aRQQg0H4/awFOqi+DizCSnHqS2ILU6vUGt3oxCm+LkTzrCJ+GkbQK4EKPfQRKIxOKsLrkFJ8dJbRatQolCrlODS2r1BEtfJLtuERg0W4OeRDEbjSZ2A5zdjz7IrQdrDYLHYX7RX+FcE5nC5XEA3O4PJczzkK8/qfN8voAugQIEqC4K8lCXYgOghgfk0uBIhccGYLi5bRr+9JUqwdLUAyjDMowrLwF0X
+
+RchCApCsGYoSlKIAyuhCoyHICjKL6/qBkxlzhpG0axnGkKJvA2HkKW2QEpWkrkO22h5HmBYZugaiStIYiGkcxDqig8SIKp+boDQGlaTIunWIUMSQlghlmipuZmRZgZWTpjB6SAfRMGAYzYE6fDhP8/kAGLQSMvZTuARlWjgLjUiAvDyNQ1gUsIGCYAlMTJdIeC4O45A5vI6CQtQwKIHoRhmJY1joJwYD0AASmcQV8FsnCsfGMAABLRLExmGAAdCw
+
+XQ1hovJqjadqOi6LZ2Ognr0CQnZhD2CCRgEqyPMS5BjkN/jIYwbizje2y5Du7QgKUq6VOudSgc0i43VsYiHst3GnqMuz7PkhybJd95DusF2LH9l4A9e9ifsEmGPNctyoPcvZPC8jQfF8vH/ICMBVdJCGZkh6AsGhiLfiiNitiwOLTHiBIYoYhIEaRRHUSRlJMiyfBJCwpL0YKUiCQprHsfKircVhYI4X6AZBuWoYRlGYnASA8aSYTsnlqL5BQPQk
+
+I8fAyY+F4fxKMzptFjey1gDokK4JCLhU0KSpgFVugGCY5hWGFqCCMdLjoFAjx03IuD280TsgjLNv4GANpelE6CwbHSDNInq3J2qy1etYkgykQOssZNdYgO80hdKgABqGJVOI1N2NgOkuGuIBdsSm1pDtD6PGGo6DROlyhSdZ3Hc+V1tNo70Hke32PZusrblPe4fXPJ7/GekNvtD8y3ssu1g0DEOvog75HHDCOXEjAFo2roFYxBuPQfjqfwQ70KIO
+
+gGLkxhlNSWnSU5YWCcn0JzMiiNKBs25pRPgv4+RC2FMXKsYsl6cTdtLeC/EFYhmEirVWMkJIx3gtreSLFN5SA9gkPoGIYBeFQGybohhcBkxtmAAOZ90BUBhjQbKfALakEML6VAmQQ4ANGFiFQvpg5QAmArKmDQ8CBWCsQ2WFBsAwCIDoDcz1l67lugMQxgw6bDCkBcYAWIsRAA==
+```
+%%

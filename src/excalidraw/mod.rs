@@ -7,13 +7,29 @@
 //! guardado como veio (`bruto`), com as chaves na mesma ordem, para a escrita das fatias
 //! seguintes devolver ao Obsidian o que ele entregou.
 
+/// O texto de uma amostra de `tests/fixtures/excalidraw/` (só nos testes). Os fins de linha das
+/// amostras são preservados pelo `.gitattributes` da pasta: o CRLF é parte do que se testa.
+#[cfg(test)]
+macro_rules! amostra {
+    ($nome:literal) => {
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/excalidraw/",
+            $nome
+        ))
+    };
+}
+
+pub mod envelope;
 pub mod lz;
 pub mod secoes;
 
+pub use envelope::{Envelope, EstiloJson, Faixa, FimDeLinha, TipoBloco};
 pub use lz::descomprimir_base64;
 pub use secoes::{ArquivoEmbutido, TextoDaSecao, ler_arquivos, ler_links, ler_textos};
 
 use std::fmt;
+use std::path::Path;
 
 /// Tudo o que pode dar errado ao ler um desenho. Nunca vira `panic`: a tela mostra a mensagem e
 /// deixa abrir o arquivo como Markdown.
@@ -58,3 +74,223 @@ impl fmt::Display for ErroDesenho {
 
 impl std::error::Error for ErroDesenho {}
 
+/// Como o plugin mostra os textos: `parsed` e `locked` interpretam os links (`[[a|b]]` aparece
+/// como "b"); qualquer outro valor mostra o texto cru, com a marcação.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ModoTexto {
+    Interpretado,
+    Cru,
+}
+
+/// Verdadeiro se o arquivo é um desenho do Excalidraw: o nome termina em `.excalidraw.md` ou
+/// `.excalidraw`, ou o frontmatter (a primeira linha do arquivo é `---`) tem a chave
+/// `excalidraw-plugin`, qualquer que seja o nome. A chave no corpo da nota não conta.
+pub fn e_desenho(caminho: &Path, texto: &str) -> bool {
+    nome_de_desenho(caminho) || chave_do_frontmatter(texto, "excalidraw-plugin").is_some()
+}
+
+/// `excalidraw-open-md: true` no frontmatter: o dono pediu para abrir este desenho como texto.
+pub fn abrir_como_markdown(texto: &str) -> bool {
+    chave_do_frontmatter(texto, "excalidraw-open-md")
+        .is_some_and(|valor| valor.eq_ignore_ascii_case("true"))
+}
+
+/// O modo de texto do arquivo. Sem a chave `excalidraw-plugin` (desenho reconhecido só pelo
+/// nome) vale `Interpretado`, o padrão do plugin **[S]**.
+pub fn modo_texto(texto: &str) -> ModoTexto {
+    match chave_do_frontmatter(texto, "excalidraw-plugin") {
+        Some(valor) if !matches!(valor.as_str(), "parsed" | "locked") => ModoTexto::Cru,
+        _ => ModoTexto::Interpretado,
+    }
+}
+
+/// O nome termina em `.excalidraw.md` (o plugin) ou `.excalidraw` (o formato antigo, JSON puro).
+pub(crate) fn nome_de_desenho(caminho: &Path) -> bool {
+    caminho.file_name().is_some_and(|nome| {
+        let nome = nome.to_string_lossy().to_ascii_lowercase();
+        nome.ends_with(".excalidraw.md") || nome.ends_with(".excalidraw")
+    })
+}
+
+/// O desenho antigo, só JSON, sem frontmatter nem seções (termina em `.excalidraw`, não `.md`).
+pub(crate) fn nome_de_desenho_puro(caminho: &Path) -> bool {
+    caminho.file_name().is_some_and(|nome| {
+        nome.to_string_lossy()
+            .to_ascii_lowercase()
+            .ends_with(".excalidraw")
+    })
+}
+
+/// A faixa de bytes do corpo do frontmatter (entre a linha `---` de abertura, que tem de ser a
+/// primeira do arquivo, e a próxima linha `---`). Aceita BOM no começo e CRLF.
+pub(crate) fn faixa_do_frontmatter(texto: &str) -> Option<Faixa> {
+    let comeco = if texto.starts_with('\u{feff}') { 3 } else { 0 };
+    let mut linhas = texto[comeco..].split_inclusive('\n');
+    let primeira = linhas.next()?;
+    if primeira.trim_end() != "---" {
+        return None;
+    }
+    let corpo_ini = comeco + primeira.len();
+    let mut posicao = corpo_ini;
+    for linha in linhas {
+        if linha.trim_end() == "---" {
+            return Some(corpo_ini..posicao);
+        }
+        posicao += linha.len();
+    }
+    None
+}
+
+/// O valor (sem aspas) da chave de primeiro nível do frontmatter, se existir. Uma chave sem valor
+/// devolve o texto vazio.
+fn chave_do_frontmatter(texto: &str, chave: &str) -> Option<String> {
+    let corpo = &texto[faixa_do_frontmatter(texto)?];
+    corpo.lines().find_map(|linha| {
+        let resto = linha.strip_prefix(chave)?.trim_start();
+        let valor = resto.strip_prefix(':')?.trim();
+        let valor = valor
+            .strip_prefix('"')
+            .and_then(|v| v.strip_suffix('"'))
+            .or_else(|| valor.strip_prefix('\'').and_then(|v| v.strip_suffix('\'')))
+            .unwrap_or(valor);
+        Some(valor.to_owned())
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Junta as linhas com `\n` (os arquivos-fonte podem virar CRLF no checkout do Windows, então
+    /// nenhum teste usa literal de várias linhas).
+    fn doc(linhas: &[&str]) -> String {
+        let mut texto = linhas.join("\n");
+        texto.push('\n');
+        texto
+    }
+
+    fn caminho(nome: &str) -> std::path::PathBuf {
+        std::path::PathBuf::from(nome)
+    }
+
+    #[test]
+    fn detecta_por_nome_e_por_frontmatter() {
+        // Pelo nome, mesmo vazio ou sem a chave.
+        assert!(e_desenho(&caminho("Desenhos/Plano.excalidraw.md"), ""));
+        assert!(e_desenho(&caminho("Plano.EXCALIDRAW.MD"), "# Nota comum\n"));
+        assert!(e_desenho(&caminho("antigo.excalidraw"), "{}"));
+        // Pela chave do frontmatter, com qualquer nome.
+        let com_chave = doc(&[
+            "---",
+            "excalidraw-plugin: parsed",
+            "tags: [excalidraw]",
+            "---",
+            "texto",
+        ]);
+        assert!(e_desenho(&caminho("Nota.md"), &com_chave));
+        // Chave sem valor também é a chave.
+        assert!(e_desenho(
+            &caminho("Nota.md"),
+            &doc(&["---", "excalidraw-plugin:", "---"])
+        ));
+        // Nota comum, nome parecido.
+        assert!(!e_desenho(&caminho("Nota.md"), "# Nota\n"));
+        assert!(!e_desenho(&caminho("excalidraw.md"), "# Nota\n"));
+        assert!(!e_desenho(&caminho("Nota.excalidraw.txt"), "# Nota\n"));
+        assert!(!e_desenho(
+            &caminho("Nota.md"),
+            &doc(&["---", "tags: [x]", "---"])
+        ));
+    }
+
+    #[test]
+    fn chave_fora_do_frontmatter_nao_conta() {
+        // No corpo da nota.
+        let no_corpo = doc(&["# Título", "", "excalidraw-plugin: parsed", "texto"]);
+        assert!(!e_desenho(&caminho("Nota.md"), &no_corpo));
+        // Depois do frontmatter, num segundo bloco `---`.
+        let depois = doc(&[
+            "---",
+            "tags: [x]",
+            "---",
+            "",
+            "---",
+            "excalidraw-plugin: parsed",
+            "---",
+        ]);
+        assert!(!e_desenho(&caminho("Nota.md"), &depois));
+        // O frontmatter não começa na primeira linha.
+        let adiante = doc(&["", "---", "excalidraw-plugin: parsed", "---"]);
+        assert!(!e_desenho(&caminho("Nota.md"), &adiante));
+        // Frontmatter que nunca fecha: não é frontmatter.
+        let aberto = doc(&["---", "excalidraw-plugin: parsed", "texto"]);
+        assert!(!e_desenho(&caminho("Nota.md"), &aberto));
+        // Chave indentada (valor de outra chave) e chave com nome parecido.
+        let indentada = doc(&["---", "outra:", "  excalidraw-plugin: parsed", "---"]);
+        assert!(!e_desenho(&caminho("Nota.md"), &indentada));
+        let parecida = doc(&["---", "excalidraw-plugins: parsed", "---"]);
+        assert!(!e_desenho(&caminho("Nota.md"), &parecida));
+    }
+
+    #[test]
+    fn frontmatter_com_bom_e_crlf() {
+        let com_bom =
+            "\u{feff}---\r\nexcalidraw-plugin: parsed\r\ntags: [excalidraw]\r\n---\r\ncorpo\r\n";
+        assert!(e_desenho(&caminho("Nota.md"), com_bom));
+        assert_eq!(modo_texto(com_bom), ModoTexto::Interpretado);
+        let faixa = faixa_do_frontmatter(com_bom).unwrap();
+        assert_eq!(
+            &com_bom[faixa],
+            "excalidraw-plugin: parsed\r\ntags: [excalidraw]\r\n"
+        );
+        let cru = "\u{feff}---\r\nexcalidraw-plugin: raw\r\nexcalidraw-open-md: true\r\n---\r\n";
+        assert_eq!(modo_texto(cru), ModoTexto::Cru);
+        assert!(abrir_como_markdown(cru));
+        // Espaços perdidos no fim das linhas de `---`.
+        assert!(e_desenho(
+            &caminho("Nota.md"),
+            "---  \r\nexcalidraw-plugin: parsed\r\n--- \r\n"
+        ));
+    }
+
+    #[test]
+    fn modo_parsed_locked_e_raw() {
+        let com = |valor: &str| doc(&["---", &format!("excalidraw-plugin: {valor}"), "---"]);
+        assert_eq!(modo_texto(&com("parsed")), ModoTexto::Interpretado);
+        assert_eq!(modo_texto(&com("locked")), ModoTexto::Interpretado);
+        assert_eq!(modo_texto(&com("raw")), ModoTexto::Cru);
+        assert_eq!(modo_texto(&com("\"raw\"")), ModoTexto::Cru);
+        assert_eq!(modo_texto(&com("\"parsed\"")), ModoTexto::Interpretado);
+        assert_eq!(modo_texto(&com("qualquer-coisa")), ModoTexto::Cru);
+        // Sem a chave (desenho reconhecido pelo nome) ou sem frontmatter: o padrão do plugin.
+        assert_eq!(modo_texto("# Nota\n"), ModoTexto::Interpretado);
+        assert_eq!(
+            modo_texto(&doc(&["---", "tags: [x]", "---"])),
+            ModoTexto::Interpretado
+        );
+    }
+
+    #[test]
+    fn open_md_verdadeiro_e_falso() {
+        let com = |valor: &str| {
+            doc(&[
+                "---",
+                "excalidraw-plugin: parsed",
+                &format!("excalidraw-open-md: {valor}"),
+                "---",
+            ])
+        };
+        assert!(abrir_como_markdown(&com("true")));
+        assert!(abrir_como_markdown(&com("True")));
+        assert!(abrir_como_markdown(&com("\"true\"")));
+        assert!(!abrir_como_markdown(&com("false")));
+        assert!(!abrir_como_markdown(&com("")));
+        assert!(!abrir_como_markdown(&com("sim")));
+        assert!(!abrir_como_markdown(&doc(&[
+            "---",
+            "excalidraw-plugin: parsed",
+            "---"
+        ])));
+        assert!(!abrir_como_markdown("excalidraw-open-md: true\n"));
+    }
+}
