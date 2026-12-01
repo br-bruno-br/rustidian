@@ -48,7 +48,7 @@ Para cada item, o fluxo é o da `/orquestra`:
 | A28 | R8b-1: confirmar na CI Linux os ramos por sistema e o empacotamento pelo xtask | CI | P | pendente |
 | A29 | Docs: o PLANO diz "H2 próximo", "H3 depois" e "falta a chave do dono", e isso está desatualizado (`PLANO.md:264,289,434`) | docs | P | feito (neste commit) |
 | A30 | Excalidraw 9a a 9e: só mostrar, sem gravar (worktree `rustidian-excal`) | excalidraw | G | 9a feita (os 5 commits de "Excalidraw 9a" na main); 9b pendente |
-| A31 | B1 decidido: o menu do corretor abre embaixo da linha da palavra; tirar as sugestões que não são palavras | editor | M | pendente |
+| A31 | B1 decidido: o menu do corretor abre embaixo da linha da palavra; tirar as sugestões que não são palavras | editor | M | feito (ce4efd7, f951fd6; o menu ancora na linha da palavra: embaixo, ou em cima se não couber; o filtro tira hífen solto, dígito, pontuação, letra sozinha e pedaço partido que não é palavra) |
 | A32 | B3 decidido: um ponto na aba e na barra de status enquanto não salvou; no erro, o caminho do arquivo e "Tentar de novo" | app | M | feito (d94f564; o botão cobre a nota aberta em aba; cartões do quadro e outros caminhos de gravação ficam sem ele) |
 | A33 | B13 decidido: mais contraste na parte vazia da barrinha da meta; meta batida na cor de destaque do tema | tema | P | pendente |
 | A34 | B9 decidido: comando "Alternar tema claro/escuro" na paleta, sem atalho novo | tema | P | pendente |
