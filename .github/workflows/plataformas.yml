@@ -1,8 +1,9 @@
-name: Windows e macOS
+name: Windows
 
 # O "Rust checks" (native.yml) roda tudo no Ubuntu. Este confere que o app com tela e o
-# `nota` sem tela também compilam no Windows e no macOS, e roda os testes do `nota`
-# (CLI, HTTP e MCP), que não precisam de tela.
+# `nota` sem tela também compilam no Windows, e roda os testes do `nota` (CLI, HTTP e MCP),
+# que não precisam de tela. O macOS saiu em 2026-12-01: o GitHub nunca liberou a máquina
+# para esta conta ("not acquired"), e o dono pediu para tirar.
 
 on:
   push:
@@ -18,7 +19,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-latest]
+        os: [windows-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     env:
