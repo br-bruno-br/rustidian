@@ -184,7 +184,7 @@ impl Matcher {
             .next_back()
             .is_some_and(word_char);
         let after = text[range.end..].chars().next().is_some_and(word_char);
-        !(first && before) && !(last && after)
+        !((first && before) || (last && after))
     }
 }
 

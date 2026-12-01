@@ -1574,9 +1574,11 @@ pub fn move_block(
             .iter()
             .find(|block| block.range.start >= after)
             .map(|block| block.kind);
-        let glued = !ends_with_blank_line(&text[..cut_start])
-            && !starts_with_blank_line(&text[cut_end..])
-            && !(previous == Some(DragKind::ListItem) && next == Some(DragKind::ListItem));
+        let both_list_items =
+            previous == Some(DragKind::ListItem) && next == Some(DragKind::ListItem);
+        let glued = !(ends_with_blank_line(&text[..cut_start])
+            || starts_with_blank_line(&text[cut_end..])
+            || both_list_items);
         if glued { eol } else { "" }
     };
     let mut rest = String::with_capacity(text.len() + moved.len() + 8);
