@@ -5009,7 +5009,11 @@ fn layout(
             } else {
                 0.0
             };
-            let list_indent = if live && style.bullet { 13.5 } else { 0.0 };
+            let list_indent = if live && (style.bullet || style.list_number) {
+                13.5
+            } else {
+                0.0
+            };
             let code_indent =
                 if code_block.is_some() && (start == 0 || text[..start].ends_with('\n')) {
                     crate::code_ui::HORIZONTAL_INSET

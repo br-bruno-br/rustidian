@@ -36,6 +36,7 @@ mod multicursor;
 mod navegacao;
 mod nota_quadro;
 mod onde_aparece;
+mod pendencias_a5a7;
 mod prints;
 mod quadro_h2h3;
 mod quadro_vivo;

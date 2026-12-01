@@ -38,6 +38,8 @@ pub struct Style {
     pub hidden: bool,
     pub quote: bool,
     pub bullet: bool,
+    /// O número de um item de lista numerada (`1.`): recebe o mesmo recuo do marcador.
+    pub list_number: bool,
     pub task_marker: bool,
     pub task_checked: bool,
     pub highlight: Option<crate::highlight::Rgba>,
@@ -376,6 +378,8 @@ impl Markdown {
                             s.bullet = true;
                             s.marker = true;
                         });
+                    } else if starts_numbered(item) {
+                        styles.patch(range.start..range.start + 1, |s| s.list_number = true);
                     }
                 }
                 Event::InlineHtml(tag) | Event::Html(tag)
@@ -618,6 +622,17 @@ impl Markdown {
             html_tag_lines: html.tag_lines,
         }
     }
+}
+
+/// O item abre com número e `.` ou `)` (`1. `, `12) `): é de lista numerada.
+fn starts_numbered(item: &str) -> bool {
+    let digits = item.bytes().take_while(u8::is_ascii_digit).count();
+    digits > 0
+        && item[digits..].starts_with(['.', ')'])
+        && item[digits + 1..]
+            .chars()
+            .next()
+            .is_none_or(|next| next.is_whitespace())
 }
 
 /// One style per byte, plus every offset where a patch began or ended: a span
