@@ -1136,3 +1136,62 @@ fn prints_do_acabamento_do_historico() {
     session.settle();
     gravar_print_h2(&mut session, &pasta, "2-apagar-em-todas.png");
 }
+
+/// Pendência A35: a tela de versões com a versão do meio já nomeada (o botão "Mudar nome da
+/// versão" é o mais largo do cabeçalho) numa janela de `largura` x `altura`.
+fn tela_com_versao_nomeada(largura: f32, altura: f32) -> Session {
+    let mut session = tela_com_cinco_versoes();
+    session.harness.set_size(egui::vec2(largura, altura));
+    for _ in 0..3 {
+        session.harness.get_by_label("Versão anterior").click();
+        esperar_a_tela(&mut session);
+    }
+    click_label(&mut session, "Dar nome à versão");
+    session.type_text("Antes da feira");
+    click_label(&mut session, "Salvar");
+    esperar_a_tela(&mut session);
+    session
+}
+
+fn retangulo_do_rotulo(session: &Session, rotulo: &str) -> egui::Rect {
+    session.harness.get_by_label(rotulo).rect()
+}
+
+#[test]
+fn a35_o_titulo_do_historico_nao_encosta_nos_botoes_do_cabecalho() {
+    for (largura, altura) in [(1280.0, 800.0), (1024.0, 768.0)] {
+        let session = tela_com_versao_nomeada(largura, altura);
+        let titulo = retangulo_do_rotulo(&session, "Histórico de versões");
+        for botao in ["Mudar nome da versão", "Copiar", "Restaurar"] {
+            let retangulo = retangulo_do_rotulo(&session, botao);
+            assert!(
+                !titulo.intersects(retangulo),
+                "{largura}x{altura}: o título {titulo:?} cruza o botão {botao} {retangulo:?}"
+            );
+            // Nem encostado: pelo menos um respiro entre os dois, na horizontal ou na vertical.
+            let folga_horizontal =
+                (retangulo.left() - titulo.right()).max(titulo.left() - retangulo.right());
+            let folga_vertical =
+                (retangulo.top() - titulo.bottom()).max(titulo.top() - retangulo.bottom());
+            assert!(
+                folga_horizontal >= 4.0 || folga_vertical >= 4.0,
+                "{largura}x{altura}: o título encosta no botão {botao} \
+                 (folga {folga_horizontal} na horizontal, {folga_vertical} na vertical)"
+            );
+        }
+    }
+}
+
+/// Grava `1280x800.png` e `1024x768.png` em `RUSTIDIAN_PRINTS_DIR`: o cabeçalho da tela de versões.
+#[test]
+#[ignore = "gera PNGs para o dono; precisa de RUSTIDIAN_PRINTS_DIR"]
+fn a35_capturas() {
+    let pasta = PathBuf::from(
+        std::env::var_os("RUSTIDIAN_PRINTS_DIR").expect("defina RUSTIDIAN_PRINTS_DIR"),
+    );
+    std::fs::create_dir_all(&pasta).expect("pasta dos prints");
+    for (largura, altura) in [(1280.0, 800.0), (1024.0, 768.0)] {
+        let mut session = tela_com_versao_nomeada(largura, altura);
+        gravar_print_h2(&mut session, &pasta, &format!("{largura}x{altura}.png"));
+    }
+}

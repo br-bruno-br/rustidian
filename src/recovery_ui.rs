@@ -931,88 +931,78 @@ impl Manager {
                     ui.separator();
                     ui.vertical(|ui| {
                         ui.set_min_width(ui.available_width());
-                        ui.horizontal(|ui| {
-                            let name = self
-                                .path
-                                .as_ref()
-                                .and_then(|path| path.file_stem())
-                                .map(|name| name.to_string_lossy())
-                                .unwrap_or_default();
-                            // O título no tamanho do texto: numa largura fixa ele saía cortado
-                            // ("Histórico de ...") ou encostava nos botões.
-                            ui.label(RichText::new("Histórico de versões").strong())
-                                .on_hover_text(name.as_ref());
-                            if busy {
-                                ui.spinner();
-                            }
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                let button = theme::icon_button(ui, theme::Icon::Close, "Close");
-                                ui_probe::record(ctx, "recovery-close", button.rect);
-                                close = button.clicked();
-                                let button = ui.add_enabled(
-                                    !busy && self.text.is_some() && self.expected.is_some(),
-                                    egui::Button::new(
-                                        RichText::new("Restaurar").color(theme::on_accent(ui)),
+                        let name = self
+                            .path
+                            .as_ref()
+                            .and_then(|path| path.file_stem())
+                            .map(|name| name.to_string_lossy())
+                            .unwrap_or_default();
+                        let nome_atual = self
+                            .selected
+                            .and_then(|id| self.versions.iter().find(|l| l.info.id.0 == id))
+                            .map(|linha| linha.info.nome.is_some());
+                        let rotulo_nome = if nome_atual == Some(true) {
+                            "Mudar nome da versão"
+                        } else {
+                            "Dar nome à versão"
+                        };
+                        // A pendência A35: o título e os botões na mesma linha só quando cabem.
+                        // Faltando lugar, o título fica numa linha (com o "fechar" à direita) e
+                        // os botões na linha de baixo; nada se sobrepõe.
+                        let cabe_numa_linha = {
+                            let largura = |texto: egui::WidgetText, estilo: egui::TextStyle| {
+                                texto
+                                    .into_galley(
+                                        ui,
+                                        Some(egui::TextWrapMode::Extend),
+                                        f32::INFINITY,
+                                        estilo,
                                     )
-                                    .fill(theme::accent(ui))
-                                    .min_size(touch),
-                                );
-                                ui_probe::record(ctx, "recovery-restore", button.rect);
-                                if button.clicked()
-                                    && let (Some(expected), Some(text)) =
-                                        (&self.expected, &self.text)
-                                {
-                                    restore = Some(Restore {
-                                        expected: expected.clone(),
-                                        text: text.clone(),
-                                    });
-                                }
-                                let button = ui.add_enabled(
-                                    !busy && self.text.is_some(),
-                                    egui::Button::new("Copiar")
-                                        .stroke((
-                                            1.0,
-                                            ui.visuals()
-                                                .widgets
-                                                .inactive
-                                                .fg_stroke
-                                                .color
-                                                .gamma_multiply(0.4),
-                                        ))
-                                        .min_size(touch),
-                                );
-                                ui_probe::record(ctx, "recovery-copy", button.rect);
-                                if !busy {
-                                    ui_probe::record(ctx, "recovery-loaded", button.rect);
-                                }
-                                if !busy && self.text.is_some() {
-                                    ui_probe::record(ctx, "recovery-ready", button.rect);
-                                    if let Some(version) = self.selected {
-                                        ui_probe::record(
-                                            ctx,
-                                            format!("recovery-selected:{version}"),
-                                            button.rect,
-                                        );
-                                    }
-                                }
-                                if button.clicked()
-                                    && let Some(text) = &self.text
-                                {
-                                    ctx.copy_text(text.clone());
-                                    self.notice =
-                                        Some("Copiado para a área de transferência".into());
-                                }
-                                let nome_atual = self
-                                    .selected
-                                    .and_then(|id| self.versions.iter().find(|l| l.info.id.0 == id))
-                                    .map(|linha| linha.info.nome.is_some());
-                                let button = ui.add_enabled(
-                                    !busy && nome_atual.is_some(),
-                                    egui::Button::new(if nome_atual == Some(true) {
-                                        "Mudar nome da versão"
-                                    } else {
-                                        "Dar nome à versão"
-                                    })
+                                    .size()
+                                    .x
+                            };
+                            let espaco = ui.spacing().item_spacing.x;
+                            let enchimento = 2.0 * ui.spacing().button_padding.x;
+                            let botao = |texto: &str| {
+                                (largura(texto.into(), egui::TextStyle::Button) + enchimento)
+                                    .max(touch.x)
+                            };
+                            let titulo = largura(
+                                RichText::new("Histórico de versões").strong().into(),
+                                egui::TextStyle::Body,
+                            );
+                            let necessario = titulo
+                                + if busy { 24.0 + espaco } else { 0.0 }
+                                + espaco
+                                + botao("Restaurar")
+                                + botao("Copiar")
+                                + botao("Mudar nome da versão").max(botao("Dar nome à versão"))
+                                + theme::space::CONTROL
+                                + 4.0 * espaco
+                                + theme::space::S;
+                            necessario <= ui.available_width()
+                        };
+                        let mut acoes = |ui: &mut egui::Ui| {
+                            let button = ui.add_enabled(
+                                !busy && self.text.is_some() && self.expected.is_some(),
+                                egui::Button::new(
+                                    RichText::new("Restaurar").color(theme::on_accent(ui)),
+                                )
+                                .fill(theme::accent(ui))
+                                .min_size(touch),
+                            );
+                            ui_probe::record(ctx, "recovery-restore", button.rect);
+                            if button.clicked()
+                                && let (Some(expected), Some(text)) = (&self.expected, &self.text)
+                            {
+                                restore = Some(Restore {
+                                    expected: expected.clone(),
+                                    text: text.clone(),
+                                });
+                            }
+                            let button = ui.add_enabled(
+                                !busy && self.text.is_some(),
+                                egui::Button::new("Copiar")
                                     .stroke((
                                         1.0,
                                         ui.visuals()
@@ -1023,11 +1013,79 @@ impl Manager {
                                             .gamma_multiply(0.4),
                                     ))
                                     .min_size(touch),
-                                );
-                                ui_probe::record(ctx, "recovery-name", button.rect);
-                                open_naming = button.clicked();
+                            );
+                            ui_probe::record(ctx, "recovery-copy", button.rect);
+                            if !busy {
+                                ui_probe::record(ctx, "recovery-loaded", button.rect);
+                            }
+                            if !busy && self.text.is_some() {
+                                ui_probe::record(ctx, "recovery-ready", button.rect);
+                                if let Some(version) = self.selected {
+                                    ui_probe::record(
+                                        ctx,
+                                        format!("recovery-selected:{version}"),
+                                        button.rect,
+                                    );
+                                }
+                            }
+                            if button.clicked()
+                                && let Some(text) = &self.text
+                            {
+                                ctx.copy_text(text.clone());
+                                self.notice = Some("Copiado para a área de transferência".into());
+                            }
+                            let button = ui.add_enabled(
+                                !busy && nome_atual.is_some(),
+                                egui::Button::new(rotulo_nome)
+                                    .stroke((
+                                        1.0,
+                                        ui.visuals()
+                                            .widgets
+                                            .inactive
+                                            .fg_stroke
+                                            .color
+                                            .gamma_multiply(0.4),
+                                    ))
+                                    .min_size(touch),
+                            );
+                            ui_probe::record(ctx, "recovery-name", button.rect);
+                            open_naming = button.clicked();
+                        };
+                        let titulo = |ui: &mut egui::Ui| {
+                            // O título no tamanho do texto: numa largura fixa ele saía cortado
+                            // ("Histórico de ...") ou encostava nos botões.
+                            ui.label(RichText::new("Histórico de versões").strong())
+                                .on_hover_text(name.as_ref());
+                            if busy {
+                                ui.spinner();
+                            }
+                        };
+                        let fechar = |ui: &mut egui::Ui| {
+                            let button = theme::icon_button(ui, theme::Icon::Close, "Close");
+                            ui_probe::record(ctx, "recovery-close", button.rect);
+                            button.clicked()
+                        };
+                        if cabe_numa_linha {
+                            ui.horizontal(|ui| {
+                                titulo(ui);
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    close = fechar(ui);
+                                    acoes(ui);
+                                });
                             });
-                        });
+                        } else {
+                            ui.horizontal(|ui| {
+                                titulo(ui);
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    close = fechar(ui);
+                                });
+                            });
+                            ui.horizontal(|ui| {
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    acoes(ui);
+                                });
+                            });
+                        }
                         // Alvos de 32 px ou mais: o dedo no Android acerta.
                         ui.horizontal_wrapped(|ui| {
                             let ready = !busy && self.text.is_some();
