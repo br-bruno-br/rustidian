@@ -872,6 +872,22 @@ fn paint_swatch(ui: &Ui, color: NativeColor, center: Pos2) {
     );
 }
 
+/// Uma amostra de cor clicável (a fileira de cores do menu da célula de tabela): a mesma amostra
+/// da barra, com o nome da cor, traduzido, para o leitor de tela e para a dica.
+pub(crate) fn swatch_button(ui: &mut Ui, color: NativeColor) -> egui::Response {
+    let name = rustidian::i18n::t(color_name(color));
+    let (rect, response) = ui.allocate_exact_size(vec2(BUTTON, BUTTON), Sense::click());
+    probe(ui.ctx(), format!("table-color:{}", color_key(color)), rect);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), name));
+    if ui.is_rect_visible(rect) {
+        if response.hovered() || response.is_pointer_button_down_on() {
+            ui.painter().rect_filled(rect, 4, theme::hover_fill(ui));
+        }
+        paint_swatch(ui, color, rect.center());
+    }
+    response.on_hover_text(name)
+}
+
 /// O divisor fino entre os grupos de botões.
 fn divider(ui: &mut Ui) {
     let (rect, _) = ui.allocate_exact_size(vec2(9.0, BUTTON), Sense::hover());

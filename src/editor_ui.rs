@@ -604,7 +604,7 @@ impl TableEdit {
 }
 
 /// The note menu's formatting, in Obsidian's order: label, shortcut, markers.
-const FORMATS: [(&str, &str, &str, &str); 6] = [
+pub(crate) const FORMATS: [(&str, &str, &str, &str); 6] = [
     ("Bold", "Ctrl+B", "**", "**"),
     ("Italic", "Ctrl+I", "*", "*"),
     ("Strikethrough", "", "~~", "~~"),

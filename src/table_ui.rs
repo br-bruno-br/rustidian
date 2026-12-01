@@ -109,6 +109,13 @@ pub struct Tables {
     exit: Option<usize>,
     selection: Option<Selection>,
     drag: Option<CellKey>,
+    /// A seleção de texto que a célula tinha quando o menu de contexto abriu. O menu usa esta
+    /// (e não a ao vivo) enquanto está aberto: um menu cujas linhas somem e aparecem durante o
+    /// clique desloca os itens debaixo do mouse.
+    frozen: Option<(CellKey, Range<usize>)>,
+    /// A seleção que a célula retoma quando recebe o foco de volta depois de formatar (no lugar
+    /// do "selecionar tudo" da navegação): o trecho já formatado.
+    reselect: Option<(CellKey, Range<usize>)>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -806,9 +813,20 @@ impl Tables {
                                     ui.memory_mut(|m| m.request_focus(field_id));
                                     let mut state =
                                         TextEditState::load(ui.ctx(), field_id).unwrap_or_default();
+                                    let length = cell.text.chars().count();
+                                    let (start, end) = match self
+                                        .reselect
+                                        .take()
+                                        .filter(|(reselect, _)| *reselect == key)
+                                    {
+                                        Some((_, range)) => {
+                                            (range.start.min(length), range.end.min(length))
+                                        }
+                                        None => (0, length),
+                                    };
                                     state.cursor.set_char_range(Some(CCursorRange::two(
-                                        CCursor::new(0),
-                                        CCursor::new(cell.text.chars().count()),
+                                        CCursor::new(start),
+                                        CCursor::new(end),
                                     )));
                                     state.store(ui.ctx(), field_id);
                                     ui.scroll_to_rect(cell_rect, None);
@@ -937,6 +955,15 @@ impl Tables {
                                     pulldown_cmark::Alignment::Right => egui::Align2::RIGHT_TOP,
                                     _ => egui::Align2::LEFT_TOP,
                                 };
+                                // The right button must not drop the selection of the cell that
+                                // has focus (egui collapses it on any press): remember it here,
+                                // and put it back below when the press landed inside it.
+                                let kept = (focused
+                                    && ui.input(|input| {
+                                        input.pointer.button_pressed(egui::PointerButton::Secondary)
+                                    }))
+                                .then(|| text_selection(ui.ctx(), field_id))
+                                .flatten();
                                 let response = ui.put(
                                     inner,
                                     TextEdit::singleline(&mut cell.text)
@@ -958,6 +985,22 @@ impl Tables {
                                         })
                                         .layouter(&mut layouter),
                                 );
+                                if let Some(kept) = kept
+                                    && response.contains_pointer()
+                                {
+                                    let mut state =
+                                        TextEditState::load(ui.ctx(), field_id).unwrap_or_default();
+                                    let at = state
+                                        .cursor
+                                        .char_range()
+                                        .map_or(usize::MAX, |range| range.primary.index.0);
+                                    // A press outside the selection moves the caret, as always.
+                                    let sorted = kept.as_sorted_char_range();
+                                    if (sorted.start.0..=sorted.end.0).contains(&at) {
+                                        state.cursor.set_char_range(Some(kept));
+                                        state.store(ui.ctx(), field_id);
+                                    }
+                                }
                                 if !focused {
                                     let mut math_ui =
                                         ui.new_child(egui::UiBuilder::new().max_rect(inner));
@@ -1074,8 +1117,79 @@ impl Tables {
                                         && rows.contains(&row)
                                         && columns.contains(&column)
                                 });
+                                // The menu works on the selection the cell had when it opened
+                                // (frozen): items that appear and vanish during the click would
+                                // move what is under the mouse. A block of cells keeps the old menu.
+                                if response.secondary_clicked() {
+                                    self.frozen = (focused && selected.is_none())
+                                        .then(|| text_selection(ui.ctx(), field_id))
+                                        .flatten()
+                                        .map(|range| {
+                                            let range = range.as_sorted_char_range();
+                                            (key, range.start.0..range.end.0)
+                                        });
+                                }
+                                let frozen = self
+                                    .frozen
+                                    .clone()
+                                    .filter(|(frozen, _)| *frozen == key && selected.is_none())
+                                    .map(|(_, range)| range);
                                 response.context_menu(|ui| {
                                     crate::theme::menu_style(ui);
+                                    if let Some(range) = frozen {
+                                        // The note menu's formatting and the highlight colours,
+                                        // applied to the selected part of the cell only.
+                                        let mut formatted: Option<(String, Range<usize>)> = None;
+                                        for (label, _, opening, closing) in
+                                            crate::editor_ui::FORMATS
+                                        {
+                                            let response = ui.button(rustidian::i18n::t(label));
+                                            crate::ui_probe::record(
+                                                ui.ctx(),
+                                                format!("table-format:{label}"),
+                                                response.rect,
+                                            );
+                                            if response.clicked() {
+                                                let mut text = cell.text.clone();
+                                                let next = rustidian::editor::wrap(
+                                                    &mut text,
+                                                    range.clone(),
+                                                    opening,
+                                                    closing,
+                                                );
+                                                formatted = Some((text, next));
+                                            }
+                                        }
+                                        ui.horizontal(|ui| {
+                                            for color in rustidian::highlight::NativeColor::ALL {
+                                                if crate::format_bar_ui::swatch_button(ui, color)
+                                                    .clicked()
+                                                {
+                                                    let mut text = cell.text.clone();
+                                                    let next = rustidian::highlight::toggle_native(
+                                                        &mut text,
+                                                        range.clone(),
+                                                        color,
+                                                    );
+                                                    formatted = Some((text, next));
+                                                }
+                                            }
+                                        });
+                                        ui.separator();
+                                        if let Some((text, next)) = formatted {
+                                            // The change is a step of its own: a point before it
+                                            // (here) and one after (`separate_edit`), so one
+                                            // Ctrl+Z undoes all of it and typing does not merge.
+                                            checkpoint(ui.ctx(), id, &tab.document.text);
+                                            cell.text = text.clone();
+                                            self.reselect = Some((key, next));
+                                            separate_edit = true;
+                                            edit =
+                                                Some((table, Action::Cell { row, column, text }));
+                                            menu_focus = Some(key);
+                                            ui.close();
+                                        }
+                                    }
                                     let columns = view.model.alignments.len();
                                     let count = view.model.rows.len();
                                     if let Some(selection) = selected {
@@ -1800,6 +1914,13 @@ impl Tables {
             Err(error) => self.error = Some(error.into()),
         }
     }
+}
+
+/// The part of a cell's text that is selected (non-empty), as the cell's editor state has it.
+fn text_selection(ctx: &egui::Context, field: egui::Id) -> Option<CCursorRange> {
+    TextEditState::load(ctx, field)
+        .and_then(|state| state.cursor.char_range())
+        .filter(|range| !range.is_empty())
 }
 
 fn feed_history(ctx: &egui::Context, id: egui::Id, text: &str) {
