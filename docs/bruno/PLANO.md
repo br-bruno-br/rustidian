@@ -261,11 +261,11 @@ Restaurar da lixeira (copie de `.trash`), mover ou copiar nota entre pastas, bac
 - Renomear confere o nome antes e depois faz `rename` (sem checagem atômica de "não substituir"): a janela era de milissegundos e só importava com o sync gravando o mesmo nome. **Resolvido na R7b-3:** renomear e o ciclo se revezam num portão (ver "Desenho (R7b-3)").
 - R7b-3 ainda não rodou em aparelho nem contra o servidor do re-servidor (R6). Dependem do teste do dono: o `visibilitychange` disparar o ciclo ao voltar para o app, a pasta `/data/data/<pacote>/files/sync` ser gravável, o ureq alcançar o IP da Tailscale pela VPN do Android, e a frase a cada abertura ser aceitável.
 
-## R16: assinatura das atualizações (feito, falta a chave do dono)
+## R16: assinatura das atualizações (feito; a chave pública do dono entrou em 4a4fb09)
 
 Só a ideia veio do opensidian (SHA256SUMS assinado, chave pública no app); o código é nosso e do zero. **Não existe auto-update nem rede nova**: é só a conferência local do que o dono baixou.
 
-**Desenho.** O release tem `SHA256SUMS` (formato do `sha256sum`) e `SHA256SUMS.sig` (assinatura ed25519 da lista, texto fixo `rustidian-release-v1\n` + a lista, em hexadecimal). O app embute só a chave pública (`src/atualizacao/chave-publica.txt`, `include_str!`; hoje diz `NENHUMA`). O módulo `src/atualizacao.rs` serve ao app e ao `xtask` (incluído por `#[path]`), então quem assina e quem confere usam o mesmo formato.
+**Desenho.** O release tem `SHA256SUMS` (formato do `sha256sum`) e `SHA256SUMS.sig` (assinatura ed25519 da lista, texto fixo `rustidian-release-v1\n` + a lista, em hexadecimal). O app embute só a chave pública (`src/atualizacao/chave-publica.txt`, `include_str!`; em 01/12/2026 já tem a chave do dono, desde 4a4fb09). O módulo `src/atualizacao.rs` serve ao app e ao `xtask` (incluído por `#[path]`), então quem assina e quem confere usam o mesmo formato.
 - **Crate:** `ed25519-dalek` 2.2 (BSD-3-Clause, compatível com MIT; Rust puro, assina e verifica, do RustCrypto/dalek, a mais usada), com `default-features = false`; `sha2` já estava no lock. Fica de fora a `minisign-verify` (só verifica, e não teríamos o `minisign` para assinar).
 - **`cargo xtask release --dir PASTA [--chave ARQUIVO]`:** gera `SHA256SUMS` de todos os arquivos da pasta e assina. A chave vem de `--chave` ou do CAMINHO em `RUSTIDIAN_CHAVE_PRIVADA` (nunca a chave em argumento ou variável). Sem chave: o release sai, avisa em voz alta e apaga qualquer `.sig` velho. Recusa uma chave que não seja a par da pública embutida, e confere o resultado do mesmo jeito que o app.
 - **`cargo xtask package-linux ... [--chave ARQUIVO]`:** põe `SHA256SUMS` (+ `.sig`) dentro do tar.gz, cobrindo todos os arquivos do pacote.
@@ -286,8 +286,8 @@ Só a ideia veio do opensidian (SHA256SUMS assinado, chave pública no app); o c
 O dono quer o quadro como no Heptabase: um lugar de **organizar** as notas, não só de desenhar. Só a ideia vem de fora; o código é nosso. O formato continua JSON Canvas 1.0 puro (o Obsidian abre o mesmo arquivo): o que o app grava a mais são campos opcionais e ignoráveis (`rustidianCollapsed`, `rustidianHeight`), e os campos desconhecidos seguem preservados como no R14.
 
 - **H1 (feito):** nota = cartão vivo (mostra, rola e edita a nota de verdade, um `Document` só), recolher/expandir, trazer notas por arrastar do explorador e pela Biblioteca, abrir a nota no outro painel. Detalhes na linha H1 da tabela de fatias.
-- **H2 (próximo):** *onde esta nota aparece* (índice dos quadros que citam cada nota e uma seção no painel de links da nota, em andamento em outra frente), seções melhores (cartão mostra e edita só um trecho: `subpath` por cabeçalho), **quadro dentro de quadro** (cartão de `.canvas` que abre e mostra o quadro menor) e (feito no H2b) atualizar o `file` dos cartões quando a nota é renomeada ou movida pelo app.
-- **H3 (depois):** *organizar sozinho*: alinhar, espaçar e distribuir os cartões, e arrumar em mapa mental a partir de um cartão; etiquetas e cores com **filtro** (mostrar só os cartões de uma cor ou etiqueta).
+- **H2 (código em `canvas_section.rs` e `canvas_mini.rs`; ver `QUADRO-H2H3.md`):** *onde esta nota aparece* (índice dos quadros que citam cada nota e uma seção no painel de links da nota, em andamento em outra frente), seções melhores (cartão mostra e edita só um trecho: `subpath` por cabeçalho), **quadro dentro de quadro** (cartão de `.canvas` que abre e mostra o quadro menor) e (feito no H2b) atualizar o `file` dos cartões quando a nota é renomeada ou movida pelo app.
+- **H3 (código em `canvas_layout.rs`; ver `QUADRO-H2H3.md`):** *organizar sozinho*: alinhar, espaçar e distribuir os cartões, e arrumar em mapa mental a partir de um cartão; etiquetas e cores com **filtro** (mostrar só os cartões de uma cor ou etiqueta).
 
 ## UX v1: interface e editor (branch `ux-v1`, 22/11/2026)
 
@@ -431,7 +431,7 @@ A rodada 5 caiu para 6 por uma regressão minha ("Criar link" cobria o trecho), 
 - **R6:** login no Google pelo `rclone config` (no re-servidor, com o navegador do PC), e criar e guardar as duas senhas.
 - **R7:** ok para instalar o Android SDK e o NDK (~5–8 GB) no PC; instalar o APK no celular.
 - Escolher a frase-senha do cofre (só ele digita).
-- **R16:** gerar a chave de assinatura dele (passo a passo na seção R16) e decidir se o Actions ganha um segredo para assinar o pacote do CI.
+- **R16:** a chave já foi gerada (4a4fb09). Falta decidir se o Actions ganha um segredo para assinar o pacote do CI.
 
 ## Contribuir com o original (MasihMoafi/rustidian)
 
