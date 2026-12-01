@@ -11,7 +11,7 @@ use rustidian::{
     vault::{Document, Vault},
 };
 use std::{
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::mpsc::{self, Receiver},
     time::SystemTime,
 };
@@ -703,6 +703,7 @@ impl Manager {
         ctx: &egui::Context,
         vault: &Vault,
         historico: &Historico,
+        abertas: &[(&Path, &str)],
     ) -> Option<Restore> {
         self.poll(ctx);
         let mut restore = None;
@@ -1355,11 +1356,20 @@ impl Manager {
             let trecho = self.erase_input.clone();
             // O trecho vai exato (sem trim) para o fundo; só vale com 3 letras de verdade.
             let valido = trecho.chars().filter(|c| !c.is_whitespace()).count() >= 3;
+            // O texto de agora é o do editor (pode ter mudanças sem salvar); o arquivo só vale
+            // quando a nota não está aberta em aba nenhuma.
+            let no_editor = abertas
+                .iter()
+                .find(|(path, _)| Some(*path) == self.path.as_deref())
+                .map(|(_, texto)| *texto);
             let ainda_na_nota = valido
-                && self
-                    .expected
-                    .as_ref()
-                    .is_some_and(|document| document.text.contains(&trecho));
+                && match no_editor {
+                    Some(texto) => texto.contains(&trecho),
+                    None => self
+                        .expected
+                        .as_ref()
+                        .is_some_and(|document| document.text.contains(&trecho)),
+                };
             let dialog = egui::Modal::new(egui::Id::unique("erase-history-text"))
                 .frame(theme::dialog_frame(ctx));
             let modal = dialog.show(ctx, |ui| {

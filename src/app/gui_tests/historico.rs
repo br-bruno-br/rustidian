@@ -743,7 +743,7 @@ fn tirar_o_nome_devolve_a_versao_ao_normal() {
 
 const COM_SENHA: &str = "# Cofre\n\nA senha do wifi é senha-123-secreta e não pode vazar.\n";
 
-fn tela_com_senha_no_historico() -> Session {
+fn sessao_com_senha_aberta() -> Session {
     let mut session = Session::open_with(&[("Cofre.md", COM_SENHA.as_bytes())]);
     session.wait_for(|app| app.historico.is_some());
     {
@@ -765,9 +765,18 @@ fn tela_com_senha_no_historico() -> Session {
     }
     session.open_note("Cofre");
     esperar_versoes(&mut session, "Cofre.md", 3);
+    session
+}
+
+fn abrir_a_tela(session: &mut Session) {
     session.command("File recovery: Open local history");
     session.wait_for(|app| app.recovery_manager.active());
-    esperar_a_tela(&mut session);
+    esperar_a_tela(session);
+}
+
+fn tela_com_senha_no_historico() -> Session {
+    let mut session = sessao_com_senha_aberta();
+    abrir_a_tela(&mut session);
     session
 }
 
@@ -987,4 +996,51 @@ fn salvar_nao_apaga_o_erro_do_aviso_de_restaurar_e_dar_certo_apaga() {
     click_label(&mut session, "Salvar e continuar");
     session.wait_for(|app| app.pending.is_none());
     assert_eq!(session.app().error, None);
+}
+
+const AVISO_DO_TRECHO: &str = "A nota ainda tem este trecho.";
+
+/// Edita a nota aberta sem salvar: o texto novo só existe no editor.
+fn editar_sem_salvar(session: &mut Session, texto: &str) {
+    session.app_mut().autosave_enabled = false;
+    session.command("Source editing");
+    session.key(CTRL, egui::Key::A);
+    session.type_text(texto);
+    assert_eq!(session.active_text(), texto);
+}
+
+#[test]
+fn o_aviso_do_trecho_olha_o_editor_e_nao_o_arquivo_salvo() {
+    let mut session = sessao_com_senha_aberta();
+    // A senha já saiu do editor, mas o arquivo ainda a tem: não há o que avisar.
+    editar_sem_salvar(&mut session, "# Cofre\n\nSem segredo aqui.\n");
+    assert!(
+        std::fs::read_to_string(session.path("Cofre.md"))
+            .unwrap()
+            .contains("senha-123-secreta"),
+        "o arquivo salvo ainda tem a senha"
+    );
+    abrir_a_tela(&mut session);
+    click_label(&mut session, "Apagar do histórico…");
+    session.type_text("senha-123-secreta");
+    session.settle();
+    assert!(
+        !session.has_label(AVISO_DO_TRECHO),
+        "o editor não tem mais o trecho"
+    );
+}
+
+#[test]
+fn o_aviso_do_trecho_aparece_quando_so_o_editor_tem_o_trecho() {
+    let mut session = sessao_com_senha_aberta();
+    // O trecho foi digitado e ainda não foi salvo: a próxima versão o traria de volta.
+    editar_sem_salvar(&mut session, "# Cofre\n\nsegredo-so-no-editor\n");
+    abrir_a_tela(&mut session);
+    click_label(&mut session, "Apagar do histórico…");
+    session.type_text("segredo-so-no-editor");
+    session.settle();
+    assert!(
+        session.has_label(AVISO_DO_TRECHO),
+        "o editor tem o trecho sem salvar"
+    );
 }

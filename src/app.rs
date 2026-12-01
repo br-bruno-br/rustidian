@@ -6308,7 +6308,12 @@ impl NotesApp {
         }
         if self.recovery_manager.open {
             if let (Some(vault), Some(historico)) = (&self.vault, &self.historico) {
-                if let Some(request) = self.recovery_manager.show(ctx, vault, historico) {
+                if let Some(request) = self.recovery_manager.show(
+                    ctx,
+                    vault,
+                    historico,
+                    &textos_abertos(&self.tabs, &self.card_tabs),
+                ) {
                     if self.tabs.iter().any(|tab| {
                         tab.document.path == request.expected.path && tab.document.dirty()
                     }) {
@@ -6771,7 +6776,12 @@ impl NotesApp {
             && !self.recovery_manager.open
             && let (Some(vault), Some(historico)) = (&self.vault, &self.historico)
         {
-            let _ = self.recovery_manager.show(ctx, vault, historico);
+            let _ = self.recovery_manager.show(
+                ctx,
+                vault,
+                historico,
+                &textos_abertos(&self.tabs, &self.card_tabs),
+            );
             if let Some(error) = self.recovery_manager.take_error() {
                 self.error = Some(error);
             }
@@ -9253,6 +9263,14 @@ impl NotesApp {
 /// Grava uma nota NOVA na pasta (nunca sobrescreve: o cofre recusa um nome que já existe e o
 /// nome é escolhido entre os livres). `pick(ocupado)` dá o nome do arquivo; devolve o caminho
 /// relativo ao cofre.
+/// O texto de cada nota aberta (abas e cartões do quadro), com as mudanças que ainda não foram salvas.
+fn textos_abertos<'a>(tabs: &'a [Tab], cards: &'a [Tab]) -> Vec<(&'a Path, &'a str)> {
+    tabs.iter()
+        .chain(cards)
+        .map(|tab| (tab.document.path.as_path(), tab.document.text.as_str()))
+        .collect()
+}
+
 fn write_new_note(
     vault: &mut Vault,
     folder: &Path,
