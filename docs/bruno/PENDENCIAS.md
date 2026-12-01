@@ -36,7 +36,7 @@ Para cada item, o fluxo é o da `/orquestra`:
 | A16 | Busca: lupa e botão de limpar; marcar a nota aberta; "Apagar" perto da navegação (`UXS:80`, `UXD:93,190`) | busca | P | pendente |
 | A17 | Rodapé: "Nota" ambíguo e rodapé repetido; contraste do "Usar paleta" no Elpis Gold (`UXD:44,48,119,288,311`) | tema | P | pendente |
 | A18 | Polimento: ajustes de 1 a 2 px, cursor no texto de exemplo, cards ao rolar, amostra escura e raiz da árvore (`UXD:63,80`) | tema | P | pendente |
-| A19 | Renomear ou mover pasta com subpastas dá "Acesso negado" no Windows com o vigia ligado (`PLANO.md:158`, teste ignorado em `navegacao.rs:2184`) | arquivos (`operations.rs`, `watcher.rs`) | M | pendente |
+| A19 | Renomear ou mover pasta com subpastas dá "Acesso negado" no Windows com o vigia ligado (`PLANO.md:158`, teste ignorado em `navegacao.rs:2184`) | arquivos (`operations.rs`, `watcher.rs`) | M | feito (762a12f) |
 | A20 | Trava do cofre contra dois programas abertos ao mesmo tempo (`COMPARACAO:175`) | arquivos | M | pendente |
 | A21 | Testes instáveis sob carga: `copiar_pasta`, `folder_move_behavior`, `historico_h3h4`, autosave do quadro (só o teste) e calendário | testes | M | pendente |
 | A22 | Digitação em nota de 5.000 linhas leva de 73 a 86 ms por quadro; perfilar e baixar (`UXD:351`, `PLANO.md:353`) | desempenho | G | pendente |
