@@ -13,7 +13,7 @@ Fonte: `docs/bruno/UPSTREAM-2026-12-01.md`, com os 18 commits do original de `19
 | # | Item | Estado |
 |---|---|---|
 | 1 | Blocos `query` na Leitura: lista clicável de notas que batem | feito (6c08da4, cfd74c9) |
-| 2 | Setas Cima e Baixo entre células de tabela | pendente |
+| 2 | Setas Cima e Baixo entre células de tabela | feito (864d30c, 6ba7170) |
 | 3 | Menu de formatação na seleção dentro da célula | pendente |
 | 4 | Rolagem automática ao arrastar a seleção (primeiro um teste que reproduz o defeito) | pendente |
 | 5 | Dependências seguras num commit: walkdir, regex, url, ureq, pulldown-cmark, rustix, base64 0.23 | pendente |
