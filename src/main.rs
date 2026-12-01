@@ -1,4 +1,6 @@
 mod app;
+mod block_drag_ui;
+mod calendar_ui;
 mod callout_ui;
 mod canvas_library;
 mod canvas_notes;
@@ -7,6 +9,7 @@ mod code_ui;
 mod diagrams;
 mod editor_ui;
 mod explorer_selection;
+mod export_ui;
 mod file_move_ui;
 mod file_tree;
 mod format_bar_ui;
@@ -23,12 +26,15 @@ mod page_pan;
 mod page_preview;
 mod preview;
 mod properties_ui;
+mod quick_capture_ui;
 mod recovery_ui;
 mod session;
+mod slash_menu_ui;
 mod svg_loader;
 mod syntax;
 mod table_layout;
 mod table_ui;
+mod tasks_ui;
 #[cfg(feature = "agente")]
 mod terminal_ui;
 mod theme;
@@ -36,6 +42,7 @@ mod title_ui;
 mod ui_probe;
 mod vault_manager;
 mod window;
+mod word_goal;
 mod workspace_ui;
 
 use rustidian::vaults::resolve_input;

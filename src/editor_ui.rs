@@ -235,6 +235,18 @@ pub struct Editor {
     multi: crate::multicursor_ui::MultiCursor,
     /// UX v1: a barra de formatação que flutua acima do texto selecionado.
     format_bar: crate::format_bar_ui::FormatBar,
+    /// Modo foco (máquina de escrever): ao digitar ou mover o cursor pelo teclado, a rolagem leva a
+    /// linha do cursor ao meio da área do editor. O app liga isto a cada quadro.
+    pub typewriter: bool,
+    /// Pede um único centramento (ao entrar no foco), assim que o editor tiver o foco.
+    pub typewriter_enter: bool,
+    /// Onde o cursor estava no quadro anterior: só um cursor que andou puxa a rolagem, então a roda
+    /// do mouse solta a linha até a próxima digitação.
+    typewriter_cursor: Option<usize>,
+    /// Item 15: o menu "/" de blocos.
+    slash: crate::slash_menu_ui::SlashMenu,
+    /// Item 19: a alça que arrasta blocos e o arrasto em andamento.
+    block_drag: crate::block_drag_ui::BlockDrag,
 }
 
 /// O que o editor guarda do texto que desenhou por último (R15). Com duas notas na tela, o painel
@@ -251,10 +263,52 @@ pub struct DocCaches {
 }
 
 impl Editor {
+    /// Máquina de escrever do modo foco: leva a linha do cursor ao meio da área do editor quando o
+    /// cursor andou pelo teclado (digitar, setas, desfazer) e no centramento pedido ao entrar.
+    /// Clicar, arrastar a seleção e rolar com a roda não puxam nada. A rolagem é a animação normal
+    /// do egui até um alvo fixo na coordenada do texto, então não há ida e volta entre quadros.
+    fn typewriter_scroll(&mut self, ui: &egui::Ui, output: &egui::text_edit::TextEditOutput) {
+        let cursor = output.cursor_range.map(|range| range.primary.index.0);
+        let focused = output.response.has_focus();
+        let pointer = ui.input(|input| input.pointer.any_down() || input.pointer.any_released());
+        let moved = cursor.is_some() && cursor != self.typewriter_cursor;
+        if focused && (self.typewriter_enter || (moved && !pointer)) {
+            self.typewriter_enter = false;
+            if let Some(range) = output.cursor_range {
+                let caret = output
+                    .galley
+                    .pos_from_cursor(range.primary)
+                    .translate(output.galley_pos.to_vec2());
+                ui.scroll_to_rect(caret, Some(egui::Align::Center));
+            }
+        }
+        self.typewriter_cursor = cursor;
+    }
+
     /// R17: quantos cursores o editor tem agora (só os testes de tela olham).
     #[cfg(test)]
     pub fn multi_cursor_count(&self) -> usize {
         self.multi.count()
+    }
+
+    /// O texto das linhas que têm altura no último layout: as dobradas ficam com altura zero
+    /// (só os testes de tela olham).
+    #[cfg(test)]
+    pub fn visible_text(&self) -> String {
+        let Some(cache) = &self.layout_cache else {
+            return String::new();
+        };
+        let text: Vec<char> = cache.galley.text().chars().collect();
+        let mut shown = String::new();
+        let mut at = 0;
+        for row in &cache.galley.rows {
+            let end = (at + row.char_count_including_newline().0).min(text.len());
+            if row.height() > 0.0 {
+                shown.extend(&text[at..end]);
+            }
+            at = end;
+        }
+        shown
     }
 
     /// Os retângulos das palavras sublinhadas no último quadro (só os testes de tela olham).
@@ -1579,6 +1633,39 @@ impl Editor {
         }
     }
 
+    /// Item 19: aplica o bloco que a alça soltou. O texto muda de uma vez só, então um Ctrl+Z
+    /// devolve tudo; a seleção fica no bloco movido. Roda no fim do quadro, depois de tudo o que
+    /// lê o texto por posição.
+    fn apply_block_move(
+        &mut self,
+        ctx: &egui::Context,
+        tab: &mut Tab,
+        id: egui::Id,
+        movement: crate::block_drag_ui::Move,
+    ) {
+        let before = tab.document.text.clone();
+        let mut state = TextEditState::load(ctx, id).unwrap_or_default();
+        let selection = state.cursor.char_range().unwrap_or_default();
+        let Some(range) = self.block_drag.apply(&mut tab.document.text, movement) else {
+            return;
+        };
+        let text = &tab.document.text;
+        let cursor = CCursorRange::two(
+            CCursor::new(text[..range.start].chars().count()),
+            CCursor::new(text[..range.end].chars().count()),
+        );
+        let mut undoer = state.undoer();
+        undoer.add_undo(&(selection, before));
+        undoer.add_undo(&(cursor, text.clone()));
+        state.set_undoer(undoer);
+        state.cursor.set_char_range(Some(cursor));
+        state.store(ctx, id);
+        self.selection = Some((tab.id(), cursor));
+        tab.edited();
+        self.focus = true;
+        ctx.request_repaint();
+    }
+
     /// A palavra errada sob `pos` (ponto da tela), com as correcoes dela; `None` fora de uma.
     fn spell_target_at(
         &self,
@@ -1999,6 +2086,26 @@ impl Editor {
         ctx.memory_mut(|memory| memory.request_focus(id));
     }
 
+    /// O menu "/" no cursor, se há um (ver `slash_menu_ui`). Fica de fora a nota de texto puro, a
+    /// seleção não vazia e a linha em que o autocompletar do `[[` já está aberto.
+    fn slash_open(
+        &mut self,
+        tab: &Tab,
+        cursor: CCursorRange,
+    ) -> Option<crate::slash_menu_ui::Open> {
+        if tab.document.is_plain_text()
+            || cursor.primary != cursor.secondary
+            || link_completion(&tab.document.text, cursor.primary.index.0).is_some()
+        {
+            return None;
+        }
+        self.slash.sync(
+            &tab.document.path,
+            &tab.document.text,
+            cursor.primary.index.0,
+        )
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn show(
         &mut self,
@@ -2228,9 +2335,9 @@ impl Editor {
         }
         cp.at(1538);
         if action_ready && !self.multi.is_active(id) && ui.memory(|m| m.has_focus(id)) {
-            let cursor = TextEditState::load(ui.ctx(), id)
-                .and_then(|s| s.cursor.char_range())
-                .map(|c| c.primary.index.0);
+            let cursor_range =
+                TextEditState::load(ui.ctx(), id).and_then(|s| s.cursor.char_range());
+            let cursor = cursor_range.map(|c| c.primary.index.0);
             if let Some(cursor) = cursor {
                 let completion = link_completion(&tab.document.text, cursor);
                 let key = completion
@@ -2281,6 +2388,25 @@ impl Editor {
                     {
                         self.choose_link_candidate(ui.ctx(), tab, id, &completion, candidate);
                         action_handled = true;
+                    }
+                } else if let Some(open) =
+                    cursor_range.and_then(|range| self.slash_open(tab, range))
+                {
+                    // O menu "/" aberto: as teclas são dele antes do TextEdit (e do Enter da lista).
+                    if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape)) {
+                        self.slash.dismiss();
+                    } else {
+                        if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::ArrowDown)) {
+                            self.slash.step(true, &open);
+                        }
+                        if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::ArrowUp)) {
+                            self.slash.step(false, &open);
+                        }
+                        if consume_action(ui, egui::Modifiers::NONE, &[Key::Tab, Key::Enter]) {
+                            let item = self.slash.selected(&open);
+                            apply_slash_item(ui.ctx(), tab, id, &open.query, item);
+                            action_handled = true;
+                        }
                     }
                 }
             }
@@ -3190,6 +3316,9 @@ impl Editor {
         slow("heading folds", tab.document.text.len(), || {
             paint_heading_folds(ui, &positioned, &self.sections, &mut collapsed)
         });
+        slow("list folds", tab.document.text.len(), || {
+            paint_list_folds(ui, &positioned, &self.sections, &mut collapsed)
+        });
         cp.at(2264);
         if live {
             let mut hidden = self.sections.hidden(&collapsed);
@@ -3478,6 +3607,11 @@ impl Editor {
                 .translate(output.galley_pos.to_vec2());
             ui.scroll_to_rect(rect, Some(egui::Align::Center));
         }
+        if self.typewriter {
+            self.typewriter_scroll(ui, &output);
+        } else {
+            self.typewriter_cursor = None;
+        }
         cp.at(2543);
         // Alt+clique acrescenta um cursor (R17); não segue o link sob ele.
         let pressed_button = ui.input(|input| {
@@ -3669,8 +3803,91 @@ impl Editor {
                 self.choose_link_candidate(ui.ctx(), tab, id, &completion, candidate);
             }
         }
+        // O menu "/" de blocos (item 15), o mesmo padrão do popup do `[[`: o clique num item tira
+        // o foco do editor, então o retângulo do popup vale como "ainda aberto" (completion_popup).
+        if (output.response.has_focus() || pointer_in_completion)
+            && !self.multi.is_active(id)
+            && let Some(cursor) = completion_cursor
+            && let Some(open) = self.slash_open(tab, cursor)
+        {
+            let anchor = output
+                .galley
+                .pos_from_cursor(CCursor::new(open.query.range.start))
+                .translate(output.galley_pos.to_vec2());
+            let (chosen, rect) = self.slash.show(ui, id, &open, anchor);
+            self.completion_popup = Some((id, rect));
+            if let Some(item) = chosen {
+                apply_slash_item(ui.ctx(), tab, id, &open.query, item);
+            }
+        }
         cp.at(2705);
         self.show_format_bar(ui, tab, id, &output, &images, context_menu_open);
+        cp.at(2706);
+        let block_move = {
+            let origin = output.galley_pos.to_vec2();
+            let char_rect = |character: usize| positioned.at(character).translate(origin);
+            let char_at = |point: egui::Pos2| {
+                output
+                    .galley
+                    .cursor_from_pos(point - output.galley_pos)
+                    .index
+                    .0
+            };
+            // A seta de dobra do bloco (a de um título com corpo ou a de um item com filhos),
+            // para a alça não ficar em cima dela: `first` é o caractere do começo do bloco e
+            // `last` o do marcador do item, depois do recuo.
+            let fold_rect = |first: usize, last: usize| {
+                let folds = &self.sections.1;
+                let at = folds.partition_point(|fold| fold.marker_chars < first);
+                if let Some(fold) = folds.get(at).filter(|fold| fold.marker_chars <= last) {
+                    let marker = char_rect(fold.marker_chars);
+                    return Some(egui::Rect::from_center_size(
+                        egui::pos2(marker.min.x - 16.0, marker.center().y),
+                        egui::vec2(16.0, 18.0),
+                    ));
+                }
+                let headings = &self.sections.0;
+                let at = headings.partition_point(|section| section.heading_chars.start < first);
+                headings
+                    .get(at)
+                    .filter(|section| {
+                        section.heading_chars.start == first && !section.body_chars.is_empty()
+                    })
+                    .map(|_| {
+                        let row = char_rect(first);
+                        egui::Rect::from_center_size(
+                            egui::pos2(output.response.rect.left() - 16.0, row.center().y),
+                            egui::vec2(16.0, 18.0),
+                        )
+                    })
+            };
+            let allowed = live
+                && !ui.is_sizing_pass()
+                && !tab.document.is_plain_text()
+                && !tab.document.is_image()
+                && !context_menu_open
+                && self.completion_popup.is_none()
+                && !self.multi.is_active(id)
+                && ui.is_enabled()
+                && ui.memory(|memory| memory.allows_interaction(ui.layer_id()));
+            let outcome = self.block_drag.show(
+                ui,
+                &crate::block_drag_ui::Input {
+                    tab: tab.id(),
+                    text: &tab.document.text,
+                    version: self.source_version,
+                    allowed,
+                    area: output.response.rect,
+                    char_rect: &char_rect,
+                    char_at: &char_at,
+                    fold_rect: &fold_rect,
+                },
+            );
+            if outcome.refocus {
+                output.response.request_focus();
+            }
+            outcome.drop
+        };
         // Finish source-indexed overlays before changing a marker's byte length.
         cp.at(2709);
         if let Some((callout, kind)) = callout_change {
@@ -3681,6 +3898,9 @@ impl Editor {
                 self.focus = true;
                 ui.ctx().request_repaint();
             }
+        }
+        if let Some(movement) = block_move {
+            self.apply_block_move(ui.ctx(), tab, id, movement);
         }
         cp.at(2718);
         if let Some(vault) = vault
@@ -3700,6 +3920,36 @@ impl Editor {
         }
         follow
     }
+}
+
+/// Troca a barra do menu "/" e o filtro pelo bloco escolhido, com o cursor onde se escreve. É um
+/// passo só no desfazer: o Ctrl+Z devolve a barra e o filtro como estavam.
+fn apply_slash_item(
+    ctx: &egui::Context,
+    tab: &mut Tab,
+    id: egui::Id,
+    query: &rustidian::editor::SlashQuery,
+    item: rustidian::editor::SlashItem,
+) {
+    let mut state = TextEditState::load(ctx, id).unwrap_or_default();
+    let before_cursor = state
+        .cursor
+        .char_range()
+        .unwrap_or_else(|| CCursorRange::one(CCursor::new(query.range.end)));
+    let before = tab.document.text.clone();
+    let Some(caret) = rustidian::editor::apply_slash(&mut tab.document.text, query, item) else {
+        return;
+    };
+    let mut undoer = state.undoer();
+    undoer.add_undo(&(before_cursor, before));
+    let cursor = CCursorRange::one(CCursor::new(caret));
+    state.cursor.set_char_range(Some(cursor));
+    undoer.add_undo(&(cursor, tab.document.text.clone()));
+    state.set_undoer(undoer);
+    state.store(ctx, id);
+    tab.edited();
+    ctx.memory_mut(|memory| memory.request_focus(id));
+    ctx.request_repaint();
 }
 
 fn set_cursor(ctx: &egui::Context, id: egui::Id, caret: usize) {
@@ -4070,7 +4320,7 @@ fn paint_heading_folds(
             egui::Sense::click(),
         );
         crate::ui_probe::record(ui.ctx(), format!("edit-fold:{index}"), rect);
-        if toggle.clicked() {
+        if toggle.clicked() || crate::block_drag_ui::take_fold_click(ui.ctx(), rect) {
             output.response.request_focus();
             if folded {
                 collapsed.remove(&section.key);
@@ -4093,10 +4343,11 @@ fn paint_heading_folds(
             }
             ui.ctx().request_repaint();
         }
-        if folded
+        if (folded
             || row.contains(ui.input(|input| input.pointer.hover_pos().unwrap_or_default()))
             || toggle.hovered()
-            || toggle.has_focus()
+            || toggle.has_focus())
+            && !crate::block_drag_ui::covers_fold(ui.ctx(), rect)
         {
             crate::theme::disclosure(ui, if folded { 0.0 } else { 1.0 }, &toggle);
         }
@@ -4104,6 +4355,95 @@ fn paint_heading_folds(
             "Expandir seção"
         } else {
             "Recolher seção"
+        });
+    }
+}
+
+/// The fold triangle of each list item that has lines under it, in the same place and style as a
+/// heading's: left of the marker, shown on hover and always while folded. The state is the
+/// sections' `collapsed` set (keys `li:...`); folding only hides rows, the text is untouched.
+fn paint_list_folds(
+    ui: &mut egui::Ui,
+    positioned: &PositionedText<'_>,
+    sections: &rustidian::folding::Sections,
+    collapsed: &mut HashSet<String>,
+) {
+    let folds = &sections.1;
+    let output = positioned.output;
+    let rows = &output.galley.rows;
+    if folds.is_empty() || rows.is_empty() {
+        return;
+    }
+    let origin = output.galley_pos.to_vec2();
+    let clip = ui.clip_rect();
+    // A long list has thousands of items: only the rows that reach the screen get a look.
+    let first_row = rows.partition_point(|row| row.max_y() + origin.y < clip.top());
+    let end_row = rows.partition_point(|row| row.min_y() + origin.y <= clip.bottom());
+    if first_row >= end_row {
+        return;
+    }
+    let first_char = match first_row {
+        0 => 0,
+        row => positioned.row_ends[row - 1] + usize::from(rows[row - 1].ends_with_newline),
+    };
+    let last_char = positioned.row_ends[end_row - 1];
+    let pointer = ui.input(|input| input.pointer.hover_pos().unwrap_or_default());
+    let from = folds.partition_point(|fold| fold.marker_chars < first_char);
+    for (index, fold) in folds.iter().enumerate().skip(from) {
+        if fold.marker_chars > last_char {
+            break;
+        }
+        let marker = positioned.at(fold.marker_chars).translate(origin);
+        if marker.height() <= 0.0 {
+            continue;
+        }
+        let row = egui::Rect::from_min_max(
+            egui::pos2(output.response.rect.left(), marker.top()),
+            egui::pos2(output.response.rect.right(), marker.bottom()),
+        );
+        if !row.intersects(clip) {
+            continue;
+        }
+        let folded = collapsed.contains(&fold.key);
+        let rect = egui::Rect::from_center_size(
+            egui::pos2(marker.min.x - 16.0, row.center().y),
+            egui::vec2(16.0, 18.0),
+        );
+        let toggle = ui.interact(
+            rect,
+            output.response.id.with(("list-fold", &fold.key)),
+            egui::Sense::click(),
+        );
+        crate::ui_probe::record(ui.ctx(), format!("edit-listfold:{index}"), rect);
+        if toggle.clicked() || crate::block_drag_ui::take_fold_click(ui.ctx(), rect) {
+            output.response.request_focus();
+            if folded {
+                collapsed.remove(&fold.key);
+            } else {
+                collapsed.insert(fold.key.clone());
+                if let Some(mut state) = TextEditState::load(ui.ctx(), output.response.id)
+                    && state.cursor.char_range().is_some_and(|cursor| {
+                        fold.body_chars.contains(&cursor.primary.index.0)
+                            || cursor.primary.index.0 == fold.body_chars.end && fold.at_eof
+                    })
+                {
+                    state
+                        .cursor
+                        .set_char_range(Some(CCursorRange::one(CCursor::new(fold.line_end_chars))));
+                    state.store(ui.ctx(), output.response.id);
+                }
+            }
+            ui.ctx().request_repaint();
+        }
+        if (folded || row.contains(pointer) || toggle.hovered() || toggle.has_focus())
+            && !crate::block_drag_ui::covers_fold(ui.ctx(), rect)
+        {
+            crate::theme::disclosure(ui, if folded { 0.0 } else { 1.0 }, &toggle);
+        }
+        toggle.on_hover_text(if folded {
+            "Expandir item da lista"
+        } else {
+            "Recolher item da lista"
         });
     }
 }

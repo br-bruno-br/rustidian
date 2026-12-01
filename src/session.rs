@@ -62,6 +62,10 @@ struct Session {
     /// A tela dividida (R15), pelas posições em `tabs`; sem o campo, um painel só.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     panes: Option<rustidian::panes::Saved>,
+    /// As notas que as abas mostraram por último, a mais recente primeiro, com `/` (até 20). Sem o
+    /// campo, a lista começa vazia.
+    #[serde(default)]
+    recent_notes: Vec<String>,
 }
 
 fn default_sidebars() -> [f32; 2] {
@@ -145,6 +149,8 @@ impl NotesApp {
         }
         crate::table_layout::restore(ctx, Default::default());
         self.graph.restore(Default::default());
+        // A lista é de um cofre: a do cofre anterior não pode sobrar num cofre sem sessão.
+        self.recent_notes.clear();
         let Some(vault) = self.vault.as_mut() else {
             return false;
         };
@@ -210,6 +216,16 @@ impl NotesApp {
         if let Some(always) = session.always_update_links {
             self.always_update_links = always;
         }
+        // Sem nome vazio, sem caminho de fora do cofre e sem repetição, até o limite.
+        let mut recent: Vec<PathBuf> = Vec::new();
+        for name in &session.recent_notes {
+            let path = PathBuf::from(name);
+            if !path.as_os_str().is_empty() && !path.is_absolute() && !recent.contains(&path) {
+                recent.push(path);
+            }
+        }
+        recent.truncate(crate::app::RECENT_NOTES_LIMIT);
+        self.recent_notes = recent;
         ctx.set_zoom_factor(self.ui_zoom);
         self.sort_descending = session.sort_descending;
         self.bookmarks = session.bookmarks;
@@ -290,6 +306,11 @@ impl NotesApp {
             panes: self
                 .panes
                 .save(|id| self.tabs.iter().position(|tab| tab.id() == id)),
+            recent_notes: self
+                .recent_notes
+                .iter()
+                .map(|path| rustidian::paths::slashed(path))
+                .collect(),
         };
         let bytes = serde_json::to_vec(&session).map_err(|error| error.to_string())?;
         let Some(parent) = path.parent().map(Path::to_owned) else {

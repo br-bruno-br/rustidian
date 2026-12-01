@@ -13,11 +13,16 @@ pub mod canvas_section;
 pub mod cli;
 pub mod commands;
 pub mod editor;
+pub mod export;
 pub mod folding;
 pub mod graph;
+pub mod graph_filters;
 pub mod graph_layout;
 pub mod highlight;
 pub mod historico_fundo;
+/// Atalhos configuráveis: usa os tipos de tecla do egui, então só existe no build com `desktop`.
+#[cfg(feature = "desktop")]
+pub mod hotkeys;
 pub mod html_import;
 pub mod html_layout;
 pub mod i18n;
@@ -32,19 +37,24 @@ pub mod multicursor;
 pub mod native_picker;
 pub mod navigation;
 pub mod note_aids;
+pub mod notify_windows;
 pub mod operations;
 pub mod panes;
 pub mod paths;
 pub mod perf;
 pub mod query;
+pub mod quick_capture;
+pub mod quick_capture_win;
 pub mod recovery;
 pub mod recovery_capture;
+pub mod replace;
 pub mod search;
 pub mod spell;
 pub mod structure;
 pub mod sync;
 pub mod tab;
 pub mod tables;
+pub mod tasks;
 pub mod unlinked;
 #[cfg(all(feature = "agente", not(target_os = "linux")))]
 compile_error!(

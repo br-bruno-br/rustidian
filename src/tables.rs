@@ -150,8 +150,16 @@ impl Table {
             .unwrap_or("")
     }
 
-    /// A field edits literal pipes; only the table's delimiter escape is decoded.
+    /// The text a cell edits: the table's pipe escape is decoded and every `<br>` (also `<br/>`
+    /// and `<br />`) outside a code span becomes a line break. [`Self::edit_cell_lines`] is the
+    /// way back.
     pub fn cell_text(&self, source: &str, row: usize, column: usize) -> String {
+        decode_breaks(&decode_pipes(self.cell(source, row, column)))
+    }
+
+    /// The cell as Markdown to render: only the table's pipe escape is decoded, so a `<br>`
+    /// stays a tag for the reader.
+    pub fn cell_markdown(&self, source: &str, row: usize, column: usize) -> String {
         decode_pipes(self.cell(source, row, column))
     }
 
@@ -163,16 +171,46 @@ impl Table {
         text: String,
         draft: Option<&CellDraft>,
     ) -> Result<CellDraft, &'static str> {
-        if !self.is_current(source) {
-            return Err("A tabela mudou. Reabra a célula antes de editá-la.");
-        }
-        if column >= self.alignments.len() || row >= self.rows.len() || text.contains(['\n', '\r'])
-        {
+        if text.contains(['\n', '\r']) {
             return Err(
                 "Uma célula de tabela deve ser uma linha Markdown em uma coluna existente.",
             );
         }
         let encoded = encode_pipes(&text);
+        self.write_cell(source, row, column, text, encoded, draft)
+    }
+
+    /// Like [`Self::edit_cell`], for text that may hold line breaks: each one is written as `<br>`
+    /// so the row stays one Markdown line. [`Self::cell_text`] turns them back.
+    pub fn edit_cell_lines(
+        &self,
+        source: &mut String,
+        row: usize,
+        column: usize,
+        text: String,
+        draft: Option<&CellDraft>,
+    ) -> Result<CellDraft, &'static str> {
+        let encoded = encode_breaks(&encode_pipes(&text));
+        self.write_cell(source, row, column, text, encoded, draft)
+    }
+
+    fn write_cell(
+        &self,
+        source: &mut String,
+        row: usize,
+        column: usize,
+        text: String,
+        encoded: String,
+        draft: Option<&CellDraft>,
+    ) -> Result<CellDraft, &'static str> {
+        if !self.is_current(source) {
+            return Err("A tabela mudou. Reabra a célula antes de editá-la.");
+        }
+        if column >= self.alignments.len() || row >= self.rows.len() {
+            return Err(
+                "Uma célula de tabela deve ser uma linha Markdown em uma coluna existente.",
+            );
+        }
         let target = &self.rows[row];
         let tracked = draft.filter(|draft| {
             draft.row == row
@@ -641,6 +679,96 @@ fn decode_pipes(text: &str) -> String {
     result
 }
 
+/// Length of the line-break tag at the start of `text`: `<br>`, `<br/>` or `<br />`, in any case.
+fn break_tag_len(text: &str) -> Option<usize> {
+    let bytes = text.as_bytes();
+    if bytes.first() != Some(&b'<') || !bytes.get(1..3)?.eq_ignore_ascii_case(b"br") {
+        return None;
+    }
+    let skip_blanks = |mut at: usize| {
+        while matches!(bytes.get(at), Some(b' ' | b'\t')) {
+            at += 1;
+        }
+        at
+    };
+    let mut at = skip_blanks(3);
+    if bytes.get(at) == Some(&b'/') {
+        at = skip_blanks(at + 1);
+    }
+    (bytes.get(at) == Some(&b'>')).then_some(at + 1)
+}
+
+/// Where the code span that opens with the `run` backticks at the start of `text` ends, if it
+/// closes: the next run of exactly as many backticks.
+fn code_span_len(text: &str, run: usize) -> Option<usize> {
+    let bytes = text.as_bytes();
+    let mut at = run;
+    while at < bytes.len() {
+        if bytes[at] != b'`' {
+            at += 1;
+            continue;
+        }
+        let length = bytes[at..].iter().take_while(|byte| **byte == b'`').count();
+        if length == run {
+            return Some(at + length);
+        }
+        at += length;
+    }
+    None
+}
+
+/// Every line-break tag outside a code span (and not escaped with a backslash) as a newline. A
+/// tag in code is text there, as in Obsidian.
+fn decode_breaks(text: &str) -> String {
+    let mut result = String::with_capacity(text.len());
+    let mut at = 0;
+    while let Some(character) = text[at..].chars().next() {
+        let rest = &text[at..];
+        let step = match character {
+            '`' if !escaped(text, at) => {
+                let run = rest.bytes().take_while(|byte| *byte == b'`').count();
+                let length = code_span_len(rest, run).unwrap_or(run);
+                result.push_str(&rest[..length]);
+                length
+            }
+            '<' if !escaped(text, at) => match break_tag_len(rest) {
+                Some(length) => {
+                    result.push('\n');
+                    length
+                }
+                None => {
+                    result.push(character);
+                    1
+                }
+            },
+            _ => {
+                result.push(character);
+                character.len_utf8()
+            }
+        };
+        at += step;
+    }
+    result
+}
+
+/// Each line break (`\n`, `\r\n` or `\r`) of a cell as `<br>`, so the row stays one line.
+fn encode_breaks(text: &str) -> String {
+    let mut result = String::with_capacity(text.len());
+    let mut characters = text.chars().peekable();
+    while let Some(character) = characters.next() {
+        match character {
+            '\r' | '\n' => {
+                if character == '\r' && characters.peek() == Some(&'\n') {
+                    characters.next();
+                }
+                result.push_str("<br>");
+            }
+            _ => result.push(character),
+        }
+    }
+    result
+}
+
 fn write_row<'a>(output: &mut String, prefix: &str, cells: impl Iterator<Item = &'a str>) {
     output.push_str(prefix);
     output.push('|');
@@ -1061,6 +1189,178 @@ mod tests {
         assert_eq!((grown.alignments.len(), grown.rows.len()), (3, 4));
         assert_eq!(grown.cell_text(&source, 1, 1), "x|y");
         assert_eq!(grown.cell_text(&source, 3, 2), "s");
+    }
+
+    /// The cell `(1, 1)` of a two-by-one table holding `cell` in its Markdown form.
+    fn one_cell(cell: &str) -> (String, Table) {
+        let source = format!("| A | B |\n| --- | --- |\n| x | {cell} |\n");
+        let model = table(&source);
+        (source, model)
+    }
+
+    #[test]
+    fn a_break_tag_opens_as_a_line_break_in_every_spelling() {
+        for tag in ["<br>", "<br/>", "<br />", "<BR>", "<Br  / >"] {
+            let (source, model) = one_cell(&format!("um{tag}dois"));
+            assert_eq!(model.cell_text(&source, 1, 1), "um\ndois", "{tag}");
+            // The reading side keeps the Markdown as written.
+            assert_eq!(model.cell_markdown(&source, 1, 1), format!("um{tag}dois"));
+        }
+        let (source, model) = one_cell("a<br>b<br />c");
+        assert_eq!(model.cell_text(&source, 1, 1), "a\nb\nc");
+        // Text that only looks like a tag is not a break.
+        for text in ["<b>x</b>", "<brx>", "<bar>", "a < br > b", "<br", "br>"] {
+            let (source, model) = one_cell(text);
+            assert_eq!(model.cell_text(&source, 1, 1), text, "{text}");
+        }
+    }
+
+    #[test]
+    fn a_line_break_is_written_as_br_and_the_row_stays_one_line() {
+        let (mut source, model) = one_cell("old");
+        let draft = model
+            .edit_cell_lines(&mut source, 1, 1, "linha 1\nlinha 2".into(), None)
+            .unwrap();
+        assert_eq!(
+            source,
+            "| A | B |\n| --- | --- |\n| x | linha 1<br>linha 2 |\n"
+        );
+        assert!(draft.is_current(&source));
+        assert_eq!(
+            draft.text, "linha 1\nlinha 2",
+            "the draft keeps the editable text"
+        );
+        let again = table(&source);
+        assert_eq!((again.rows.len(), again.alignments.len()), (2, 2));
+        assert_eq!(again.cell_text(&source, 1, 1), "linha 1\nlinha 2");
+        // Keep typing in the same cell: the tracked range follows the longer text.
+        let mut next = again
+            .edit_cell_lines(
+                &mut source,
+                1,
+                1,
+                "linha 1\nlinha 2\n3".into(),
+                Some(&draft),
+            )
+            .unwrap();
+        assert!(
+            source.contains("| x | linha 1<br>linha 2<br>3 |\n"),
+            "{source}"
+        );
+        next = table(&source)
+            .edit_cell_lines(&mut source, 1, 1, "linha 1".into(), Some(&next))
+            .unwrap();
+        assert_eq!(source, "| A | B |\n| --- | --- |\n| x | linha 1 |\n");
+        assert!(next.is_current(&source));
+    }
+
+    #[test]
+    fn crlf_and_lone_returns_are_one_break_each_and_pipes_still_escape() {
+        let (mut source, model) = one_cell("old");
+        model
+            .edit_cell_lines(&mut source, 1, 1, "p|q\r\nr\rs\n".into(), None)
+            .unwrap();
+        assert_eq!(
+            source,
+            "| A | B |\n| --- | --- |\n| x | p\\|q<br>r<br>s<br> |\n"
+        );
+        assert_eq!(table(&source).cell_text(&source, 1, 1), "p|q\nr\ns\n");
+    }
+
+    #[test]
+    fn opening_and_saving_a_cell_without_changes_gives_back_the_same_bytes() {
+        for cell in [
+            "linha 1<br>linha 2",
+            "a\\|b<br>c",
+            "`x\\|y<br>z` e<br>f",
+            "<br>",
+            "ab<br>",
+        ] {
+            let (source, model) = one_cell(cell);
+            let text = model.cell_text(&source, 1, 1);
+            let mut saved = source.clone();
+            model.edit_cell_lines(&mut saved, 1, 1, text, None).unwrap();
+            assert_eq!(saved, source, "{cell:?}");
+        }
+        // Other spellings are normalised to `<br>` once the cell is saved.
+        let (source, model) = one_cell("a<br/>b<br />c");
+        let mut saved = source.clone();
+        model
+            .edit_cell_lines(&mut saved, 1, 1, model.cell_text(&source, 1, 1), None)
+            .unwrap();
+        assert_eq!(
+            saved,
+            source.replace("<br/>", "<br>").replace("<br />", "<br>")
+        );
+    }
+
+    #[test]
+    fn a_break_tag_inside_code_or_escaped_is_text_not_a_break() {
+        for cell in [
+            "`a<br>b`",
+            "``a <br> `b` <br>``",
+            "\\<br>",
+            "x `<br>` y<br>z",
+        ] {
+            let (source, model) = one_cell(cell);
+            let text = model.cell_text(&source, 1, 1);
+            // Only the `<br>` outside the code span and unescaped is a break.
+            assert_eq!(
+                text,
+                match cell {
+                    "x `<br>` y<br>z" => "x `<br>` y\nz",
+                    other => other,
+                },
+                "{cell:?}"
+            );
+            let mut saved = source.clone();
+            model.edit_cell_lines(&mut saved, 1, 1, text, None).unwrap();
+            assert_eq!(saved, source, "{cell:?}");
+        }
+        // An unclosed backtick opens no code span: the tag after it is a break.
+        let (source, model) = one_cell("`a<br>b");
+        assert_eq!(model.cell_text(&source, 1, 1), "`a\nb");
+        // A longer fence closes only with the same length.
+        let (source, model) = one_cell("``a<br>`b<br>``<br>c");
+        assert_eq!(model.cell_text(&source, 1, 1), "``a<br>`b<br>``\nc");
+    }
+
+    #[test]
+    fn a_break_typed_inside_a_code_span_is_written_as_br_and_reads_back_as_literal_text() {
+        // Markdown has no line break inside a table cell's code, so this is the one text that
+        // does not survive a trip: it is kept as the `<br>` the user can see in the code.
+        let (mut source, model) = one_cell("old");
+        model
+            .edit_cell_lines(&mut source, 1, 1, "`a\nb`".into(), None)
+            .unwrap();
+        assert!(source.contains("| x | `a<br>b` |"), "{source}");
+        assert_eq!(table(&source).cell_text(&source, 1, 1), "`a<br>b`");
+    }
+
+    #[test]
+    fn the_one_line_edit_still_refuses_a_line_break() {
+        let (mut source, model) = one_cell("old");
+        let before = source.clone();
+        assert!(
+            model
+                .edit_cell(&mut source, 1, 1, "a\nb".into(), None)
+                .is_err()
+        );
+        assert_eq!(source, before);
+    }
+
+    #[test]
+    fn formatting_keeps_the_break_tags_of_a_cell() {
+        let source = "| A | B |\n| --- | --- |\n| x | linha 1<br>linha 2 |\n| yy | z |\n";
+        let formatted = format_all(source).unwrap();
+        assert!(
+            formatted.contains("| x   | linha 1<br>linha 2 |\n"),
+            "{formatted}"
+        );
+        assert_eq!(
+            table(&formatted).cell_text(&formatted, 1, 1),
+            "linha 1\nlinha 2"
+        );
     }
 
     #[test]

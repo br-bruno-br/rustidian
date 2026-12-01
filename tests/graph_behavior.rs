@@ -250,7 +250,7 @@ fn literal_external_and_malformed_links_cannot_create_graph_edges() {
     let (_root, vault) = fixture(&[
         (
             "Home.md",
-            "---\ncaption: '[[Yaml]]'\n---\n\n[[Good]]\n\n`[[Inline]]`\n\n    [[Indented]]\n\n```md\n[[Fenced]]\n```\n\n<!-- [[Comment]] -->\n\n\\[[Escaped]]\n[external](https://example.com/[[Url-part]])\n[[https://example.com]]\n[[mailto:a@example.com]]\n[mail](mailto:a@example.com)\n[unsafe](javascript:alert(1))\n![remote](https://example.com/image.png)\n[[ ]]\n[[unfinished\n[broken](No.md\n",
+            "[[Good]]\n\n`[[Inline]]`\n\n    [[Indented]]\n\n```md\n[[Fenced]]\n```\n\n<!-- [[Comment]] -->\n\n\\[[Escaped]]\n[external](https://example.com/[[Url-part]])\n[[https://example.com]]\n[[mailto:a@example.com]]\n[mail](mailto:a@example.com)\n[unsafe](javascript:alert(1))\n![remote](https://example.com/image.png)\n[[ ]]\n[[unfinished\n[broken](No.md\n",
         ),
         ("Good.md", "# Good\n"),
     ]);

@@ -13,6 +13,26 @@ pub(crate) struct EditorPreferences {
     pub remote_images: bool,
     /// Sublinhar palavras desconhecidas (R10). Vale só quando o dicionario esta instalado.
     pub spellcheck: bool,
+    /// Meta de palavras escritas por dia, em todas as notas (0: desligada). Ver `word_goal`.
+    #[serde(default)]
+    pub word_goal: u32,
+    /// As contagens de hoje da meta: zeram quando o dia vira. Vão junto com a sessão do cofre.
+    #[serde(default)]
+    pub word_goal_day: crate::word_goal::Dia,
+    /// Avisar no Windows as tarefas com data do dia (hoje e atrasadas). Desligado por padrão.
+    #[serde(default)]
+    pub notify_tasks: bool,
+    /// Os atalhos que a pessoa mudou (item 21): nome do comando -> "Ctrl+Alt+K", ou "" para sem
+    /// atalho. Mora aqui, na sessão do cofre, como todas as preferências do app, e não no
+    /// `.obsidian/hotkeys.json`, para não mexer no formato do cofre. Ver `rustidian::hotkeys`.
+    #[serde(default)]
+    pub hotkeys: rustidian::hotkeys::Overrides,
+    /// Captura rápida (item 22): um atalho global do Windows abre uma janelinha para anotar.
+    /// Desligada por padrão.
+    pub quick_capture: bool,
+    /// O atalho da captura, no formato "Ctrl+Alt+Shift+Espaço".
+    pub quick_capture_shortcut: String,
+    pub quick_capture_destination: rustidian::quick_capture::Destination,
 }
 
 impl Default for EditorPreferences {
@@ -25,6 +45,13 @@ impl Default for EditorPreferences {
             readable_line_length: true,
             remote_images: false,
             spellcheck: true,
+            word_goal: 0,
+            word_goal_day: crate::word_goal::Dia::default(),
+            notify_tasks: false,
+            hotkeys: Default::default(),
+            quick_capture: false,
+            quick_capture_shortcut: rustidian::quick_capture::DEFAULT_SHORTCUT.into(),
+            quick_capture_destination: Default::default(),
         }
     }
 }
@@ -105,13 +132,18 @@ impl Page {
     }
 
     fn matches(self, query: &str) -> bool {
+        self.terms_match(query) || (self == Self::Hotkeys && hotkeys_match_any(query))
+    }
+
+    /// A busca bate com o assunto da página (não com uma linha dela).
+    fn terms_match(self, query: &str) -> bool {
         let terms = match self {
             Self::Appearance => {
                 "appearance base color scheme theme system dark light font text size interface monospace family aparência aparencia cor esquema tema escuro claro fonte tamanho texto"
             }
             Self::Interface => "interface zoom nível",
             Self::Editor => {
-                "editor spelling spell check corretor ortografia dicionario editing files save autosave default view source live preview inline title readable line length status mode privacy images internet web remote load edição edicao modo padrão título linha largura privacidade imagens salvar salvamento automático"
+                "editor spelling spell check corretor ortografia dicionario editing files save autosave default view source live preview inline title readable line length status mode privacy images internet web remote load edição edicao modo padrão título linha largura privacidade imagens salvar salvamento automático meta palavras dia escrita captura rápida atalho global quick capture"
             }
             Self::Files => {
                 "files and links automatically update move folder arquivos links atualizar automaticamente mover pasta lixeira"
@@ -215,6 +247,42 @@ impl NotesApp {
                 &mut self.autosave_enabled,
             );
         });
+        ui.add_space(crate::theme::space::XL);
+        ui.strong(rustidian::i18n::t("Writing"));
+        ui.add_space(crate::theme::space::S);
+        group(ui, |ui| {
+            changed |= row(
+                ui,
+                rustidian::i18n::t("Daily word goal"),
+                rustidian::i18n::t(
+                    "Words to write per day, across all notes. 0 turns the goal off.",
+                ),
+                |ui| {
+                    let response = ui.add(
+                        egui::DragValue::new(&mut self.editor_preferences.word_goal)
+                            .range(0..=1_000_000)
+                            .speed(5.0),
+                    );
+                    crate::ui_probe::record(ui.ctx(), "settings-word-goal", response.rect);
+                    response.changed()
+                },
+            );
+        });
+        ui.add_space(crate::theme::space::XL);
+        ui.strong(rustidian::i18n::t("Tasks with dates"));
+        ui.add_space(crate::theme::space::S);
+        group(ui, |ui| {
+            changed |= toggle(
+                ui,
+                rustidian::i18n::t("Warn about the day's tasks in Windows"),
+                rustidian::i18n::t(
+                    "At startup and once a day, a Windows notice tells how many dated tasks are due today or overdue. Off by default.",
+                ),
+                "settings-notify-tasks",
+                &mut self.editor_preferences.notify_tasks,
+            );
+        });
+        changed |= self.quick_capture_settings(ui);
         changed
     }
 
@@ -394,6 +462,12 @@ impl NotesApp {
                         if self.settings_page == Page::Appearance {
                             changed |= theme::palette::picker(ui, &mut self.palette, self.dark);
                         }
+                        if self.settings_page == Page::Hotkeys {
+                            ui.weak(rustidian::i18n::t(
+                                "Press Set, then the new shortcut. It needs Ctrl or Alt, or a function key, and replaces the command's usual one.",
+                            ));
+                            ui.add_space(crate::theme::space::M);
+                        }
                         group(ui, |ui| match self.settings_page {
                             Page::Appearance => {
                                 changed |=
@@ -479,7 +553,9 @@ impl NotesApp {
                                     ui.separator();
                                     let missing = self.missing_fonts.iter().any(|name| name == &*value);
                                     let description = if missing {
-                                        format!("{value} não está instalada; a fonte padrão será usada.")
+                                        format!(
+                                            "{value} não está instalada ou o arquivo da fonte não pôde ser aberto; a fonte padrão será usada."
+                                        )
                                     } else {
                                         description.to_owned()
                                     };
@@ -527,17 +603,7 @@ impl NotesApp {
                                     &mut self.confirm_trash,
                                 );
                             }
-                            Page::Hotkeys => {
-                                for command in rustidian::commands::ranked("", Scope::Editor) {
-                                    if !command.shortcut.is_empty() {
-                                        row(ui, rustidian::commands::label(command.name), "", |ui| {
-                                            ui.weak(command.shortcut);
-                                            false
-                                        });
-                                        ui.separator();
-                                    }
-                                }
-                            }
+                            Page::Hotkeys => changed |= self.hotkeys_rows(ui, ctx),
                             Page::Daily => {
                                 changed |= text(
                                     ui,
@@ -798,8 +864,7 @@ impl NotesApp {
                             }
                         });
                         if self.settings_page == Page::Hotkeys {
-                            ui.add_space(crate::theme::space::M);
-                            ui.weak("A personalização de atalhos ainda não está disponível.");
+                            hotkeys_fixed_list(ui);
                         }
                     });
                 crate::ui_probe::record(ctx, "settings-viewport", content.inner_rect);
@@ -1113,4 +1178,316 @@ pub(super) fn group<R>(ui: &mut egui::Ui, contents: impl FnOnce(&mut egui::Ui) -
             contents(ui)
         })
         .inner
+}
+
+// ---------------------------------------------------------------------------------------------
+// Atalhos configuráveis (item 21). A lógica (conflitos, reservados, mapa) é de
+// `rustidian::hotkeys`; aqui ficam a página, a captura do aperto de teclas e o disparo.
+// ---------------------------------------------------------------------------------------------
+
+/// O que a página de Atalhos lembra entre quadros (na memória temporária do egui).
+#[derive(Clone, Default)]
+struct HotkeysUi {
+    /// O comando que espera o aperto de teclas ("Definir" foi clicado).
+    capturing: Option<String>,
+    /// O aviso de uma tentativa recusada, com o comando a que pertence.
+    notice: Option<(String, String)>,
+}
+
+fn hotkeys_state(ctx: &egui::Context) -> HotkeysUi {
+    ctx.data(|data| data.get_temp(egui::Id::unique("hotkeys-ui")))
+        .unwrap_or_default()
+}
+
+fn set_hotkeys_state(ctx: &egui::Context, state: HotkeysUi) {
+    ctx.data_mut(|data| data.insert_temp(egui::Id::unique("hotkeys-ui"), state));
+}
+
+/// O comando entra na busca das configurações: todas as palavras no nome mostrado ou no inglês.
+fn command_matches(command: &rustidian::commands::Command, query: &str) -> bool {
+    let shown = rustidian::commands::label(command.name).to_lowercase();
+    let english = command.name.to_lowercase();
+    query
+        .split_whitespace()
+        .all(|word| shown.contains(word) || english.contains(word))
+}
+
+fn hotkeys_match_any(query: &str) -> bool {
+    !query.trim().is_empty()
+        && rustidian::commands::ALL
+            .iter()
+            .any(|command| command_matches(command, query))
+}
+
+/// O aviso de uma recusa, no idioma da tela.
+fn refusal_text(refusal: rustidian::hotkeys::Refusal) -> String {
+    use rustidian::hotkeys::Refusal;
+    use rustidian::i18n::t;
+    match refusal {
+        Refusal::Invalid => t("Use Ctrl or Alt with another key, or a function key.").to_owned(),
+        Refusal::Reserved(action) => format!("{}: {}", t("Reserved by the editor"), t(action)),
+        Refusal::Taken(name) => format!(
+            "{}: {}",
+            t("Already used by"),
+            rustidian::commands::label(name)
+        ),
+        Refusal::Fixed => t("This command has a fixed shortcut.").to_owned(),
+        Refusal::Unknown => t("Unknown command.").to_owned(),
+        Refusal::TypesText => {
+            t("This combination types a character on this keyboard (AltGr); pick another.")
+                .to_owned()
+        }
+    }
+}
+
+/// Os atalhos fixos do editor, abaixo da lista: ocupados, não se trocam nem se tomam.
+fn hotkeys_fixed_list(ui: &mut egui::Ui) {
+    use rustidian::i18n::t;
+    ui.add_space(crate::theme::space::XL);
+    ui.strong(t("Fixed editor shortcuts"));
+    ui.add_space(crate::theme::space::XS);
+    ui.weak(t("These cannot be changed, and no command can take them."));
+    ui.add_space(crate::theme::space::S);
+    group(ui, |ui| {
+        for fixed in rustidian::hotkeys::FIXED {
+            ui.add_space(crate::theme::space::S);
+            ui.horizontal(|ui| {
+                ui.label(t(fixed.action));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.weak(fixed.shortcut);
+                });
+            });
+            ui.add_space(crate::theme::space::S);
+            ui.separator();
+        }
+    });
+}
+
+impl NotesApp {
+    /// As linhas da página de Atalhos: um comando por linha, com o atalho que vale e os botões.
+    fn hotkeys_rows(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) -> bool {
+        let query = self.dialog_input.to_lowercase();
+        // Uma busca pelo assunto da página ("atalhos") mostra todos; uma pelo nome, só os que casam.
+        let all = Page::Hotkeys.terms_match(&query);
+        let mut state = hotkeys_state(ctx);
+        let mut changed = false;
+        for command in rustidian::commands::ALL {
+            if !all && !command_matches(command, &query) {
+                continue;
+            }
+            changed |= self.hotkey_row(ui, ctx, command, &mut state);
+            ui.separator();
+        }
+        set_hotkeys_state(ctx, state);
+        changed
+    }
+
+    fn hotkey_row(
+        &mut self,
+        ui: &mut egui::Ui,
+        ctx: &egui::Context,
+        command: &'static rustidian::commands::Command,
+        state: &mut HotkeysUi,
+    ) -> bool {
+        use rustidian::{hotkeys, i18n::t};
+        let name = command.name;
+        let overrides = &self.editor_preferences.hotkeys;
+        let current = hotkeys::state(name, overrides);
+        let effective = hotkeys::effective(name, overrides);
+        let fixed = hotkeys::is_fixed(name);
+        let capturing = state.capturing.as_deref() == Some(name);
+        let notice = state
+            .notice
+            .as_ref()
+            .filter(|(owner, _)| owner == name)
+            .map(|(_, text)| text.clone());
+        let mut changed = false;
+        let mut start_capture = false;
+        let mut restore = false;
+        let mut remove = false;
+        ui.add_space(crate::theme::space::M);
+        ui.horizontal(|ui| {
+            let label_width = (ui.available_width() - 340.0).max(100.0);
+            ui.allocate_ui_with_layout(
+                egui::vec2(label_width, crate::theme::space::CONTROL),
+                // Sem aviso, o nome fica na altura dos botões; com o aviso, aviso embaixo.
+                if notice.is_some() {
+                    Layout::top_down(Align::LEFT)
+                } else {
+                    Layout::left_to_right(Align::Center)
+                },
+                |ui| {
+                    ui.spacing_mut().item_spacing.y = crate::theme::space::XS;
+                    ui.label(rustidian::commands::label(name));
+                    if let Some(notice) = &notice {
+                        ui.label(
+                            RichText::new(notice)
+                                .size(13.0)
+                                .color(ui.visuals().error_fg_color),
+                        );
+                    }
+                },
+            );
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if capturing {
+                    ui.label(
+                        RichText::new(t("Press the shortcut… (Esc cancels)"))
+                            .color(ui.visuals().hyperlink_color),
+                    );
+                    return;
+                }
+                if fixed {
+                    ui.weak(t("Fixed"));
+                } else {
+                    let set = ui.button(t("Set"));
+                    crate::ui_probe::record(ctx, format!("hotkey-set:{name}"), set.rect);
+                    start_capture = set.clicked();
+                    if effective.is_some() {
+                        let clear = ui.button("×").on_hover_text(t("Remove the shortcut"));
+                        crate::ui_probe::record(ctx, format!("hotkey-clear:{name}"), clear.rect);
+                        remove = clear.clicked();
+                    }
+                    if current != hotkeys::State::Default {
+                        let back = ui
+                            .button(t("Restore"))
+                            .on_hover_text(t("Back to the usual shortcut"));
+                        crate::ui_probe::record(ctx, format!("hotkey-restore:{name}"), back.rect);
+                        restore = back.clicked();
+                    }
+                }
+                match effective {
+                    Some(chord) => {
+                        ui.label(RichText::new(chord.to_string()).strong());
+                    }
+                    None => {
+                        ui.weak(t("No shortcut"));
+                    }
+                }
+            });
+        });
+        ui.add_space(crate::theme::space::M);
+        if start_capture {
+            state.capturing = Some(name.to_owned());
+            state.notice = None;
+        }
+        if remove && hotkeys::remove(&mut self.editor_preferences.hotkeys, name).is_ok() {
+            state.notice = None;
+            changed = true;
+        }
+        if restore {
+            hotkeys::restore(&mut self.editor_preferences.hotkeys, name);
+            state.notice = None;
+            changed = true;
+        }
+        changed
+    }
+
+    /// Chamado no começo de `shortcuts`, antes dos atalhos padrão. Faz duas coisas:
+    /// - com a captura ligada na página de Atalhos, toma o aperto de teclas: Esc cancela, uma
+    ///   combinação aceita vira o atalho do comando e uma recusada mostra o aviso na linha;
+    /// - fora dela, dispara os atalhos personalizados e engole os padrões que ficaram livres.
+    ///
+    /// A captura leva todos os apertos de tecla do quadro: nenhum outro atalho os vê.
+    pub(super) fn hotkeys_input(&mut self, ctx: &egui::Context) {
+        use rustidian::hotkeys;
+        let mut state = hotkeys_state(ctx);
+        if let Some(name) = state.capturing.clone() {
+            if self.dialog != Some(Dialog::Settings) || self.settings_page != Page::Hotkeys {
+                // Saiu da página sem terminar: a captura não fica escondida tomando as teclas.
+                state.capturing = None;
+                set_hotkeys_state(ctx, state);
+                return;
+            }
+            let (pressed, typed) = ctx.input_mut(|input| {
+                let typed = hotkeys::typed_text(&input.events);
+                // O texto que a tecla escreveria não vai para a busca das configurações.
+                input
+                    .events
+                    .retain(|event| !matches!(event, egui::Event::Text(_) | egui::Event::Ime(_)));
+                let first = hotkeys::take_first_key(&mut input.events);
+                input
+                    .events
+                    .retain(|event| !matches!(event, egui::Event::Key { pressed: true, .. }));
+                (first, typed)
+            });
+            if let Some((key, modifiers)) = pressed {
+                if key == egui::Key::Escape
+                    && !(modifiers.command || modifiers.alt || modifiers.shift)
+                {
+                    state.capturing = None;
+                    state.notice = None;
+                } else {
+                    let chord = hotkeys::Chord::from_event(key, &modifiers);
+                    let before = self.editor_preferences.hotkeys.clone();
+                    // Ctrl+Alt que escreveu um caractere é o AltGr: não vira atalho.
+                    let assigned = if typed && chord.may_be_altgr() {
+                        Err(hotkeys::Refusal::TypesText)
+                    } else {
+                        hotkeys::assign(&mut self.editor_preferences.hotkeys, &name, chord)
+                    };
+                    match assigned {
+                        Ok(()) => match self.write_session() {
+                            Ok(()) => {
+                                state.capturing = None;
+                                state.notice = None;
+                            }
+                            Err(error) => {
+                                self.editor_preferences.hotkeys = before;
+                                self.error =
+                                    Some(format!("As configurações não foram salvas: {error}"));
+                            }
+                        },
+                        Err(refusal) => state.notice = Some((name, refusal_text(refusal))),
+                    }
+                }
+            }
+            set_hotkeys_state(ctx, state);
+            return;
+        }
+        if self.editor_preferences.hotkeys.is_empty() {
+            return;
+        }
+        let overrides = &self.editor_preferences.hotkeys;
+        let custom = hotkeys::custom_bindings(overrides);
+        let freed = hotkeys::freed_defaults(overrides);
+        // Com um campo de texto em foco, só os que têm Ctrl ou Alt: uma tecla de função sozinha
+        // ou um atalho sem modificador não rouba o que a pessoa digita. Nenhum dispara com um
+        // diálogo aberto.
+        let typing = ctx.text_edit_focused();
+        let firing = self.dialog.is_none();
+        let mut run = None;
+        ctx.input_mut(|input| {
+            // AltGr (Ctrl+Alt) que escreveu um caractere no mesmo quadro é a pessoa digitando:
+            // o aperto não dispara nem é consumido, e o texto chega ao editor.
+            let typed = hotkeys::typed_text(&input.events);
+            if firing {
+                for (name, chord) in &custom {
+                    if typing && !(chord.ctrl || chord.alt) {
+                        continue;
+                    }
+                    if typed && chord.may_be_altgr() {
+                        continue;
+                    }
+                    if run.is_none() && hotkeys::consume(&mut input.events, *chord) {
+                        run = Some(*name);
+                    }
+                }
+            }
+            // O padrão de um comando que ganhou outro atalho (ou ficou sem) deixa de valer.
+            for chord in &freed {
+                if typed && chord.may_be_altgr() {
+                    continue;
+                }
+                hotkeys::consume(&mut input.events, *chord);
+            }
+        });
+        if let Some(name) = run
+            && self
+                .palette_commands("")
+                .iter()
+                .any(|command| command.name == name)
+        {
+            self.command(name, ctx);
+        }
+    }
 }

@@ -1,6 +1,10 @@
 //! CPU editor experiment; run release with no GUI/build/reference in parallel.
 #[cfg(not(test))]
 #[allow(dead_code, unused_imports)]
+#[path = "../src/block_drag_ui.rs"]
+mod block_drag_ui;
+#[cfg(not(test))]
+#[allow(dead_code, unused_imports)]
 #[path = "../src/callout_ui.rs"]
 mod callout_ui;
 #[cfg(not(test))]
@@ -43,6 +47,10 @@ mod page_preview;
 #[allow(dead_code, unused_imports)]
 #[path = "../src/preview.rs"]
 mod preview;
+#[cfg(not(test))]
+#[allow(dead_code, unused_imports)]
+#[path = "../src/slash_menu_ui.rs"]
+mod slash_menu_ui;
 #[cfg(not(test))]
 #[allow(dead_code, unused_imports)]
 #[path = "../src/svg_loader.rs"]

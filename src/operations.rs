@@ -1,7 +1,7 @@
 //! Guarded note/folder moves and operating-system Trash integration.
 use crate::{
     paths::{self, moved_path},
-    vault::{Document, Result, Vault, wiki_spans},
+    vault::{Document, Result, Vault, is_markdown, wiki_spans},
 };
 use pulldown_cmark::{Event, Parser, Tag};
 use std::path::{Path, PathBuf};
@@ -718,6 +718,27 @@ impl Vault {
                     let relocated = relocate(&resolved);
                     let mut destination =
                         paths::markdown_destination(&note_destination, &relocated);
+                    let written = url.split('#').next().unwrap_or("");
+                    let decoded = paths::decode(written).unwrap_or_else(|| written.to_owned());
+                    // The link keeps the way it was written: no `.md` when it had none...
+                    if !is_markdown(Path::new(&decoded))
+                        && is_markdown(&relocated)
+                        && destination.len() > 3
+                    {
+                        destination.truncate(destination.len() - 3);
+                    }
+                    // ...and raw, not `%20`, between `<>` when the author used them for spaces
+                    // (a space and no `%` in what was written).
+                    let angled = range.start > 0 && note.text.as_bytes()[range.start - 1] == b'<';
+                    if angled
+                        && note.text[range.clone()].contains(' ')
+                        && !note.text[range.clone()].contains('%')
+                        && let Some(raw) = paths::decode(&destination)
+                        && !raw.contains(['%', '<', '>', '\\'])
+                        && !raw.chars().any(char::is_control)
+                    {
+                        destination = raw;
+                    }
                     if let Some((_, fragment)) = url.split_once('#') {
                         destination.push('#');
                         destination.push_str(fragment);

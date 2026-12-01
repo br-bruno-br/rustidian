@@ -138,6 +138,170 @@ pub fn t(english: &str) -> &str {
         "Purple" => "Roxo",
         "Red" => "Vermelho",
         "Yellow" => "Amarelo",
+        // Meta de palavras por dia (barra de status e configurações)
+        "Daily word goal" => "Meta de palavras por dia",
+        "Words to write per day, across all notes. 0 turns the goal off." => {
+            "Palavras para escrever por dia, somando todas as notas. 0 deixa a meta desligada."
+        }
+        "Writing" => "Escrita",
+        "Today" => "Hoje",
+        "of" => "de",
+        "Goal reached" => "Meta atingida",
+        "Words written today in all notes" => "Palavras escritas hoje em todas as notas",
+        // Menu "/" de blocos
+        "Task" => "Tarefa",
+        "Table" => "Tabela",
+        "Divider" => "Linha divisória",
+        "Callout" => "Callout",
+        // Tarefas com data (item 17)
+        "Tasks with dates" => "Tarefas com data",
+        "Overdue" => "Atrasadas",
+        "Next 7 days" => "Próximos 7 dias",
+        "Mark as done" => "Marcar como feita",
+        "No open task with a date until the next 7 days." => {
+            "Nenhuma tarefa aberta com data até os próximos 7 dias."
+        }
+        "Warn about the day's tasks in Windows" => "Avisar tarefas do dia no Windows",
+        "At startup and once a day, a Windows notice tells how many dated tasks are due today or overdue. Off by default." => {
+            "Ao abrir e uma vez por dia, o Windows avisa quantas tarefas com data vencem hoje ou estão atrasadas. Desligado por padrão."
+        }
+        // Filtros do grafo (pasta, tipo, autor)
+        "Folder" => "Pasta",
+        "Type" => "Tipo",
+        "Author" => "Autor",
+        "Search…" => "Buscar…",
+        "Clear" => "Limpar",
+        "No values" => "Nenhum valor",
+        "Vault root" => "Raiz do cofre",
+        // Exportar a nota (item 20)
+        "Export as HTML…" => "Exportar como HTML…",
+        "Export as PDF…" => "Exportar como PDF…",
+        "Export note as HTML" => "Exportar nota como HTML",
+        "Export note as PDF" => "Exportar nota como PDF",
+        // Calendário das notas diárias (painel direito)
+        "Calendar" => "Calendário",
+        "Daily notes calendar" => "Calendário das notas diárias",
+        "Previous month" => "Mês anterior",
+        "Next month" => "Próximo mês",
+        "Open the daily note" => "Abrir a diária",
+        "Create the daily note" => "Criar a diária",
+        "Daily note exists" => "com nota diária",
+        "Configure daily notes to create from the calendar" => {
+            "Configure as notas diárias para criar pelo calendário"
+        }
+        "Sun" => "D",
+        "Mon" => "S",
+        "Tue" => "T",
+        "Wed" => "Q",
+        "Thu" => "Q",
+        "Fri" => "S",
+        "Sat" => "S",
+        "January" => "Janeiro",
+        "February" => "Fevereiro",
+        "March" => "Março",
+        "April" => "Abril",
+        "May" => "Maio",
+        "June" => "Junho",
+        "July" => "Julho",
+        "August" => "Agosto",
+        "September" => "Setembro",
+        "October" => "Outubro",
+        "November" => "Novembro",
+        "December" => "Dezembro",
+        // Alça de arrastar blocos (item 19)
+        "Drag block" => "Arrastar bloco",
+        // Atalhos configuráveis (item 21)
+        "Press Set, then the new shortcut. It needs Ctrl or Alt, or a function key, and replaces the command's usual one." => {
+            "Aperte Definir e depois o novo atalho. Ele precisa de Ctrl ou Alt, ou ser uma tecla de função, e vale no lugar do atalho de sempre do comando."
+        }
+        "Set" => "Definir",
+        "Restore" => "Restaurar",
+        "Remove the shortcut" => "Remover o atalho",
+        "Back to the usual shortcut" => "Voltar ao atalho de sempre",
+        "No shortcut" => "Sem atalho",
+        "Fixed" => "Fixo",
+        "Press the shortcut… (Esc cancels)" => "Pressione o atalho… (Esc cancela)",
+        "Already used by" => "Já usado por",
+        "Reserved by the editor" => "Reservado pelo editor",
+        "Use Ctrl or Alt with another key, or a function key." => {
+            "Use Ctrl ou Alt com outra tecla, ou uma tecla de função."
+        }
+        "This command has a fixed shortcut." => "O atalho deste comando é fixo.",
+        "Unknown command." => "Comando desconhecido.",
+        "This combination types a character on this keyboard (AltGr); pick another." => {
+            "Essa combinação escreve um caractere neste teclado (AltGr); escolha outra."
+        }
+        "Fixed editor shortcuts" => "Atalhos fixos do editor",
+        "These cannot be changed, and no command can take them." => {
+            "Não podem ser trocados, e nenhum comando pode tomá-los."
+        }
+        "Open a link in a new tab" => "Abrir um link em outra aba",
+        "Open a link in the other pane" => "Abrir um link no outro painel",
+        "Add a cursor" => "Adicionar um cursor",
+        "Select the next occurrence" => "Selecionar a próxima ocorrência",
+        "Add a cursor on the line above or below" => {
+            "Adicionar um cursor na linha de cima ou de baixo"
+        }
+        "Back to one cursor, or close" => "Voltar a um cursor, ou fechar",
+        "Cycle note, board and list" => "Alternar entre nota, quadro e lista",
+        "Reserved for the board" => "Reservado para o quadro",
+        "Undo and redo" => "Desfazer e refazer",
+        "Copy, cut and paste" => "Copiar, recortar e colar",
+        "Save the note" => "Salvar a nota",
+        "Bold and italic" => "Negrito e itálico",
+        "Highlight the selection" => "Destacar a seleção",
+        "Turn the lines into a checklist" => "Transformar as linhas em lista de tarefas",
+        "Open the command palette" => "Abrir a paleta de comandos",
+        "Search in the note" => "Buscar na nota",
+        "Search in all notes" => "Buscar em todas as notas",
+        "Go back and forward" => "Voltar e avançar",
+        "Move the lines up or down" => "Mover as linhas para cima ou para baixo",
+        "Duplicate the lines up or down" => "Duplicar as linhas para cima ou para baixo",
+        "Moving and editing text (arrows, Home, End, Backspace, Delete, Enter)" => {
+            "Mover e editar o texto (setas, Home, End, Backspace, Delete, Enter)"
+        }
+        // Captura rápida (item 22)
+        "Quick capture" => "Captura rápida",
+        "Write a note" => "Escreva a anotação",
+        "Enter saves · Shift+Enter new line · Esc cancels" => {
+            "Enter grava · Shift+Enter quebra a linha · Esc cancela"
+        }
+        "Today's daily note" => "Nota diária de hoje",
+        "Inbox (Inbox.md)" => "Caixa de entrada (Inbox.md)",
+        "Inbox.md (daily notes are not set up)" => "Inbox.md (sem notas diárias configuradas)",
+        "Quick capture shortcut" => "Atalho da captura",
+        "Quick capture destination" => "Destino da captura",
+        "A global shortcut opens a small window to jot a note, even when Rustidian is minimized. Off by default." => {
+            "Um atalho global abre uma janelinha para anotar, mesmo com o Rustidian minimizado. Desligada por padrão."
+        }
+        "Written like Ctrl+Alt+Shift+Espaço. Needs Ctrl, Alt or Win. Applied when you leave the field." => {
+            "Escrito como Ctrl+Alt+Shift+Espaço. Precisa de Ctrl, Alt ou Win. Vale ao sair do campo."
+        }
+        "Where the captured text is added, as a list item with the time." => {
+            "Onde o texto capturado é acrescentado, como item de lista com a hora."
+        }
+        "Noted in {}" => "Anotado em {}",
+        "Noted in {}. Daily notes are not set up in this vault." => {
+            "Anotado em {}. As notas diárias não estão configuradas neste cofre."
+        }
+        "Open a vault to use quick capture" => "Abra um cofre para usar a captura rápida.",
+        "The shortcut {} is already used by another program; choose another in Settings" => {
+            "O atalho {} já é usado por outro programa; escolha outro nas Configurações"
+        }
+        "Could not register the quick capture shortcut" => {
+            "Não foi possível registrar o atalho da captura rápida"
+        }
+        "Type a shortcut, such as Ctrl+Alt+Shift+Espaço" => {
+            "Escreva um atalho, como Ctrl+Alt+Shift+Espaço"
+        }
+        "The shortcut needs a key besides Ctrl, Alt, Shift or Win" => {
+            "O atalho precisa de uma tecla além de Ctrl, Alt, Shift ou Win"
+        }
+        "The shortcut takes only one key" => "O atalho leva uma só tecla",
+        "Unknown key; use a letter, a digit, F1 to F24 or Espaço" => {
+            "Tecla desconhecida; use uma letra, um dígito, F1 a F24 ou Espaço"
+        }
+        "Use Ctrl, Alt or Win together with the key" => "Use Ctrl, Alt ou Win junto com a tecla",
         other => other,
     }
 }
@@ -164,6 +328,120 @@ pub fn sem_codigo_do_sistema(message: &str) -> String {
     }
     out.push_str(rest);
     out
+}
+
+/// O aviso de conflito: a nota mudou fora do app com edição não salva.
+pub mod conflito {
+    pub const TITULO: &str = "Esta nota mudou fora do Rustidian";
+    pub const MANTER: &str = "Manter as duas";
+    pub const MANTER_DICA: &str =
+        "Guarda a sua versão numa cópia ao lado e mostra aqui a versão do disco.";
+    pub const MINHA: &str = "Usar a minha";
+    pub const MINHA_DICA: &str = "Grava a sua versão por cima do arquivo no disco.";
+    pub const DISCO: &str = "Usar a do disco";
+    pub const DISCO_DICA: &str = "Descarta as suas edições que ainda não foram salvas.";
+    pub const DEPOIS: &str = "Decidir depois";
+    /// No rodapé, no lugar de "Salvando…", enquanto a aba tem conflito aberto ou adiado.
+    pub const RODAPE: &str = "Conflito: escolha o que fazer";
+    pub const DESCARTAR_TITULO: &str = "Descartar as suas edições?";
+    pub const DESCARTAR_SIM: &str = "Sim, descartar a minha";
+    pub const DESCARTAR_VOLTAR: &str = "Voltar";
+    pub const STATUS_MINHA: &str = "Sua versão foi gravada por cima do arquivo";
+    pub const STATUS_DISCO: &str =
+        "A aba mostra a versão do disco; as suas edições foram descartadas";
+
+    pub fn corpo(nome: &str) -> String {
+        format!(
+            "O arquivo de «{nome}» foi alterado por outro programa (a sincronização, o Obsidian \
+             ou outro editor) e você tem edições que ainda não foram salvas. Nada foi \
+             sobrescrito: escolha o que fazer."
+        )
+    }
+
+    pub fn descartar_corpo(nome: &str) -> String {
+        format!(
+            "As edições não salvas de «{nome}» serão trocadas pela versão do disco. Elas só \
+             voltam pelo Ctrl+Z."
+        )
+    }
+
+    pub fn status_manter(copia: &str) -> String {
+        format!("Sua versão ficou em «{copia}»; a aba mostra a versão do disco")
+    }
+
+    /// No rodapé, depois de "Decidir depois".
+    pub fn pendente(nome: &str) -> String {
+        format!(
+            "«{nome}» mudou fora do Rustidian e nada é salvo até você escolher. \
+             Ctrl+S mostra as opções."
+        )
+    }
+}
+
+/// Substituir no cofre inteiro (item 18): o painel de busca, a prévia e o aviso de desfazer.
+pub mod substituir {
+    use super::contagem;
+
+    pub const ABRIR: &str = "Substituir";
+    pub const CAMPO: &str = "Substituir por…";
+    pub const TUDO: &str = "Substituir tudo";
+    pub const MAIUSCULAS: &str = "Maiúsculas";
+    pub const PALAVRA_INTEIRA: &str = "Palavra inteira";
+    pub const UM_TERMO: &str =
+        "Para substituir, busque um só termo, uma frase entre aspas ou uma /expressão/.";
+    pub const SEM_OCORRENCIA: &str = "Nenhuma ocorrência no texto das notas.";
+    pub const TITULO: &str = "Prévia da substituição";
+    pub const CANCELAR: &str = "Cancelar";
+    pub const DESFAZER: &str = "Desfazer";
+    pub const FECHAR_AVISO: &str = "Fechar o aviso";
+    pub const DICA_REGEX: &str = "Na busca /expressão/, $1 e $2 usam os grupos da expressão.";
+    pub const MUDOU_NA_ABA: &str = "mudou na aba depois da prévia";
+    pub const MUDOU_NO_DISCO: &str = "mudou fora do Rustidian depois da prévia";
+    pub const ABERTA_NO_QUADRO: &str = "aberta num cartão do quadro; feche o cartão";
+
+    /// "5 ocorrências em 3 notas".
+    pub fn resumo(ocorrencias: usize, notas: usize) -> String {
+        format!(
+            "{} em {}",
+            contagem(ocorrencias, "ocorrência", "ocorrências"),
+            contagem(notas, "nota", "notas")
+        )
+    }
+
+    /// O botão que grava: "Substituir em 2 notas".
+    pub fn confirmar(notas: usize) -> String {
+        format!("Substituir em {}", contagem(notas, "nota", "notas"))
+    }
+
+    /// O aviso depois de gravar: "Substituído em 2 notas".
+    pub fn feito(notas: usize) -> String {
+        format!("Substituído em {}", contagem(notas, "nota", "notas"))
+    }
+
+    pub fn desfeito(notas: usize) -> String {
+        format!("Desfeito em {}", contagem(notas, "nota", "notas"))
+    }
+
+    pub fn linhas_a_mais(linhas: usize) -> String {
+        format!("e mais {}", contagem(linhas, "linha", "linhas"))
+    }
+
+    /// Quem ficou de fora e por quê: "Ficaram de fora: Nota C.md (mudou…)".
+    pub fn ficaram_de_fora(itens: &[(String, String)], desfazendo: bool) -> String {
+        let lista: Vec<String> = itens
+            .iter()
+            .map(|(nota, motivo)| format!("{nota} ({motivo})"))
+            .collect();
+        let inicio = if desfazendo {
+            "Não foi desfeito em"
+        } else {
+            "Ficaram de fora"
+        };
+        format!(
+            "{inicio}: {}. Nada foi sobrescrito nelas.",
+            lista.join("; ")
+        )
+    }
 }
 
 #[cfg(test)]

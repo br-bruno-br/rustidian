@@ -38,6 +38,11 @@ Local corrections after reproducing failures:
 - Draw a strikethrough through the middle of the font, not the middle of a taller
   line box (`TextFormat::line_height`), so a done task's strike crosses the letters
   instead of their feet (`patches/strikethrough-at-font-middle.patch`).
+- Let the app ask whether a chosen font file is usable (`FontData::check`), with the
+  same `skrifa` reader that builds the fonts: building them panics on a file `skrifa`
+  cannot open (empty, noise, an old `.fon`, a wrong collection index), and a file it opens
+  but cannot draw (e.g. cut short) leaves its glyphs blank. The app checks once, when a
+  font is chosen, and falls back to the bundled font (`patches/font-data-check.patch`).
 
 Application tests exercise glyph counts, original Unicode, mark ownership,
 mixed-row end carets, real selection painting and the paragraph base direction.

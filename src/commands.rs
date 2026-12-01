@@ -26,6 +26,16 @@ pub const MOVE_FILE: &str = "Move current file to another folder";
 pub const UNDO_BRANCHES: &str = "History: Undo branches";
 pub const FIND_ERASED: &str = "History: Find what I erased";
 pub const PASSAGE_HISTORY: &str = "History: History of this passage";
+/// A vista das tarefas com data (item 17). Sem atalho: a paleta basta.
+pub const SHOW_TASKS: &str = "Tasks: Show tasks with dates";
+/// Exportar a nota da aba ativa (item 20). Sem atalho: a paleta e o menu "⋯" da nota bastam.
+pub const EXPORT_HTML: &str = "Export note as HTML";
+pub const EXPORT_PDF: &str = "Export note as PDF";
+
+/// Se o comando é um dos de exportar a nota (só aparece e só roda numa nota Markdown).
+pub fn is_export_command(name: &str) -> bool {
+    matches!(name, EXPORT_HTML | EXPORT_PDF)
+}
 pub const UNDO_CLOSE_TAB: &str = "Undo close tab";
 pub const SPLIT_RIGHT: &str = "Split right";
 pub const SPLIT_DOWN: &str = "Split down";
@@ -80,8 +90,12 @@ pub fn is_board_command(name: &str) -> bool {
     BOARD_COMMANDS.contains(&name)
 }
 
+/// Modo foco: só o texto numa coluna, sem painéis, abas nem faixa de ícones. Sem atalho: F11 e as
+/// combinações com Ctrl já têm dono, e a paleta basta para um modo que se usa de vez em quando.
+pub const TOGGLE_FOCUS_MODE: &str = "Toggle focus mode";
 pub const CLOSE_OTHER_TABS: &str = "Close all other tabs";
 pub const OPEN_FILE: &str = "Open file…";
+pub const OPEN_RECENT_NOTE: &str = "Open recent note";
 pub const OPEN_FOLDER: &str = "Open folder…";
 pub const OPEN_FILE_SHORTCUT: &str = "Ctrl+Shift+O";
 pub const OPEN_FOLDER_SHORTCUT: &str = "Ctrl+Alt+O";
@@ -112,6 +126,11 @@ pub const ALL: &[Command] = &[
     Command {
         name: OPEN_FILE,
         shortcut: OPEN_FILE_SHORTCUT,
+        scope: Scope::Global,
+    },
+    Command {
+        name: OPEN_RECENT_NOTE,
+        shortcut: "",
         scope: Scope::Global,
     },
     Command {
@@ -357,6 +376,21 @@ pub const ALL: &[Command] = &[
         scope: Scope::Global,
     },
     Command {
+        name: SHOW_TASKS,
+        shortcut: "",
+        scope: Scope::Global,
+    },
+    Command {
+        name: EXPORT_HTML,
+        shortcut: "",
+        scope: Scope::Document,
+    },
+    Command {
+        name: EXPORT_PDF,
+        shortcut: "",
+        scope: Scope::Document,
+    },
+    Command {
         name: "File recovery: Open local history",
         shortcut: "",
         scope: Scope::Global,
@@ -578,6 +612,11 @@ pub const ALL: &[Command] = &[
         scope: Scope::Global,
     },
     Command {
+        name: TOGGLE_FOCUS_MODE,
+        shortcut: "",
+        scope: Scope::Global,
+    },
+    Command {
         name: "Switch appearance",
         shortcut: "",
         scope: Scope::Global,
@@ -601,6 +640,9 @@ pub fn label(name: &str) -> &str {
         ADD_UNIQUE_LINK => "Criador de nota única: Adicionar link interno único",
         DUPLICATE_FILE => "Fazer uma cópia do arquivo atual",
         MOVE_FILE => "Mover o arquivo atual para outra pasta",
+        SHOW_TASKS => "Tarefas: Mostrar tarefas com data",
+        EXPORT_HTML => "Exportar nota como HTML",
+        EXPORT_PDF => "Exportar nota como PDF",
         UNDO_CLOSE_TAB => "Reabrir aba fechada",
         SPLIT_RIGHT => "Dividir à direita",
         SPLIT_DOWN => "Dividir abaixo",
@@ -631,6 +673,7 @@ pub fn label(name: &str) -> &str {
         BOARD_TAG_CARD => "Quadro: Etiquetar o cartão selecionado",
         CLOSE_OTHER_TABS => "Fechar todas as outras abas",
         OPEN_FILE => "Abrir arquivo…",
+        OPEN_RECENT_NOTE => "Abrir nota recente",
         OPEN_FOLDER => "Abrir pasta…",
         OPEN_GRAPH => "Visão de grafo: Abrir grafo geral",
         OPEN_LOCAL_GRAPH => "Visão de grafo: Abrir grafo local",
@@ -699,6 +742,7 @@ pub fn label(name: &str) -> &str {
         "Show bookmarks" => "Mostrar favoritos",
         "Toggle left sidebar" => "Alternar painel lateral esquerdo",
         "Toggle right sidebar" => "Alternar painel lateral direito",
+        TOGGLE_FOCUS_MODE => "Alternar modo foco",
         "Switch appearance" => "Alternar tema claro/escuro",
         "Refresh vault" => "Atualizar cofre",
         "Open settings" => "Abrir configurações",

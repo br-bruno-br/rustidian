@@ -1,7 +1,11 @@
+mod captura;
+mod conflito;
 #[path = "escritor_ui.rs"]
 pub(crate) mod escritor_ui;
 #[path = "historico_ui.rs"]
 pub(crate) mod historico_ui;
+#[path = "replace_ui.rs"]
+pub(crate) mod replace_ui;
 #[path = "settings_ui.rs"]
 pub(crate) mod settings_ui;
 #[path = "sync_ui.rs"]
@@ -18,7 +22,7 @@ use eframe::egui::{
 use egui_commonmark::CommonMarkCache;
 use rustidian::commands::Scope;
 use rustidian::tab::{ClosedTab, Tab, View};
-use rustidian::vault::{Document, Vault, wiki_links};
+use rustidian::vault::{Document, Vault};
 use std::{
     path::{Path, PathBuf},
     sync::{
@@ -95,8 +99,13 @@ struct PreparedVault {
 }
 
 const ATTENTION_DELAY: Duration = Duration::from_millis(1500);
-/// Last right-sidebar tab: the Agent tab (3) exists only with the `agente` feature.
-pub(crate) const LAST_RIGHT_TAB: u8 = if cfg!(feature = "agente") { 3 } else { 2 };
+/// Quantas notas recentes ficam guardadas (e aparecem no Ctrl+O com a busca vazia).
+pub(crate) const RECENT_NOTES_LIMIT: usize = 20;
+/// Right-sidebar tab of the daily-notes calendar: after the Agent tab (3) when the `agente` feature
+/// is on, otherwise the last tab.
+pub(crate) const CALENDAR_TAB: u8 = if cfg!(feature = "agente") { 4 } else { 3 };
+/// Last right-sidebar tab; the calendar is always the last one.
+pub(crate) const LAST_RIGHT_TAB: u8 = CALENDAR_TAB;
 
 type SharedWatch = Arc<Mutex<rustidian::watcher::Watch>>;
 
@@ -125,6 +134,12 @@ pub struct NotesApp {
     /// Os comandos que a paleta rodou nesta sessão, o mais recente primeiro: com a busca vazia,
     /// vêm no topo (como no Obsidian), e repetir um comando vira Ctrl+P, Enter.
     pub(crate) recent_commands: Vec<&'static str>,
+    /// As notas que as abas mostraram por último, a mais recente primeiro (até 20), pelo caminho
+    /// do cofre. Ficam no estado do cofre, não no `workspace.json` do Obsidian (que o app não usa).
+    pub(crate) recent_notes: Vec<PathBuf>,
+    /// O seletor de notas está no modo "Abrir nota recente": só as recentes. Zera ao abrir outro
+    /// diálogo ou ao fechar este (ver `dialogs` e `ask`).
+    pub(crate) recent_only: bool,
     /// Índice da aba ativa NO PAINEL COM O FOCO: tudo (paleta, busca, atalhos) age nela.
     pub(crate) active: usize,
     /// Quais abas cada painel mostra e qual está ativa em cada um (R15). As abas ficam todas em
@@ -141,6 +156,14 @@ pub struct NotesApp {
     search_focus: bool,
     pub(crate) show_left: bool,
     pub(crate) show_right: bool,
+    /// Modo foco: só o texto, numa coluna centralizada. Nunca vai para a sessão nem para o espaço
+    /// de trabalho, e não mexe em `show_left`/`show_right`: ao sair, os painéis estão como estavam.
+    pub(crate) focus_mode: bool,
+    /// Quando (tempo do egui) o modo foco ligou: o aviso "Esc para sair" fica claro uns segundos.
+    focus_started: f64,
+    /// A altura da área do texto no último quadro: o modo foco deixa meia altura de folga no fim
+    /// da nota, para as últimas linhas também poderem ir ao meio da tela.
+    focus_viewport_height: f32,
     pub(crate) dark: bool,
     #[cfg(feature = "agente")]
     agent: crate::terminal_ui::Panel,
@@ -193,6 +216,8 @@ pub struct NotesApp {
     refresh_paths: std::collections::HashSet<PathBuf>,
     /// Events were lost or folders gained watches: the refresh must re-index.
     refresh_required: bool,
+    /// Item 7: notas com edição pendente cujo arquivo mudou fora do app (ver `conflito.rs`).
+    conflict: conflito::State,
     /// Notes the last full index did not find, kept until a second index confirms they are gone.
     doubtful_missing: std::collections::BTreeSet<PathBuf>,
     /// The tab the last measured frame was drawn on (`RUSTIDIAN_PERF`).
@@ -240,6 +265,9 @@ pub struct NotesApp {
     open_picker: rustidian::native_picker::Picker,
     reveal_result: Option<Receiver<Result<(), String>>>,
     pub(crate) note_aids: rustidian::note_aids::Config,
+    pub(crate) calendar: crate::calendar_ui::Calendar,
+    /// Captura rápida (item 22): o atalho global e a janelinha.
+    pub(crate) capture: crate::quick_capture_ui::Capture,
     template_source: Option<(u64, String)>,
     template_choices: Result<rustidian::search::FileMatcher, String>,
     workspace_manager: crate::workspace_ui::Manager,
@@ -257,6 +285,11 @@ pub struct NotesApp {
     /// H3/H4: galhos do desfazer, achar o que apaguei, histórico do trecho.
     escritor: escritor_ui::Manager,
     file_move: crate::file_move_ui::Manager,
+    replace: replace_ui::Substituir,
+    /// A vista das tarefas com data (item 17) e o índice delas.
+    pub(crate) tarefas: crate::tasks_ui::State,
+    /// Exportar a nota ativa em HTML ou PDF (item 20).
+    pub(crate) export: crate::export_ui::ExportUi,
     page_preview: crate::page_preview::Manager,
     pub(crate) graph: crate::graph_ui::Manager,
     pub(crate) canvases: crate::canvas_ui::Manager,
@@ -285,6 +318,8 @@ impl NotesApp {
             tabs: Vec::new(),
             closed_tabs: Vec::new(),
             recent_commands: Vec::new(),
+            recent_notes: Vec::new(),
+            recent_only: false,
             active: 0,
             panes: rustidian::panes::Panes::new(),
             pane_caches: Default::default(),
@@ -295,6 +330,9 @@ impl NotesApp {
             search_focus: false,
             show_left: true,
             show_right: false,
+            focus_mode: false,
+            focus_started: 0.0,
+            focus_viewport_height: 0.0,
             dark: cc.egui_ctx.theme() == egui::Theme::Dark,
             #[cfg(feature = "agente")]
             agent: Default::default(),
@@ -334,6 +372,7 @@ impl NotesApp {
             refresh_due: None,
             refresh_paths: Default::default(),
             refresh_required: false,
+            conflict: Default::default(),
             doubtful_missing: Default::default(),
             perf_tab: None,
             loading_root: None,
@@ -368,6 +407,8 @@ impl NotesApp {
             open_picker: Default::default(),
             reveal_result: None,
             note_aids: Default::default(),
+            calendar: Default::default(),
+            capture: Default::default(),
             template_source: None,
             template_choices: Err(String::new()),
             workspace_manager: Default::default(),
@@ -383,6 +424,9 @@ impl NotesApp {
             recovery_manager: Default::default(),
             escritor: Default::default(),
             file_move: Default::default(),
+            replace: Default::default(),
+            tarefas: Default::default(),
+            export: Default::default(),
             page_preview: Default::default(),
             graph: Default::default(),
             canvases: Default::default(),
@@ -426,6 +470,20 @@ impl NotesApp {
         self.focus_editor();
     }
 
+    /// Liga ou desliga o modo foco. Só liga o desenho enxuto: `show_left`, `show_right`, as larguras
+    /// e as abas não são tocados, então ao sair tudo está como estava.
+    fn set_focus_mode(&mut self, on: bool) {
+        if self.focus_mode == on {
+            return;
+        }
+        self.focus_mode = on;
+        self.editor.typewriter_enter = on;
+        if on {
+            self.focus_started = self.ctx.input(|input| input.time);
+        }
+        self.focus_editor();
+    }
+
     fn focus_editor(&mut self) {
         self.editor.focus = self.tabs.get(self.active).is_some_and(|tab| {
             !matches!(tab.view, View::Read | View::Graph)
@@ -433,6 +491,78 @@ impl NotesApp {
                 && !tab.document.is_image()
         });
         self.ctx.request_repaint();
+    }
+
+    /// A barra de status do modo foco: o aviso de como sair, claro nos primeiros segundos e depois
+    /// bem fraco, e, à direita, só o que pede atenção (a nota ainda não gravada).
+    fn focus_status(&mut self, ui: &mut egui::Ui) {
+        const CLARO: f64 = 5.0;
+        const DESBOTAR: f64 = 1.5;
+        let elapsed = ui.input(|input| input.time) - self.focus_started;
+        let fade = ((elapsed - CLARO) / DESBOTAR).clamp(0.0, 1.0) as f32;
+        if fade < 1.0 {
+            ui.ctx().request_repaint_after(Duration::from_millis(100));
+        }
+        let aviso = ui
+            .visuals()
+            .weak_text_color()
+            .gamma_multiply(1.0 - 0.65 * fade);
+        ui.horizontal_centered(|ui| {
+            ui.add_space(theme::space::M);
+            ui.label(
+                RichText::new("Modo foco · Esc para sair")
+                    .size(11.0)
+                    .color(aviso),
+            );
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.add_space(theme::space::M);
+                let Some(tab) = self.tabs.get(self.active) else {
+                    return;
+                };
+                if !tab.document.dirty() {
+                    return;
+                }
+                let conflito = self.has_conflict(tab.id());
+                if self.autosave_enabled
+                    && self.error.is_none()
+                    && !tab.autosave_failed
+                    && !conflito
+                {
+                    ui.label(RichText::new("Salvando…").size(11.0).weak());
+                } else {
+                    ui.label(
+                        RichText::new(if conflito {
+                            rustidian::i18n::conflito::RODAPE
+                        } else {
+                            "Não salvo"
+                        })
+                        .size(11.0)
+                        .strong()
+                        .color(ui.visuals().warn_fg_color),
+                    );
+                }
+            });
+        });
+    }
+
+    /// Esc sai do modo foco, mas só se ninguém mais o usou neste quadro: o editor, a busca, os
+    /// menus e os diálogos tiram o Esc da fila quando o usam (`consume_key`), e o que estava aberto
+    /// quando o quadro começou (`busy`) também fica com ele. Chamado no fim do quadro.
+    fn leave_focus_on_escape(&mut self, ctx: &egui::Context, busy: bool) {
+        if !self.focus_mode || busy {
+            return;
+        }
+        // O quadro e a tela de grafo têm o seu Esc (desmarcar, fechar): ficam com ele.
+        if self
+            .tabs
+            .get(self.active)
+            .is_some_and(|tab| tab.view == View::Graph || crate::canvas_ui::is_canvas_tab(tab))
+        {
+            return;
+        }
+        if ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, Key::Escape)) {
+            self.set_focus_mode(false);
+        }
     }
 
     fn show_view_mode(&mut self, ui: &mut egui::Ui) {
@@ -699,6 +829,7 @@ impl NotesApp {
         if self.watch_overflow.swap(false, Ordering::Relaxed) {
             self.refresh_required = true;
             self.refresh_due = Some(Instant::now() + Duration::from_millis(150));
+            self.conflict.check = true;
         }
         let mut renamed = Vec::new();
         if let Some(events) = &self.watch_events {
@@ -777,6 +908,7 @@ impl NotesApp {
                                     })
                             }));
                         self.refresh_due = Some(Instant::now() + Duration::from_millis(150));
+                        self.conflict.check = true;
                     }
                     Err(error) => self.error = Some(rustidian::watcher::describe(&error)),
                     _ => {}
@@ -843,6 +975,8 @@ impl NotesApp {
                     }
                     if opening {
                         self.file_move = Default::default();
+                        self.replace = Default::default();
+                        self.tarefas = Default::default();
                         self.page_preview.close();
                         self.closed_tabs.clear();
                         self.always_update_links = rustidian::paths::read_obsidian::<
@@ -948,6 +1082,12 @@ impl NotesApp {
                             self.open_note_at(&path, true);
                         }
                     } else {
+                        // The new index starts without guests: those with a tab open stay.
+                        if let Some(previous) = &self.vault {
+                            vault.keep_guests(previous, |path| {
+                                self.tabs.iter().any(|tab| tab.document.path == path)
+                            });
+                        }
                         // Indexing already read these saved bytes off the UI thread.
                         // Capture changed files even when they have no editor tab.
                         for note in &vault.notes {
@@ -1003,6 +1143,8 @@ impl NotesApp {
                             self.persist_session();
                         }
                     }
+                    // O índice das tarefas com data é refeito a partir deste cofre.
+                    self.tarefas.invalidate();
                     if let Some(vault) = &self.vault {
                         // Só na abertura: uma releitura de fundo (watcher, sync) não pode apagar
                         // o aviso que o usuário acabou de receber no rodapé.
@@ -1038,6 +1180,10 @@ impl NotesApp {
             }
         }
         self.tend_card_tabs();
+        // O arquivo de uma aba suja mudou fora do app? A conferência espera a releitura assentar.
+        if self.conflict.check && self.refresh_due.is_none() {
+            self.conflict.check = self.detect_conflicts();
+        }
         let mut saves = Vec::new();
         for (index, tab) in self.tabs.iter().enumerate() {
             if self.autosave_enabled
@@ -1045,6 +1191,7 @@ impl NotesApp {
                 && !self.open_picker.active()
                 && tab.document.dirty()
                 && !tab.autosave_failed
+                && !self.has_conflict(tab.id())
                 && !self.autosave.busy(tab.id())
                 && let Some(edited) = tab.edited_at
             {
@@ -1089,6 +1236,26 @@ impl NotesApp {
         }
         self.sync_tick(ctx);
         self.historico_tick(ctx);
+        self.tasks_tick(ctx);
+    }
+
+    /// As tarefas com data: lê o que estiver pendente e, ligado o aviso, manda o do dia.
+    fn tasks_tick(&mut self, ctx: &egui::Context) {
+        if self.loading.is_some() || self.loading_root.is_some() {
+            return;
+        }
+        let Some(vault) = &self.vault else {
+            return;
+        };
+        self.tarefas.refresh(vault);
+        if self.editor_preferences.notify_tasks {
+            if let Some(text) = self.tarefas.due_notice() {
+                crate::tasks_ui::send_notice(&text);
+                self.tarefas.notices.push(text);
+            }
+            // O dia pode virar com o app aberto: confere de novo daqui a pouco.
+            ctx.request_repaint_after(Duration::from_secs(60));
+        }
     }
 
     /// Notes edited outside Rustidian, and nothing else, are re-read in place: only their entries
@@ -1137,6 +1304,7 @@ impl NotesApp {
             }
         }
         if !changed.is_empty() {
+            self.tarefas.note_changed(changed.iter().cloned());
             self.graph.invalidate();
             self.search_cache.invalidate();
             self.cache = CommonMarkCache::default();
@@ -1517,6 +1685,28 @@ impl NotesApp {
         {
             return;
         }
+        // Link que não resolve para nota nenhuma, com a data do formato da diária: cria a diária
+        // daquele dia (com o modelo) em vez do link quebrado comum.
+        if let Some(date) = self
+            .vault
+            .as_ref()
+            .filter(|vault| vault.resolve_destination(from, target).is_none())
+            .and_then(|vault| self.note_aids.daily_link_date(vault, target))
+        {
+            self.open_created_note(
+                move |config, vault, now| {
+                    let now = rustidian::note_aids::on_date(now, date)
+                        .ok_or("A data do link não existe neste calendário.")?;
+                    config.create_daily(vault, now)
+                },
+                new_tab,
+                other_pane,
+            );
+            if self.error.is_none() {
+                self.jump_to_link_fragment(target);
+            }
+            return;
+        }
         let result = self
             .vault
             .as_mut()
@@ -1592,6 +1782,10 @@ impl NotesApp {
             self.create_note();
             return false;
         }
+        // O disco mudou fora do app desde a última leitura: o aviso decide, nada é sobrescrito.
+        if self.note_conflict(index) {
+            return false;
+        }
         if let (Some(vault), Some(tab)) = (&mut self.vault, self.tabs.get_mut(index)) {
             match vault.save(&mut tab.document) {
                 Ok(()) => {
@@ -1600,7 +1794,10 @@ impl NotesApp {
                 }
                 Err(error) => {
                     tab.autosave_failed = true;
-                    self.error = Some(error);
+                    // Mudou entre a conferência e a gravação: o aviso no lugar do erro cru.
+                    if !self.note_conflict(index) {
+                        self.error = Some(error);
+                    }
                 }
             }
         }
@@ -1613,6 +1810,9 @@ impl NotesApp {
         let Some(tab) = self.tabs.get(index) else {
             return;
         };
+        if self.has_conflict(tab.id()) {
+            return;
+        }
         if tab.document.is_blank() || tab.document.saved_text().is_none() {
             self.save(index);
             return;
@@ -1677,7 +1877,9 @@ impl NotesApp {
                 (Ok(()), None) => {}
                 (Err(error), _) => {
                     self.tabs[index].autosave_failed = true;
-                    self.error = Some(error);
+                    if !self.note_conflict(index) {
+                        self.error = Some(error);
+                    }
                 }
             }
         }
@@ -1846,6 +2048,7 @@ impl NotesApp {
     }
 
     fn ask(&mut self, dialog: Dialog) {
+        self.recent_only = false;
         self.dialog_skip_trash = false;
         self.template_source = (dialog == Dialog::InsertTemplate)
             .then(|| {
@@ -2168,19 +2371,25 @@ impl NotesApp {
     }
 
     fn shortcuts(&mut self, ctx: &egui::Context) {
-        if self.pending.is_some() {
+        if self.pending.is_some() || self.conflict_visible() {
             return;
         }
         if self.loading_root.is_some()
             || self.open_picker.active()
             || self.vault_manager.open
             || self.workspace_manager.open
+            || self.tarefas.open
             || self.recovery_manager.active()
             || self.escritor.active()
             || self.file_move.active()
+            || self.replace.active()
+            || self.capture.is_open()
         {
             return;
         }
+        // Atalhos configuráveis (item 21): a captura da página de Atalhos e os personalizados,
+        // antes dos padrões abaixo (que não veem o que ela consumiu).
+        self.hotkeys_input(ctx);
         if self.dialog.is_none() {
             // Ctrl+Shift+A só abre a aba do agente com a feature `agente`; sem ela nada acontece.
             // H2b: Ctrl+Shift+B cicla Nota, Quadro e Lista.
@@ -2228,6 +2437,7 @@ impl NotesApp {
             if ctx.input_mut(|i| {
                 i.consume_key(egui::Modifiers::CTRL | egui::Modifiers::SHIFT, Key::F)
             }) {
+                self.set_focus_mode(false);
                 self.show_left = true;
                 self.searching = true;
                 self.show_bookmarks = false;
@@ -2299,6 +2509,9 @@ impl NotesApp {
     }
 
     fn ribbon(&mut self, ui: &mut egui::Ui) {
+        if self.focus_mode {
+            return;
+        }
         egui::Panel::left("ribbon")
             .exact_size(theme::space::CONTROL + 2.0 * theme::space::S)
             .resizable(false)
@@ -2806,7 +3019,7 @@ impl NotesApp {
     }
 
     fn sidebar(&mut self, ui: &mut egui::Ui) {
-        if !self.show_left {
+        if !self.show_left || self.focus_mode {
             return;
         }
         // The explorer follows the active note when it changes (open, tab switch,
@@ -2970,6 +3183,7 @@ impl NotesApp {
                         input.request_focus();
                         self.search_focus = false;
                     }
+                    self.replace.panel(ui, &self.search);
                     ui.add_space(theme::space::S);
                     if let Some(vault) = &self.vault {
                         self.search_cache.update(&self.search, vault);
@@ -3397,11 +3611,16 @@ impl NotesApp {
         let agent_tab = cfg!(feature = "agente") && self.right_tab == 3;
         // The user opened the Agent on purpose; it stays until the editor would lose its minimum.
         let minimum = if agent_tab { 480.0 } else { 700.0 };
-        if !self.show_right || ui.available_width() < minimum || self.view() == View::Graph {
+        if !self.show_right
+            || self.focus_mode
+            || ui.available_width() < minimum
+            || self.view() == View::Graph
+        {
             return;
         }
+        let calendar_tab = self.right_tab == CALENDAR_TAB;
         let document = self.tabs.get(self.active).map(|tab| &tab.document);
-        if document.is_none() && !agent_tab {
+        if document.is_none() && !agent_tab && !calendar_tab {
             return;
         }
         let outline = document
@@ -3410,7 +3629,8 @@ impl NotesApp {
             .unwrap_or_default();
         let outgoing = document
             .filter(|_| self.right_tab == 2)
-            .map(|document| wiki_links(&document.text))
+            .zip(self.vault.as_ref())
+            .map(|(document, vault)| vault.outgoing_links(&document.path, &document.text))
             .unwrap_or_default();
         let backlinks = document
             .filter(|_| self.right_tab == 1)
@@ -3491,6 +3711,7 @@ impl NotesApp {
         let mut selected_backlink = None;
         let mut follow = None;
         let mut jump = None;
+        let mut calendar_action = None;
         self.prepare_sidebar(ui, "details", 1);
         egui::Panel::right("details")
             .default_size(234.0)
@@ -3508,21 +3729,62 @@ impl NotesApp {
                     // painel ("Links de saída" caía sozinho embaixo). O nome inteiro fica na dica
                     // e no título abaixo.
                     ui.spacing_mut().button_padding.x = theme::space::S;
-                    ui.spacing_mut().item_spacing.x = theme::space::XS;
+                    // Sem espaço entre as abas: a aba do calendário é só ícone, e as quatro cabem nos
+                    // 209 px da largura padrão. O padding de cada aba já as separa.
+                    ui.spacing_mut().item_spacing.x = 0.0;
                     for (tab, title, full, key) in [
                         (0, "Sumário", "Sumário", "outline"),
                         (1, "Entrada", "Links de entrada", "backlinks"),
                         (2, "Saída", "Links de saída", "outgoing"),
                         #[cfg(feature = "agente")]
                         (3, "Agente", "Agente", "agent"),
+                        (
+                            CALENDAR_TAB,
+                            rustidian::i18n::t("Calendar"),
+                            rustidian::i18n::t("Daily notes calendar"),
+                            "calendar",
+                        ),
                     ] {
-                        let response = ui
-                            .selectable_value(
+                        let response = if key == "calendar" {
+                            // Só o ícone, com o mesmo fundo de selecionado das abas de texto. A dica e o
+                            // nome de acessibilidade são o título, "Calendário". O ícone tem 15 px, a altura
+                            // do texto da aba (31 px de botão menos 8 px de padding em cima e embaixo), para
+                            // a aba não ficar mais alta que as de texto.
+                            let selecionada = self.right_tab == tab;
+                            let resposta = ui
+                                .add(
+                                    egui::Button::image(
+                                        theme::icon_image(
+                                            Icon::DailyNote,
+                                            ui.visuals().text_color(),
+                                        )
+                                        .fit_to_exact_size(egui::vec2(15.0, 15.0)),
+                                    )
+                                    .selected(selecionada)
+                                    .frame_when_inactive(selecionada)
+                                    .frame(true),
+                                )
+                                .on_hover_text(title);
+                            resposta.widget_info(|| {
+                                egui::WidgetInfo::selected(
+                                    egui::Role::Button,
+                                    true,
+                                    selecionada,
+                                    title,
+                                )
+                            });
+                            if resposta.clicked() {
+                                self.right_tab = tab;
+                            }
+                            resposta
+                        } else {
+                            ui.selectable_value(
                                 &mut self.right_tab,
                                 tab,
                                 RichText::new(title).size(12.0),
                             )
-                            .on_hover_text(full);
+                            .on_hover_text(full)
+                        };
                         crate::ui_probe::record(ui.ctx(), format!("panel:{key}"), response.rect);
                     }
                 });
@@ -3859,9 +4121,37 @@ impl NotesApp {
                             }
                         }
                     }
+                    if self.right_tab == CALENDAR_TAB {
+                        let input = crate::calendar_ui::Input {
+                            vault: self.vault.as_ref(),
+                            config: &self.note_aids,
+                            today: chrono::Local::now().date_naive(),
+                            active: self
+                                .tabs
+                                .get(self.active)
+                                .map(|tab| tab.document.path.as_path()),
+                        };
+                        calendar_action = crate::calendar_ui::show(ui, &mut self.calendar, &input);
+                    }
                 });
             });
         self.capture_sidebar(ui, "details", 1);
+        match calendar_action {
+            Some(crate::calendar_ui::Action::Open { path, new_tab }) => {
+                self.open_note_at(&path, new_tab);
+            }
+            Some(crate::calendar_ui::Action::Create { date, new_tab }) => self.open_created_note(
+                move |config, vault, now| {
+                    let now = rustidian::note_aids::on_date(now, date)
+                        .ok_or("A data do dia não existe neste calendário.")?;
+                    crate::calendar_ui::criar_pasta_das_diarias(config, vault)?;
+                    config.create_daily(vault, now)
+                },
+                new_tab,
+                false,
+            ),
+            None => {}
+        }
         if let Some(fragment) = jump {
             self.jump_to_anchor(&fragment);
         }
@@ -3989,6 +4279,88 @@ impl NotesApp {
         self.focus_editor();
     }
 
+    /// Marca (ou desmarca) uma tarefa da vista de tarefas com data. Nota aberta numa aba: a edição
+    /// vai pela aba, como o clique na caixa do editor, e entra no desfazer e no salvamento
+    /// automático. Nota fechada: lê, marca e salva pelo cofre. `expected` é o texto que a vista
+    /// mostrava; se a tarefa mudou desde então, nada é marcado.
+    fn toggle_dated_task(&mut self, path: &Path, ordinal: usize, expected: &str) {
+        let changed = "A tarefa mudou. A lista foi atualizada com o texto atual.";
+        let still_there = |text: &str| {
+            rustidian::tasks::find(path, text, ordinal)
+                .is_some_and(|task| !task.done && task.text == expected)
+        };
+        if let Some(tab) = self
+            .tabs
+            .iter_mut()
+            .chain(self.card_tabs.iter_mut())
+            .find(|tab| tab.document.path == path)
+        {
+            if !still_there(&tab.document.text)
+                || !rustidian::editor::toggle_task(&mut tab.document.text, ordinal)
+            {
+                let text = tab.document.text.clone();
+                self.tarefas.text_changed(path, &text);
+                self.error = Some(changed.into());
+                return;
+            }
+            tab.edited();
+            let text = tab.document.text.clone();
+            self.tarefas.text_changed(path, &text);
+            return;
+        }
+        let Some(vault) = self.vault.as_mut() else {
+            return;
+        };
+        let mut document = match vault.open_document(path) {
+            Ok(document) => document,
+            Err(error) => {
+                self.error = Some(error);
+                return;
+            }
+        };
+        if !still_there(&document.text)
+            || !rustidian::editor::toggle_task(&mut document.text, ordinal)
+        {
+            self.tarefas.text_changed(path, &document.text);
+            self.error = Some(changed.into());
+            return;
+        }
+        match vault.save(&mut document) {
+            Ok(()) => self.tarefas.text_changed(path, &document.text),
+            Err(error) => self.error = Some(error),
+        }
+    }
+
+    /// Abre a nota da tarefa com a linha dela selecionada.
+    fn open_task_line(&mut self, path: &Path, line: usize) {
+        self.open_note_at(path, false);
+        let Some(tab) = self
+            .tabs
+            .get_mut(self.active)
+            .filter(|tab| tab.document.path == path)
+        else {
+            return;
+        };
+        if matches!(tab.view, View::Read | View::Graph) {
+            tab.set_view(tab.editing_view());
+        }
+        let text = &tab.document.text;
+        let mut start = 0;
+        for _ in 1..line {
+            match text[start..].find('\n') {
+                Some(next) => start += next + 1,
+                None => break,
+            }
+        }
+        let end = text[start..]
+            .find('\n')
+            .map_or(text.len(), |next| start + next);
+        let line_text = text[start..end].trim_end_matches('\r');
+        let first = text[..start].chars().count();
+        self.editor.reveal = Some((tab.id(), first..first + line_text.chars().count()));
+        self.focus_editor();
+    }
+
     fn open_global_graph(&mut self) {
         if self.vault.is_none() || self.view() == View::Graph {
             return;
@@ -4020,15 +4392,18 @@ impl NotesApp {
     }
 
     fn interaction_blocked(&self) -> bool {
-        self.dialog.is_some()
+        self.conflict_visible()
+            || self.dialog.is_some()
             || self.open_picker.active()
             || self.pending.is_some()
             || self.loading_root.is_some()
             || self.vault_manager.open
             || self.workspace_manager.open
+            || self.tarefas.open
             || self.recovery_manager.active()
             || self.escritor.active()
             || self.file_move.active()
+            || self.replace.active()
     }
 
     fn graph_view(&mut self, ui: &mut egui::Ui, local: bool) {
@@ -4055,6 +4430,7 @@ impl NotesApp {
                 rustidian::graph::Kind::Tag => {
                     self.search = format!("tag:{}", path.display());
                     self.searching = true;
+                    self.set_focus_mode(false);
                     self.show_left = true;
                     self.show_bookmarks = false;
                     self.search_focus = true;
@@ -4392,7 +4768,12 @@ impl NotesApp {
                     });
                     return;
                 }
-                if self.panes.is_split() {
+                if self.focus_mode && self.panes.is_split() {
+                    // O foco mostra um painel só: o que tem o cursor.
+                    self.pane_rects.clear();
+                    let focused = self.panes.focus();
+                    self.pane_scope(focused, |app| app.pane_body(ui, focused));
+                } else if self.panes.is_split() {
                     self.split_content(ui);
                 } else {
                     self.pane_rects.clear();
@@ -4405,7 +4786,9 @@ impl NotesApp {
     fn pane_body(&mut self, ui: &mut egui::Ui, pane: usize) {
         {
             {
-                self.tab_strip(ui, pane);
+                if !self.focus_mode {
+                    self.tab_strip(ui, pane);
+                }
                 if self.view() == View::Graph {
                     egui::Frame::NONE
                         .inner_margin(theme::space::margin(theme::space::M, theme::space::M))
@@ -4441,6 +4824,7 @@ impl NotesApp {
                     return;
                 }
                 if self.graph.local_open
+                    && !self.focus_mode
                     && self.local_graph_available()
                     && pane == self.panes.focus()
                 {
@@ -4461,6 +4845,10 @@ impl NotesApp {
                 egui::Frame::NONE
                     .inner_margin(theme::space::margin(theme::space::M, 0.0))
                     .show(ui, |ui| {
+                        // O foco esconde também a faixa de voltar, avançar e modo da nota.
+                        if self.focus_mode {
+                            return;
+                        }
                         ui.allocate_ui_with_layout(
                             egui::vec2(
                                 ui.available_width(),
@@ -4617,6 +5005,23 @@ impl NotesApp {
                                     if ui.button("Salvar uma cópia…").clicked() {
                                         self.ask(Dialog::SaveCopy);
                                         ui.close();
+                                    }
+                                    if self.export_available() {
+                                        for (label, format) in [
+                                            ("Export as HTML…", crate::export_ui::Format::Html),
+                                            ("Export as PDF…", crate::export_ui::Format::Pdf),
+                                        ] {
+                                            let response = ui.button(rustidian::i18n::t(label));
+                                            crate::ui_probe::record(
+                                                ui.ctx(),
+                                                format!("note-menu:{label}"),
+                                                response.rect,
+                                            );
+                                            if response.clicked() {
+                                                self.start_export(format);
+                                                ui.close();
+                                            }
+                                        }
                                     }
                                     ui.separator();
                                     for (label, dialog) in [
@@ -4784,9 +5189,11 @@ impl NotesApp {
                 && !self.open_picker.active()
                 && !self.vault_manager.open
                 && !self.workspace_manager.open
+                && !self.tarefas.open
                 && !self.recovery_manager.active()
                 && !self.escritor.active()
                 && !self.file_move.active()
+                && !self.replace.active()
                 && ui.is_enabled()
                 && ui.memory(|memory| memory.allows_interaction(ui.layer_id()))
                 && (self.editor.has_focus(ui.ctx(), id)
@@ -4817,10 +5224,18 @@ impl NotesApp {
         }
         let scroll_id =
             ui.make_persistent_id(egui::IdSalt::new(("document", tab.id(), tab.editor_path())));
+        let focus = self.focus_mode;
+        // No foco, meia altura de folga no fim: as últimas linhas também sobem ao meio da tela.
+        let end_padding = if focus {
+            (self.focus_viewport_height * 0.5).max(80.0)
+        } else {
+            80.0
+        };
         let scroll = self.page_pan.scroll_area(scroll_id, area).show(ui, |ui| {
             theme::document_style(ui, self.document_font_size);
             let width = ui.available_width();
-            let content_width = if self.editor_preferences.readable_line_length {
+            // O foco usa sempre a largura de leitura, mesmo com ela desligada nas configurações.
+            let content_width = if self.editor_preferences.readable_line_length || focus {
                 width.min(920.0)
             } else {
                 width
@@ -4905,13 +5320,14 @@ impl NotesApp {
                                     )
                                 });
                             }
-                            ui.add_space(ui.available_height().max(80.0));
+                            ui.add_space(ui.available_height().max(end_padding));
                         },
                     );
                 });
             }
         });
         crate::ui_probe::record(ui.ctx(), "document-viewport", scroll.inner_rect);
+        self.focus_viewport_height = scroll.inner_rect.height();
         self.page_pan.viewport(&scroll);
         crate::ui_probe::metric(
             ui.ctx(),
@@ -5655,6 +6071,10 @@ impl NotesApp {
     }
 
     fn dialogs(&mut self, ctx: &egui::Context) {
+        // O modo "só recentes" dura só enquanto o seletor de notas está aberto.
+        if self.dialog != Some(Dialog::QuickOpen) {
+            self.recent_only = false;
+        }
         if self.open_picker.active() {
             let kind = self.open_picker.kind();
             if let Some(result) = self.open_picker.poll() {
@@ -5692,6 +6112,9 @@ impl NotesApp {
                     ctx.request_repaint_after(Duration::from_millis(100));
                 }
             }
+            return;
+        }
+        if self.show_conflict(ctx) {
             return;
         }
         if matches!(self.pending, Some(Pending::ConfirmQuit)) {
@@ -5795,6 +6218,9 @@ impl NotesApp {
             }
             return;
         }
+        if self.replace_dialog(ctx) {
+            return;
+        }
         if self.file_move.active() {
             if let Some(action) = self.file_move.show(ctx) {
                 match action {
@@ -5827,6 +6253,20 @@ impl NotesApp {
                 }
             }
             if !self.file_move.active() {
+                self.focus_editor();
+            }
+            return;
+        }
+        if self.tarefas.open {
+            if let Some(action) = self.tarefas.show(ctx) {
+                match action {
+                    crate::tasks_ui::Action::Toggle(path, ordinal, text) => {
+                        self.toggle_dated_task(&path, ordinal, &text);
+                    }
+                    crate::tasks_ui::Action::Open(path, line) => self.open_task_line(&path, line),
+                }
+            }
+            if !self.tarefas.open {
                 self.focus_editor();
             }
             return;
@@ -5875,6 +6315,7 @@ impl NotesApp {
             return;
         }
         let title = match dialog {
+            Dialog::QuickOpen if self.recent_only => "Abrir nota recente",
             Dialog::QuickOpen => "Abrir um arquivo",
             Dialog::NewFolder => "Nova pasta",
             Dialog::SaveCopy => "Salvar uma cópia",
@@ -5948,6 +6389,7 @@ impl NotesApp {
                 crate::ui_probe::record(ui.ctx(), format!("folder-create-location:{}", parent.display()), label.rect);
             }
             let hint = match dialog {
+                Dialog::QuickOpen if self.recent_only => "Buscar nas notas recentes…",
                 Dialog::QuickOpen => "Buscar um arquivo…",
                 Dialog::SaveCopy => "Pasta/Nota.md",
                 Dialog::NewFolder if self.dialog_path.is_some() => "Nova pasta",
@@ -6026,7 +6468,12 @@ impl NotesApp {
             }
             match dialog {
                 Dialog::QuickOpen => {
-                    let matches = self.files.rank(&self.dialog_input, 100);
+                    let matches = if self.recent_only {
+                        self.recent_matches(&self.dialog_input)
+                    } else {
+                        let ranked = self.files.rank(&self.dialog_input, 100);
+                        self.recent_first_when_empty(ranked)
+                    };
                     if input.changed() {
                         self.dialog_selected = 0;
                     }
@@ -6071,7 +6518,9 @@ impl NotesApp {
                             }
                         }
                     });
-                    if matches.is_empty() {
+                    if matches.is_empty() && self.recent_only {
+                        ui.label(RichText::new("Nenhuma nota recente").weak());
+                    } else if matches.is_empty() {
                         ui.label("Nenhum arquivo encontrado");
                         if !self.dialog_input.trim().is_empty() {
                             let create = ui.button("Criar nota");
@@ -6080,7 +6529,10 @@ impl NotesApp {
                         }
                     }
                     ui.label(
-                        RichText::new(if matches.is_empty() && !self.dialog_input.trim().is_empty() {
+                        RichText::new(if matches.is_empty()
+                            && !self.recent_only
+                            && !self.dialog_input.trim().is_empty()
+                        {
                             "Enter para criar · Ctrl+Enter para uma nova aba"
                         } else {
                             "↑ ↓ para navegar · Enter para abrir · Ctrl+Enter para uma nova aba"
@@ -6149,81 +6601,7 @@ impl NotesApp {
                     ui.weak("↑ ↓ navegar · Enter para inserir o modelo · Esc para fechar");
                 }
                 Dialog::Commands => {
-                    let tab = self.tabs.get(self.active);
-                    let scope = if tab.is_none() {
-                        Scope::Global
-                    } else if tab
-                        .is_some_and(|tab| tab.document.is_blank() || tab.view == View::Graph)
-                    {
-                        Scope::Tab
-                    } else if tab.is_some_and(|tab| tab.document.is_image()) {
-                        Scope::File
-                    } else if self.can_edit_active() {
-                        Scope::Editor
-                    } else {
-                        Scope::Document
-                    };
-                    let mut matches = rustidian::commands::ranked(&self.dialog_input, scope);
-                    if !self.local_graph_available() {
-                        matches.retain(|command| {
-                            command.name != rustidian::commands::OPEN_LOCAL_GRAPH
-                        });
-                    }
-                    if self.view() == View::Graph {
-                        matches.retain(|command| {
-                            !matches!(
-                                command.name,
-                                "Rename or move file"
-                                    | "Move file to system Trash"
-                                    | "Bookmark current file"
-                            )
-                        });
-                    }
-                    if tab.is_none_or(|tab| {
-                        rustidian::tab::other_tab_indices(&self.tabs, tab.id()).is_empty()
-                    }) {
-                        matches.retain(|command| {
-                            command.name != rustidian::commands::CLOSE_OTHER_TABS
-                        });
-                    }
-                    if !tab.is_some_and(crate::canvas_ui::is_canvas_tab) {
-                        matches.retain(|command| {
-                            !matches!(
-                                command.name,
-                                rustidian::commands::TOGGLE_CANVAS_LIBRARY
-                                    | rustidian::commands::EXPORT_BOARD_AS_NOTE
-                            ) && !rustidian::commands::is_board_command(command.name)
-                        });
-                    }
-                    // Nota, quadro e Lista: só onde há o que alternar, e sem o comando que leva
-                    // ao modo em que já se está.
-                    let mode = self.board_mode();
-                    matches.retain(|command| match command.name {
-                        rustidian::commands::TOGGLE_NOTE_BOARD => mode.is_some(),
-                        rustidian::commands::GO_TO_NOTE => {
-                            mode.is_some_and(|mode| mode != BoardMode::Note)
-                        }
-                        rustidian::commands::GO_TO_BOARD => {
-                            mode.is_some_and(|mode| mode != BoardMode::Board)
-                        }
-                        rustidian::commands::GO_TO_LIST => {
-                            mode.is_some_and(|mode| mode != BoardMode::List)
-                        }
-                        _ => true,
-                    });
-                    if !self.panes.is_split() {
-                        matches.retain(|command| {
-                            !matches!(
-                                command.name,
-                                rustidian::commands::CLOSE_PANE
-                                    | rustidian::commands::FOCUS_OTHER_PANE
-                            )
-                        });
-                    }
-                    if self.closed_tabs.is_empty() {
-                        matches
-                            .retain(|command| command.name != rustidian::commands::UNDO_CLOSE_TAB);
-                    }
+                    let mut matches = self.palette_commands(&self.dialog_input);
                     if self.dialog_input.trim().is_empty() {
                         // A ordenação é estável: os recentes sobem, na ordem em que foram usados,
                         // e o resto fica como estava.
@@ -6251,7 +6629,11 @@ impl NotesApp {
                             // O atalho em cinza, mas na linha escolhida na cor do texto: o
                             // cinza sobre o fundo de destaque ficava ilegível (2,6:1).
                             let escolhido = index == self.dialog_selected;
-                            let atalho = RichText::new(command.shortcut).color(if escolhido {
+                            let atalho = RichText::new(rustidian::hotkeys::shown(
+                                command,
+                                &self.editor_preferences.hotkeys,
+                            ))
+                            .color(if escolhido {
                                 ui.visuals().text_color()
                             } else {
                                 ui.visuals().weak_text_color()
@@ -6414,6 +6796,82 @@ impl NotesApp {
         }
     }
 
+    /// A nota que a aba ativa mostra vai para o topo das recentes (sem repetir).
+    fn remember_recent_note(&mut self) {
+        let Some(tab) = self.tabs.get(self.active) else {
+            return;
+        };
+        let path = &tab.document.path;
+        if path.as_os_str().is_empty()
+            || path.is_absolute()
+            || self.recent_notes.first() == Some(path)
+        {
+            return;
+        }
+        let path = path.clone();
+        self.recent_notes.retain(|recent| *recent != path);
+        self.recent_notes.insert(0, path);
+        self.recent_notes.truncate(RECENT_NOTES_LIMIT);
+    }
+
+    /// Uma nota que saiu (foi para a lixeira) sai das recentes; a pasta leva as notas dela.
+    fn forget_recent_notes(&mut self, removed: &Path) {
+        self.recent_notes
+            .retain(|recent| !recent.starts_with(removed));
+    }
+
+    /// As notas recentes que ainda estão no cofre, a mais recente primeiro, sem a ativa (ela já
+    /// está na tela).
+    fn recent_candidates(&self) -> Vec<PathBuf> {
+        let Some(vault) = &self.vault else {
+            return Vec::new();
+        };
+        let active = self
+            .tabs
+            .get(self.active)
+            .map(|tab| tab.document.path.clone());
+        self.recent_notes
+            .iter()
+            .filter(|path| active.as_ref() != Some(*path))
+            .filter(|path| vault.note(path).is_some() || vault.attachments.contains(path))
+            .cloned()
+            .collect()
+    }
+
+    /// O seletor no modo "Abrir nota recente": só as recentes. Com busca, filtra por elas (na
+    /// ordem do casamento); com a busca vazia, na ordem de uso.
+    fn recent_matches(&self, query: &str) -> Vec<PathBuf> {
+        let recent = self.recent_candidates();
+        if query.trim().is_empty() {
+            return recent;
+        }
+        rustidian::search::FileMatcher::new(recent).rank(query, 100)
+    }
+
+    /// Com a busca vazia, o Ctrl+O abre pelas recentes, a mais recente primeiro. A nota ativa não
+    /// fica no topo (já está na tela): vai para o fim. O resto segue na ordem em que veio.
+    fn recent_first_when_empty(&self, matches: Vec<PathBuf>) -> Vec<PathBuf> {
+        if !self.dialog_input.trim().is_empty() {
+            return matches;
+        }
+        let active = self
+            .tabs
+            .get(self.active)
+            .map(|tab| tab.document.path.clone());
+        let (active_hits, rest): (Vec<PathBuf>, Vec<PathBuf>) = matches
+            .into_iter()
+            .partition(|path| active.as_ref() == Some(path));
+        let mut ordered = self.recent_candidates();
+        for path in rest {
+            if !ordered.contains(&path) {
+                ordered.push(path);
+            }
+        }
+        ordered.extend(active_hits);
+        ordered.truncate(100);
+        ordered
+    }
+
     fn relocate_tabs(&mut self, source: &Path, destination: &Path) {
         // O histórico segue a nota (ou a pasta) para o nome novo.
         if let Some(historico) = &self.historico
@@ -6439,6 +6897,19 @@ impl NotesApp {
             crate::editor_ui::relocate_histories(&self.ctx, &vault.root, source, destination);
         }
         self.bookmarks.rename(source, destination);
+        // As recentes acompanham o nome novo (uma nota ou a pasta inteira), sem repetir.
+        for recent in &mut self.recent_notes {
+            *recent = rustidian::paths::moved_path(recent.as_path(), source, destination, true);
+        }
+        let mut seen: Vec<PathBuf> = Vec::new();
+        self.recent_notes.retain(|recent| {
+            if seen.contains(recent) {
+                false
+            } else {
+                seen.push(recent.clone());
+                true
+            }
+        });
         for closed in &mut self.closed_tabs {
             closed.rename_path(source, destination);
         }
@@ -6619,6 +7090,9 @@ impl NotesApp {
                     Err(error) => failures.push(format!("{}: {error}", path.display())),
                 }
             }
+        }
+        for path in &removed {
+            self.forget_recent_notes(path);
         }
         self.tabs.retain(|tab| {
             !removed
@@ -6966,6 +7440,7 @@ impl NotesApp {
                         .tabs
                         .get(self.active)
                         .is_some_and(|tab| tab.document.path.starts_with(&source));
+                    self.forget_recent_notes(&source);
                     self.tabs
                         .retain(|tab| !tab.document.path.starts_with(&source));
                     if deleted_active {
@@ -7061,6 +7536,76 @@ impl NotesApp {
                 false
             }
         }
+    }
+
+    /// Os comandos que a paleta oferece para `query` agora: só os que valem na aba e no estado de
+    /// hoje. A paleta e os atalhos personalizados usam esta mesma lista.
+    pub(crate) fn palette_commands(
+        &self,
+        query: &str,
+    ) -> Vec<&'static rustidian::commands::Command> {
+        let tab = self.tabs.get(self.active);
+        let scope = if tab.is_none() {
+            Scope::Global
+        } else if tab.is_some_and(|tab| tab.document.is_blank() || tab.view == View::Graph) {
+            Scope::Tab
+        } else if tab.is_some_and(|tab| tab.document.is_image()) {
+            Scope::File
+        } else if self.can_edit_active() {
+            Scope::Editor
+        } else {
+            Scope::Document
+        };
+        let mut matches = rustidian::commands::ranked(query, scope);
+        if !self.local_graph_available() {
+            matches.retain(|command| command.name != rustidian::commands::OPEN_LOCAL_GRAPH);
+        }
+        if self.view() == View::Graph {
+            matches.retain(|command| {
+                !matches!(
+                    command.name,
+                    "Rename or move file" | "Move file to system Trash" | "Bookmark current file"
+                )
+            });
+        }
+        if tab.is_none_or(|tab| rustidian::tab::other_tab_indices(&self.tabs, tab.id()).is_empty())
+        {
+            matches.retain(|command| command.name != rustidian::commands::CLOSE_OTHER_TABS);
+        }
+        if !self.export_available() {
+            matches.retain(|command| !rustidian::commands::is_export_command(command.name));
+        }
+        if !tab.is_some_and(crate::canvas_ui::is_canvas_tab) {
+            matches.retain(|command| {
+                !matches!(
+                    command.name,
+                    rustidian::commands::TOGGLE_CANVAS_LIBRARY
+                        | rustidian::commands::EXPORT_BOARD_AS_NOTE
+                ) && !rustidian::commands::is_board_command(command.name)
+            });
+        }
+        // Nota, quadro e Lista: só onde há o que alternar, e sem o comando que leva
+        // ao modo em que já se está.
+        let mode = self.board_mode();
+        matches.retain(|command| match command.name {
+            rustidian::commands::TOGGLE_NOTE_BOARD => mode.is_some(),
+            rustidian::commands::GO_TO_NOTE => mode.is_some_and(|mode| mode != BoardMode::Note),
+            rustidian::commands::GO_TO_BOARD => mode.is_some_and(|mode| mode != BoardMode::Board),
+            rustidian::commands::GO_TO_LIST => mode.is_some_and(|mode| mode != BoardMode::List),
+            _ => true,
+        });
+        if !self.panes.is_split() {
+            matches.retain(|command| {
+                !matches!(
+                    command.name,
+                    rustidian::commands::CLOSE_PANE | rustidian::commands::FOCUS_OTHER_PANE
+                )
+            });
+        }
+        if self.closed_tabs.is_empty() {
+            matches.retain(|command| command.name != rustidian::commands::UNDO_CLOSE_TAB);
+        }
+        matches
     }
 
     fn command(&mut self, command: &str, ctx: &egui::Context) {
@@ -7173,6 +7718,13 @@ impl NotesApp {
             "Go to previous tab" => self.step_tab(true),
             "File recovery: Open local history" => self.open_recovery(true),
             // Histórico H3/H4
+            rustidian::commands::EXPORT_HTML => self.start_export(crate::export_ui::Format::Html),
+            rustidian::commands::EXPORT_PDF => self.start_export(crate::export_ui::Format::Pdf),
+            rustidian::commands::SHOW_TASKS => {
+                if self.vault.is_some() {
+                    self.tarefas.open_panel();
+                }
+            }
             rustidian::commands::UNDO_BRANCHES => self.open_undo_branches(),
             rustidian::commands::FIND_ERASED => self.open_find_erased(),
             rustidian::commands::PASSAGE_HISTORY => self.open_passage_history(),
@@ -7191,7 +7743,7 @@ impl NotesApp {
             }
             "Daily notes: Open today's daily note" => self.open_daily(),
             "Unique note creator: Create new unique note" => {
-                self.open_created_note(rustidian::note_aids::Config::create_unique);
+                self.open_created_note(rustidian::note_aids::Config::create_unique, false, false);
             }
             rustidian::commands::ADD_UNIQUE_LINK if self.editable_note() => {
                 if let Some(vault) = &self.vault {
@@ -7282,6 +7834,10 @@ impl NotesApp {
                 self.start_open_picker(rustidian::native_picker::Kind::Folder)
             }
             "Open a file" => self.ask(Dialog::QuickOpen),
+            rustidian::commands::OPEN_RECENT_NOTE => {
+                self.ask(Dialog::QuickOpen);
+                self.recent_only = true;
+            }
             "Open vault" => self.change_vault(),
             "Open another vault" => self.manage_vaults(),
             "Create new vault" => {
@@ -7298,6 +7854,7 @@ impl NotesApp {
                 }
             }
             "Show bookmarks" => {
+                self.set_focus_mode(false);
                 self.show_left = true;
                 self.show_bookmarks = true;
             }
@@ -7310,8 +7867,13 @@ impl NotesApp {
             "Reading view" => self.set_view(View::Read),
             "Source editing" => self.set_view(View::Source),
             "Split source and preview" => self.set_view(View::Split),
+            // No modo foco os painéis já estão escondidos: pedir um deles sai do foco, em vez de
+            // trocar um estado que ninguém vê.
+            "Toggle left sidebar" if self.focus_mode => self.set_focus_mode(false),
+            "Toggle right sidebar" if self.focus_mode => self.set_focus_mode(false),
             "Toggle left sidebar" => self.show_left = !self.show_left,
             "Toggle right sidebar" => self.show_right = !self.show_right,
+            rustidian::commands::TOGGLE_FOCUS_MODE => self.set_focus_mode(!self.focus_mode),
             "Switch appearance" => {
                 self.dark = !self.dark;
                 self.appearance = theme::Appearance::from_dark(self.dark);
@@ -7370,6 +7932,41 @@ impl NotesApp {
                 } else {
                     self.open_note_at(&copy, true);
                 }
+            }
+            Err(error) => self.error = Some(error),
+        }
+    }
+
+    /// A aba ativa é uma nota Markdown de verdade (não imagem, quadro nem grafo): só então exporta.
+    fn export_available(&self) -> bool {
+        self.tabs.get(self.active).is_some_and(|tab| {
+            !tab.document.is_blank()
+                && !tab.document.is_image()
+                && tab.view != View::Graph
+                && rustidian::vault::is_markdown(&tab.document.path)
+        })
+    }
+
+    /// Exportar a nota ativa: o diálogo de salvar, o arquivo e (no PDF) o Edge rodam em threads.
+    fn start_export(&mut self, format: crate::export_ui::Format) {
+        if !self.export_available() {
+            self.error = Some("Abra uma nota Markdown para exportar.".into());
+            return;
+        }
+        let tab = &self.tabs[self.active];
+        let job = crate::export_ui::Job::new(
+            format,
+            self.vault.as_ref(),
+            &tab.document.path,
+            &tab.document.text,
+        );
+        match self.export.start(&self.ctx, job) {
+            Ok(()) => {
+                self.error = None;
+                self.status = match format {
+                    crate::export_ui::Format::Html => "Exportando a nota em HTML…".into(),
+                    crate::export_ui::Format::Pdf => "Exportando a nota em PDF…".into(),
+                };
             }
             Err(error) => self.error = Some(error),
         }
@@ -7955,9 +8552,10 @@ impl NotesApp {
     }
 
     fn open_daily(&mut self) {
-        self.open_created_note(rustidian::note_aids::Config::create_daily);
+        self.open_created_note(rustidian::note_aids::Config::create_daily, false, false);
     }
 
+    /// Cria a nota com `create` e a abre no lugar, em aba nova ou no outro painel.
     fn open_created_note(
         &mut self,
         create: impl FnOnce(
@@ -7965,6 +8563,8 @@ impl NotesApp {
             &mut Vault,
             chrono::DateTime<chrono::FixedOffset>,
         ) -> rustidian::vault::Result<PathBuf>,
+        new_tab: bool,
+        other_pane: bool,
     ) {
         if self
             .tabs
@@ -7983,7 +8583,11 @@ impl NotesApp {
                 self.files = rustidian::search::FileMatcher::from_vault(vault);
                 self.search_cache.invalidate();
                 self.error = None;
-                self.open_note(&path);
+                if other_pane {
+                    self.open_note_in_other_pane(&path, rustidian::panes::Orientation::Side);
+                } else {
+                    self.open_note_at(&path, new_tab);
+                }
             }
             Err(error) => self.error = Some(error),
         }
@@ -8075,6 +8679,18 @@ impl eframe::App for NotesApp {
                 }
             }
         }
+        if let Some(outcome) = self.export.poll(&self.ctx) {
+            match outcome {
+                crate::export_ui::Outcome::Done(path) => {
+                    self.status = format!("Exportado: {}", path.display());
+                }
+                crate::export_ui::Outcome::Failed(error) => {
+                    self.status.clear();
+                    self.error = Some(error);
+                }
+                crate::export_ui::Outcome::Cancelled => self.status.clear(),
+            }
+        }
         #[cfg(unix)]
         let launches: Vec<_> = self
             .launches
@@ -8156,6 +8772,7 @@ impl eframe::App for NotesApp {
 impl NotesApp {
     fn draw(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let frame_started = Instant::now();
+        self.remember_recent_note();
         // A frame that starts on another tab than the last one is a tab switch.
         let switched_tab =
             rustidian::perf::enabled() && self.perf_tab != self.tabs.get(self.active).map(Tab::id);
@@ -8241,6 +8858,23 @@ impl NotesApp {
                 _ => false,
             })
         });
+        // O que já usava o Esc antes deste quadro (diálogo, menu, busca...) fica com ele; o modo
+        // foco só sai com um Esc que ninguém usou.
+        let escape_busy = self.dialog.is_some()
+            || self.conflict_visible()
+            || self.pending.is_some()
+            || self.loading_root.is_some()
+            || self.open_picker.active()
+            || self.vault_manager.open
+            || self.workspace_manager.open
+            || self.tarefas.open
+            || self.recovery_manager.active()
+            || self.escritor.active()
+            || self.file_move.active()
+            || self.replace.active()
+            || self.find.open
+            || egui::Popup::is_any_open(&ctx);
+        self.editor.typewriter = self.focus_mode;
         self.sync_panes();
         self.background(&ctx);
         if crate::table_layout::take_changed(&ctx)
@@ -8263,110 +8897,140 @@ impl NotesApp {
             self.window_title = title;
         }
         let file_actions_enabled = self.dialog.is_none()
+            && !self.conflict_visible()
             && self.pending.is_none()
             && self.loading_root.is_none()
             && !self.open_picker.active()
             && !self.vault_manager.open
             && !self.workspace_manager.open
+            && !self.tarefas.open
             && !self.recovery_manager.active()
             && !self.escritor.active()
-            && !self.file_move.active();
+            && !self.file_move.active()
+            && !self.replace.active();
         if let Some(kind) = crate::window::title_bar(ui, &self.window_title, file_actions_enabled) {
             self.start_open_picker(kind);
         }
-        let status = egui::Panel::bottom("status")
-            .exact_size(28.0)
-            .resizable(false)
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
+        let mut status_panel = egui::Panel::bottom("status")
+            .exact_size(if self.focus_mode { 22.0 } else { 28.0 })
+            .resizable(false);
+        if self.focus_mode {
+            // Sem faixa de cor: a barra some no fundo da nota e só o texto fraco fica.
+            status_panel = status_panel.frame(egui::Frame::NONE.fill(ui.visuals().window_fill));
+        }
+        let status = status_panel.show(ui, |ui| {
+            if self.focus_mode {
+                self.focus_status(ui);
+                return;
+            }
+            ui.horizontal(|ui| {
+                ui.add_space(theme::space::S);
+                if let Some(mode) = self.board_mode() {
+                    let chip = ui.label(
+                        // Discreto, como o resto da barra: na cor de destaque parecia um link.
+                        RichText::new(mode.label()).size(11.0).weak(),
+                    );
+                    crate::ui_probe::record(ui.ctx(), "board-mode", chip.rect);
                     ui.add_space(theme::space::S);
-                    if let Some(mode) = self.board_mode() {
-                        let chip = ui.label(
-                            // Discreto, como o resto da barra: na cor de destaque parecia um link.
-                            RichText::new(mode.label()).size(11.0).weak(),
+                }
+                // "<nota> salvo" sai do rodapé assim que a nota muda de novo: com "Não salvo" à
+                // direita, as duas mensagens se contradiziam.
+                let stale_saved = self.status.ends_with(" salvo")
+                    && self
+                        .tabs
+                        .get(self.active)
+                        .is_some_and(|tab| tab.document.dirty());
+                if !stale_saved {
+                    ui.label(RichText::new(&self.status).size(11.0).weak());
+                }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.add_space(theme::space::M);
+                    self.sync_status_label(ui);
+                    if self
+                        .tabs
+                        .get(self.active)
+                        .is_some_and(|tab| tab.document.is_image() && tab.view != View::Graph)
+                    {
+                        ui.label(RichText::new("Imagem").size(11.0).weak());
+                        return;
+                    }
+                    if self.editor_preferences.show_mode {
+                        self.show_view_mode(ui);
+                    }
+                    if let Some(document) = self.tabs.get(self.active).map(|tab| &tab.document)
+                        && self.view() != View::Graph
+                    {
+                        ui.label(
+                            RichText::new(format!(
+                                "{}   {}",
+                                rustidian::i18n::contagem(
+                                    // Marcas de Markdown sozinhas ("-", "#", "[ ]")
+                                    // não são palavras; a regra mora em `word_goal`.
+                                    crate::word_goal::contar_palavras(&document.text),
+                                    "palavra",
+                                    "palavras"
+                                ),
+                                rustidian::i18n::contagem(
+                                    document.text.chars().count(),
+                                    "caractere",
+                                    "caracteres"
+                                )
+                            ))
+                            .size(11.0)
+                            .weak(),
                         );
-                        crate::ui_probe::record(ui.ctx(), "board-mode", chip.rect);
-                        ui.add_space(theme::space::S);
-                    }
-                    // "<nota> salvo" sai do rodapé assim que a nota muda de novo: com "Não salvo" à
-                    // direita, as duas mensagens se contradiziam.
-                    let stale_saved = self.status.ends_with(" salvo")
-                        && self
-                            .tabs
-                            .get(self.active)
-                            .is_some_and(|tab| tab.document.dirty());
-                    if !stale_saved {
-                        ui.label(RichText::new(&self.status).size(11.0).weak());
-                    }
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        ui.add_space(theme::space::M);
-                        self.sync_status_label(ui);
-                        if self
-                            .tabs
-                            .get(self.active)
-                            .is_some_and(|tab| tab.document.is_image() && tab.view != View::Graph)
-                        {
-                            ui.label(RichText::new("Imagem").size(11.0).weak());
-                            return;
-                        }
-                        if self.editor_preferences.show_mode {
-                            self.show_view_mode(ui);
-                        }
-                        if let Some(document) = self.tabs.get(self.active).map(|tab| &tab.document)
-                            && self.view() != View::Graph
-                        {
-                            ui.label(
-                                RichText::new(format!(
-                                    "{}   {}",
-                                    rustidian::i18n::contagem(
-                                        // Marcas de Markdown sozinhas ("-", "#", "[ ]")
-                                        // não são palavras.
-                                        document
-                                            .text
-                                            .split_whitespace()
-                                            .filter(|word| word.chars().any(char::is_alphanumeric))
-                                            .count(),
-                                        "palavra",
-                                        "palavras"
-                                    ),
-                                    rustidian::i18n::contagem(
-                                        document.text.chars().count(),
-                                        "caractere",
-                                        "caracteres"
-                                    )
-                                ))
-                                .size(11.0)
-                                .weak(),
+                        // A meta do dia (item 12): desligada (0), não aparece nem é contada.
+                        let meta = self.editor_preferences.word_goal;
+                        if meta > 0 {
+                            let editado = self.tabs.get(self.active).and_then(|tab| tab.edited_at);
+                            crate::word_goal::barra(
+                                ui,
+                                &mut self.editor_preferences.word_goal_day,
+                                meta,
+                                &document.path,
+                                &document.text,
+                                editado,
                             );
-                            // Com o salvamento automático em dia, a nota suja só espera a
-                            // vez de gravar: "Salvando…", discreto. "Não salvo" em destaque
-                            // fica para quando é preciso agir (autosave desligado ou falhou).
-                            let salva_sozinha = self.autosave_enabled
-                                && self.error.is_none()
-                                && !self
-                                    .tabs
-                                    .get(self.active)
-                                    .is_some_and(|tab| tab.autosave_failed);
-                            if document.dirty() && salva_sozinha {
-                                ui.label(RichText::new("Salvando…").size(11.0).weak());
-                            } else if document.dirty() {
-                                ui.label(
-                                    // Depois de uma gravação que falhou, o aviso pode ser
-                                    // fechado; o rodapé continua dizendo, em destaque.
-                                    RichText::new("Não salvo")
-                                        .size(if self.error.is_some() { 12.0 } else { 11.0 })
-                                        .strong()
-                                        .color(if self.error.is_some() {
-                                            ui.visuals().error_fg_color
-                                        } else {
-                                            ui.visuals().warn_fg_color
-                                        }),
-                                );
-                            }
                         }
-                    });
+                        // Com o salvamento automático em dia, a nota suja só espera a
+                        // vez de gravar: "Salvando…", discreto. "Não salvo" em destaque
+                        // fica para quando é preciso agir (autosave desligado ou falhou).
+                        let conflito = self
+                            .tabs
+                            .get(self.active)
+                            .is_some_and(|tab| self.has_conflict(tab.id()));
+                        let salva_sozinha = self.autosave_enabled
+                            && self.error.is_none()
+                            && !conflito
+                            && !self
+                                .tabs
+                                .get(self.active)
+                                .is_some_and(|tab| tab.autosave_failed);
+                        if document.dirty() && salva_sozinha {
+                            ui.label(RichText::new("Salvando…").size(11.0).weak());
+                        } else if document.dirty() {
+                            ui.label(
+                                // Depois de uma gravação que falhou, o aviso pode ser
+                                // fechado; o rodapé continua dizendo, em destaque.
+                                RichText::new(if conflito {
+                                    rustidian::i18n::conflito::RODAPE
+                                } else {
+                                    "Não salvo"
+                                })
+                                .size(if self.error.is_some() { 12.0 } else { 11.0 })
+                                .strong()
+                                .color(if self.error.is_some() {
+                                    ui.visuals().error_fg_color
+                                } else {
+                                    ui.visuals().warn_fg_color
+                                }),
+                            );
+                        }
+                    }
                 });
             });
+        });
+        self.replace_notice(&ctx);
         crate::ui_probe::record(ui.ctx(), "status-bar", status.response.rect);
         if self.dialog.is_none()
             && let Some(error) = self.error.clone()
@@ -8437,6 +9101,7 @@ impl NotesApp {
         }
         if let Some(query) = self.editor.search_request.take() {
             self.search = query;
+            self.set_focus_mode(false);
             self.show_left = true;
             self.searching = true;
             self.show_bookmarks = false;
@@ -8452,6 +9117,7 @@ impl NotesApp {
             ));
         }
         self.show_page_preview(&ctx);
+        self.capture_frame(&ctx);
         self.dialogs(&ctx);
         self.pair_note_dialog(&ctx);
         if let Some(error) = self.editor.error.take() {
@@ -8464,14 +9130,17 @@ impl NotesApp {
             && self.loading_root.is_none()
             && !self.vault_manager.open
             && !self.workspace_manager.open
+            && !self.tarefas.open
             && !self.recovery_manager.active()
             && !self.escritor.active()
             && !self.file_move.active()
+            && !self.replace.active()
             && ctx.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, Key::S))
         {
             self.save(self.active);
             self.save_cards();
         }
+        self.leave_focus_on_escape(&ctx, escape_busy);
         crate::ui_probe::frame_time(&ctx, frame_started);
         if rustidian::perf::enabled() {
             let size = || self.vault.as_ref().map(Vault::perf_size);
@@ -8515,6 +9184,7 @@ impl NotesApp {
             self.error = Some("Abra um cofre antes de usar o agente.".into());
             return;
         }
+        self.set_focus_mode(false);
         self.show_right = true;
         self.right_tab = 3;
         if self.sidebar_widths[1] < 360.0 {

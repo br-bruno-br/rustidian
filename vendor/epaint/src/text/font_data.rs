@@ -55,6 +55,50 @@ impl FontData {
         Self { tweak, ..self }
     }
 
+    /// Rustidian: whether egui can use this font, checked with the reader that builds the fonts.
+    ///
+    /// Building fonts panics on a file `skrifa` cannot open, and a file it opens but cannot draw
+    /// (e.g. cut short) makes every glyph blank. Run this once when a font is chosen, not per frame.
+    /// So the glyphs of "aeAE" the font maps must all draw; a font that maps none of them
+    /// (e.g. symbols) is judged by its first mapped glyph.
+    pub fn check(&self) -> Result<(), String> {
+        use skrifa::MetadataProvider as _;
+
+        struct Nothing;
+        impl skrifa::outline::OutlinePen for Nothing {
+            fn move_to(&mut self, _: f32, _: f32) {}
+            fn line_to(&mut self, _: f32, _: f32) {}
+            fn quad_to(&mut self, _: f32, _: f32, _: f32, _: f32) {}
+            fn curve_to(&mut self, _: f32, _: f32, _: f32, _: f32, _: f32, _: f32) {}
+            fn close(&mut self) {}
+        }
+
+        let font = skrifa::FontRef::from_index(self.bytes(), self.index)
+            .map_err(|error| error.to_string())?;
+        let charmap = font.charmap();
+        let outlines = font.outline_glyphs();
+        let mut glyphs: Vec<_> = "aeAE".chars().filter_map(|c| charmap.map(c)).collect();
+        if glyphs.is_empty() {
+            glyphs.extend(charmap.mappings().next().map(|(_, glyph)| glyph));
+        }
+        if glyphs.is_empty() {
+            return Err("the font maps no characters".to_owned());
+        }
+        for glyph in glyphs {
+            let outline = outlines
+                .get(glyph)
+                .ok_or_else(|| "the font has no outlines".to_owned())?;
+            let settings = skrifa::outline::DrawSettings::unhinted(
+                skrifa::instance::Size::unscaled(),
+                skrifa::instance::LocationRef::default(),
+            );
+            outline
+                .draw(settings, &mut Nothing)
+                .map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    }
+
     /// The variation axes of this font, e.g. `wght` (weight) and `wdth` (width).
     ///
     /// Use this to discover which axes a variable font supports, and their valid
