@@ -43,6 +43,17 @@
 #      Rotas (GET, JSON): /v1/estado, /v1/buscar?q=, /v1/ler?caminho=, /v1/listar, /v1/backlinks?caminho=.
 #      10 falhas seguidas de um mesmo IP levam a 429 por 60 s.
 #
+# MCP somente leitura (opcional, H3b): o mesmo servidor do passo 4 também fala MCP em POST /mcp,
+# com o mesmo token do passo 5, para o Claude de outro aparelho consultar o cofre (ferramentas
+# buscar, ler, listar, backlinks e estado; nada escreve).
+#
+#   6. No aparelho que roda o Claude Code (na Tailscale), registre o servidor. O nome vem antes
+#      do --header, que aceita vários valores:
+#        claude mcp add --transport http rustidian http://100.x.y.z:8081/mcp --header "Authorization: Bearer nht_..."
+#      e confira com `claude mcp list`. Um token por aparelho; revogar o token (passo 5) corta o
+#      acesso na hora. Pedidos com cabeçalho Origin (navegadores) são recusados com 403.
+#      Sem rede, no próprio HP: claude mcp add rustidian -- nota mcp --cofre /home/USUARIO/cofre
+#
 # Precisa de systemd 250 ou mais novo (o Ubuntu 24.04 traz o 255).
 
 [Unit]
