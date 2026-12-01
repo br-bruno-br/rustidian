@@ -444,6 +444,26 @@ pub mod substituir {
     }
 }
 
+/// Bloco `query` na Leitura (conceitos dez, item 1): a lista das notas que batem com a busca.
+pub mod busca_na_nota {
+    pub const NENHUMA: &str = "Nenhuma nota encontrada";
+    pub const INVALIDA: &str = "Busca inválida";
+
+    /// "1 nota encontrada" / "4 notas encontradas".
+    pub fn encontradas(n: usize) -> String {
+        if n == 1 {
+            "1 nota encontrada".to_owned()
+        } else {
+            format!("{n} notas encontradas")
+        }
+    }
+
+    /// O que sobra depois do limite da lista.
+    pub fn mais(n: usize) -> String {
+        format!("e mais {n}")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{contagem, sem_codigo_do_sistema, t};
@@ -465,6 +485,13 @@ mod tests {
         assert_eq!(contagem(4, "nota", "notas"), "4 notas");
     }
 
+    #[test]
+    fn a_busca_na_nota_concorda_o_plural() {
+        use super::busca_na_nota::{encontradas, mais};
+        assert_eq!(encontradas(1), "1 nota encontrada");
+        assert_eq!(encontradas(2), "2 notas encontradas");
+        assert_eq!(mais(5), "e mais 5");
+    }
     #[test]
     fn unknown_labels_are_shown_unchanged() {
         assert_eq!(t("Nothing to translate"), "Nothing to translate");

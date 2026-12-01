@@ -464,6 +464,175 @@ pub fn snippet(text: &str, query: &str) -> Option<(String, Vec<std::ops::Range<u
     None
 }
 
+/// Quantas notas um bloco `query` lista na Leitura; o resto vira "e mais N".
+pub const READING_LIMIT: usize = 100;
+
+/// Uma nota achada por um bloco `query`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ReadingHit {
+    /// O nome da nota, sem a pasta nem o `.md`.
+    pub title: String,
+    /// A pasta da nota no cofre, só quando outra nota da lista tem o mesmo título; senão vazia.
+    pub folder: String,
+    /// O caminho relativo ao cofre, com `/`, para a dica.
+    pub path: String,
+    /// O destino que abre a nota pela mesma rota de um `[[wikilink]]`.
+    pub target: String,
+}
+
+/// O que um bloco `query` mostra: quantas notas bateram e as primeiras (até `READING_LIMIT`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ReadingList {
+    pub total: usize,
+    pub hits: Vec<ReadingHit>,
+}
+
+/// A busca escrita dentro de um bloco `query`: as linhas viram uma só, separadas por espaço.
+/// `None` quando o bloco está vazio; aí ele continua sendo um bloco de código comum.
+pub fn reading_search(body: &str) -> Option<String> {
+    let joined = body
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    (!joined.is_empty()).then_some(joined)
+}
+
+/// Roda a busca do bloco com a mesma função do painel de busca. A nota que contém o bloco (`host`)
+/// não entra: um `content:` sempre acharia o próprio bloco. A busca inválida volta como erro.
+pub fn reading_list(
+    vault: &crate::vault::Vault,
+    search: &str,
+    host: &std::path::Path,
+) -> Result<ReadingList, String> {
+    let found = vault.query(search)?;
+    Ok(reading_hits(
+        found.iter().map(|note| note.path.as_path()),
+        host,
+    ))
+}
+
+/// A lista ordenada (título sem diferenciar maiúscula, depois caminho) e cortada no limite.
+pub fn reading_hits<'a>(
+    paths: impl IntoIterator<Item = &'a std::path::Path>,
+    host: &std::path::Path,
+) -> ReadingList {
+    let mut found: Vec<(String, String)> = paths
+        .into_iter()
+        .filter(|path| *path != host)
+        .map(|path| {
+            let title = path
+                .file_stem()
+                .map(|stem| stem.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            (title, path.to_string_lossy().replace('\\', "/"))
+        })
+        .collect();
+    found.sort_by_cached_key(|(title, path)| (title.to_lowercase(), path.clone()));
+    let mut repeated = std::collections::HashMap::<String, usize>::new();
+    for (title, _) in &found {
+        *repeated.entry(title.to_lowercase()).or_default() += 1;
+    }
+    let total = found.len();
+    let hits = found
+        .into_iter()
+        .take(READING_LIMIT)
+        .map(|(title, path)| {
+            let folder = if repeated[&title.to_lowercase()] > 1 {
+                path.rsplit_once('/')
+                    .map(|(folder, _)| folder.to_owned())
+                    .unwrap_or_default()
+            } else {
+                String::new()
+            };
+            ReadingHit {
+                target: link_target(&path),
+                title,
+                folder,
+                path,
+            }
+        })
+        .collect();
+    ReadingList { total, hits }
+}
+
+/// O caminho como destino de link: `:` `#` `|` e `%` no nome mudam o sentido do destino (esquema,
+/// trecho, apelido), então vão escapados; o cofre desfaz o escape ao resolver.
+fn link_target(path: &str) -> String {
+    let mut target = String::with_capacity(path.len());
+    for character in path.chars() {
+        match character {
+            '%' => target.push_str("%25"),
+            ':' => target.push_str("%3A"),
+            '#' => target.push_str("%23"),
+            '|' => target.push_str("%7C"),
+            other => target.push(other),
+        }
+    }
+    target
+}
+
+#[cfg(test)]
+mod reading_tests {
+    use super::{READING_LIMIT, link_target, reading_hits, reading_search};
+    use std::path::Path;
+
+    fn titles(list: &super::ReadingList) -> Vec<&str> {
+        list.hits.iter().map(|hit| hit.title.as_str()).collect()
+    }
+
+    #[test]
+    fn as_linhas_do_bloco_viram_uma_busca_so() {
+        assert_eq!(
+            reading_search("file:a\n  tag:b \n"),
+            Some("file:a tag:b".into())
+        );
+        assert_eq!(
+            reading_search("file:a\r\nfile:b"),
+            Some("file:a file:b".into())
+        );
+        assert_eq!(reading_search("  \n\t\n"), None);
+        assert_eq!(reading_search(""), None);
+    }
+
+    #[test]
+    fn a_lista_ordena_pelo_titulo_sem_maiuscula_e_tira_a_nota_hospedeira() {
+        let paths = ["beta.md", "Host.md", "Alfa.md", "Pasta/alfa.md"].map(Path::new);
+        let list = reading_hits(paths, Path::new("Host.md"));
+        assert_eq!(list.total, 3);
+        assert_eq!(titles(&list), ["Alfa", "alfa", "beta"]);
+        assert_eq!(list.hits[0].path, "Alfa.md");
+    }
+
+    #[test]
+    fn titulo_repetido_mostra_a_pasta_e_os_unicos_nao() {
+        let paths = ["Um/Nota.md", "Dois/Nota.md", "Solta.md"].map(Path::new);
+        let list = reading_hits(paths, Path::new("Host.md"));
+        assert_eq!(titles(&list), ["Nota", "Nota", "Solta"]);
+        assert_eq!(list.hits[0].folder, "Dois");
+        assert_eq!(list.hits[1].folder, "Um");
+        assert_eq!(list.hits[2].folder, "");
+    }
+
+    #[test]
+    fn a_lista_corta_no_limite_mas_conta_tudo() {
+        let names: Vec<String> = (0..READING_LIMIT + 7)
+            .map(|n| format!("N{n:04}.md"))
+            .collect();
+        let list = reading_hits(names.iter().map(Path::new), Path::new("Host.md"));
+        assert_eq!(list.total, READING_LIMIT + 7);
+        assert_eq!(list.hits.len(), READING_LIMIT);
+    }
+
+    #[test]
+    fn o_destino_escapa_o_que_mudaria_o_sentido_do_link() {
+        assert_eq!(link_target("Pasta/Nota um.md"), "Pasta/Nota um.md");
+        assert_eq!(link_target("Aviso: 50%.md"), "Aviso%3A 50%25.md");
+        assert_eq!(link_target("a#b|c.md"), "a%23b%7Cc.md");
+    }
+}
+
 #[cfg(test)]
 mod snippet_tests {
     use super::snippet;
