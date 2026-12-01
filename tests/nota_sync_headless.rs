@@ -840,7 +840,7 @@ fn sigterm_faz_o_servico_sair_limpo() {
     let _pc = Pc::novo(&servidor);
     let re = Headless::novo(&servidor);
     assert_eq!(re.conectar(&servidor, FRASE).codigo, 0);
-    let mut filho = re.servico().0;
+    let mut filho = re.servico();
     let controle = re.estado.path().join("controle.json");
     esperar(|| controle.exists().then_some(()));
     // Destravado também, para provar que sair com a sync ligada não trava.
@@ -853,11 +853,11 @@ fn sigterm_faz_o_servico_sair_limpo() {
         0
     );
     let status = Command::new("kill")
-        .args(["-TERM", &filho.id().to_string()])
+        .args(["-TERM", &filho.0.id().to_string()])
         .status()
         .unwrap();
     assert!(status.success());
-    let codigo = esperar(|| filho.try_wait().unwrap());
+    let codigo = esperar(|| filho.0.try_wait().unwrap());
     assert!(codigo.success(), "saiu com {codigo:?}");
     assert!(!controle.exists(), "o arquivo de controle foi apagado");
 }

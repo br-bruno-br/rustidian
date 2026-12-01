@@ -1365,6 +1365,13 @@ impl NotesApp {
         alvo
     }
 
+    /// O painel de tarefas só abre com um cofre aberto.
+    fn show_tasks_panel(&mut self) {
+        if self.vault.is_some() {
+            self.tarefas.open_panel();
+        }
+    }
+
     fn open_undo_branches(&mut self) {
         let Some((nota, _)) = self.escritor_alvo() else {
             return;
@@ -7720,11 +7727,7 @@ impl NotesApp {
             // Histórico H3/H4
             rustidian::commands::EXPORT_HTML => self.start_export(crate::export_ui::Format::Html),
             rustidian::commands::EXPORT_PDF => self.start_export(crate::export_ui::Format::Pdf),
-            rustidian::commands::SHOW_TASKS => {
-                if self.vault.is_some() {
-                    self.tarefas.open_panel();
-                }
-            }
+            rustidian::commands::SHOW_TASKS => self.show_tasks_panel(),
             rustidian::commands::UNDO_BRANCHES => self.open_undo_branches(),
             rustidian::commands::FIND_ERASED => self.open_find_erased(),
             rustidian::commands::PASSAGE_HISTORY => self.open_passage_history(),

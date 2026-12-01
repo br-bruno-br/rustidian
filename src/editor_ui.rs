@@ -3615,7 +3615,7 @@ impl Editor {
         cp.at(2543);
         // Alt+clique acrescenta um cursor (R17); não segue o link sob ele.
         let pressed_button = ui.input(|input| {
-            (!(input.modifiers.alt && !input.modifiers.command))
+            (!input.modifiers.alt || input.modifiers.command)
                 .then(|| {
                     [egui::PointerButton::Primary, egui::PointerButton::Middle]
                         .into_iter()
