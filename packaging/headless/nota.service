@@ -24,28 +24,36 @@
 #        sudo -u USUARIO nota estado    --cofre /home/USUARIO/cofre --estado /var/lib/nota
 #      (`nota estado` mostra "token: systemd" quando a credencial foi entregue.)
 #
-# HTTP somente leitura (opcional, H3a): para outros aparelhos da Tailscale consultarem o cofre
-# (estado, buscar, ler, listar, backlinks), inclusive com o serviço trancado.
+# HTTP e MCP (opcional, H3a, H3b e H4): para outros aparelhos da Tailscale consultarem o cofre
+# (estado, buscar, ler, listar, backlinks), inclusive com o serviço trancado. As rotas /v1/* são
+# só de leitura; escrever é só pelo MCP e só com um token criado com --escrita (passo 5).
 #
-#   4. Troque a linha ExecStart abaixo por esta, com o IP da Tailscale do computador
+#   4. O ExecStart abaixo já traz o --http. Troque 100.x.y.z pelo IP da Tailscale do computador
 #      (`tailscale ip -4`; só vale 100.64.0.0/10, fd7a:115c:a1e0::/48 ou 127.0.0.1; 0.0.0.0 é
-#      recusado) e uma porta livre:
-#        ExecStart=/usr/local/bin/nota servico --cofre /home/USUARIO/cofre --http 100.x.y.z:8081
-#      e rode `sudo systemctl daemon-reload && sudo systemctl restart nota.service`.
+#      recusado) e a porta, se a 8081 estiver ocupada. Sem HTTP, apague o `--http ...` da linha.
+#      Depois: `sudo systemctl daemon-reload && sudo systemctl restart nota.service`.
 #
 #   5. Um token por aparelho (como USUARIO, com a mesma pasta de estado). O token aparece UMA vez;
-#      no disco fica só o hash, em /var/lib/nota/http-tokens.json:
+#      no disco fica só o hash, em /var/lib/nota/http-tokens.json. O token nasce somente leitura;
+#      só o aparelho que deve escrever recebe um token com --escrita (o Claude dele passa a ter as
+#      ferramentas criar, editar e acrescentar do MCP; não dá para mudar a permissão de um token
+#      que já existe: revogue e crie outro):
 #        sudo -u USUARIO nota http-token novo --nome celular --estado /var/lib/nota
-#        sudo -u USUARIO nota http-token listar --estado /var/lib/nota
+#        sudo -u USUARIO nota http-token novo --nome notebook-do-bruno --escrita --estado /var/lib/nota
+#        sudo -u USUARIO nota http-token listar --estado /var/lib/nota   # mostra quem escreve
 #        sudo -u USUARIO nota http-token revogar --nome celular --estado /var/lib/nota   # vale na hora
 #      No aparelho:
 #        curl -H "Authorization: Bearer <token>" "http://100.x.y.z:8081/v1/buscar?q=cafe&limite=5"
 #      Rotas (GET, JSON): /v1/estado, /v1/buscar?q=, /v1/ler?caminho=, /v1/listar, /v1/backlinks?caminho=.
 #      10 falhas seguidas de um mesmo IP levam a 429 por 60 s.
 #
-# MCP somente leitura (opcional, H3b): o mesmo servidor do passo 4 também fala MCP em POST /mcp,
-# com o mesmo token do passo 5, para o Claude de outro aparelho consultar o cofre (ferramentas
-# buscar, ler, listar, backlinks e estado; nada escreve).
+# MCP (opcional, H3b e H4): o mesmo servidor do passo 4 também fala MCP em POST /mcp, com o mesmo
+# token do passo 5, para o Claude de outro aparelho consultar o cofre (ferramentas buscar, ler,
+# listar, backlinks e estado). Com um token --escrita ele também tem criar, editar e acrescentar:
+# só notas .md dentro do cofre, fora das pastas ocultas, até 1 MB; o editar só grava se a versao
+# que o ler devolveu ainda for a da nota (senão volta conflito e nada é gravado). Com o serviço
+# destravado, o que o MCP grava é uma mudança de arquivo como outra qualquer: o vigia a vê e a
+# sync a sobe; quando duas pontas mudam a mesma nota, a sync guarda a cópia "(conflito ...)".
 #
 #   6. No aparelho que roda o Claude Code (na Tailscale), registre o servidor. O nome vem antes
 #      do --header, que aceita vários valores:
@@ -53,6 +61,14 @@
 #      e confira com `claude mcp list`. Um token por aparelho; revogar o token (passo 5) corta o
 #      acesso na hora. Pedidos com cabeçalho Origin (navegadores) são recusados com 403.
 #      Sem rede, no próprio HP: claude mcp add rustidian -- nota mcp --cofre /home/USUARIO/cofre
+#      (só lê; para o Claude do HP também escrever, acrescente --escrita no fim do comando).
+#
+# Escrita e o endurecimento abaixo: ProtectHome=read-only deixa o /home visível só para leitura e
+# o ReadWritePaths libera o cofre e o /var/lib/nota. A escrita grava um arquivo temporário
+# (.nota-XXXXXX.tmp, escondido, que o vigia ignora) NA PASTA da nota e troca por rename: as duas
+# coisas acontecem dentro do cofre, que está em ReadWritePaths, então nada mais precisa ser liberado.
+# (Se o cofre for um symlink, ou tiver pastas que são symlinks, liste o destino real em
+# ReadWritePaths. O UMask=0077 deixa as notas novas com modo 0600, do USUARIO.)
 #
 # Precisa de systemd 250 ou mais novo (o Ubuntu 24.04 traz o 255).
 
@@ -76,7 +92,7 @@ StateDirectory=nota
 StateDirectoryMode=0700
 Environment=NOTA_ESTADO=/var/lib/nota
 
-ExecStart=/usr/local/bin/nota servico --cofre /home/USUARIO/cofre
+ExecStart=/usr/local/bin/nota servico --cofre /home/USUARIO/cofre --http 100.x.y.z:8081
 
 # SIGTERM (o padrão): o serviço tranca, esquece a chave e sai com código 0.
 KillSignal=SIGTERM

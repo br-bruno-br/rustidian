@@ -1044,7 +1044,11 @@ fn o_unit_de_exemplo_tem_as_diretivas_combinadas() {
         .collect();
     for esperada in [
         "LoadCredentialEncrypted=nota-token:/etc/credstore.encrypted/nota-token",
-        "ExecStart=/usr/local/bin/nota servico --cofre /home/USUARIO/cofre",
+        // O modelo final já liga o HTTP (e o MCP) no IP da Tailscale do HP.
+        "ExecStart=/usr/local/bin/nota servico --cofre /home/USUARIO/cofre --http 100.x.y.z:8081",
+        // O cofre fica visível só para leitura e a lista de ReadWritePaths o libera: o arquivo
+        // temporário e o rename da escrita do MCP (H4) acontecem na MESMA pasta da nota.
+        "ProtectHome=read-only",
         "Restart=on-failure",
         "NoNewPrivileges=yes",
         "ProtectSystem=strict",
@@ -1059,4 +1063,120 @@ fn o_unit_de_exemplo_tem_as_diretivas_combinadas() {
         && l.contains("/var/lib/nota")));
     // O nome da credencial no unit é o que o serviço procura.
     assert_eq!(rustidian::cli::token::NOME_DA_CREDENCIAL, "nota-token");
+
+    // H4: o unit ensina o token que escreve, e a escrita não ganha nada além do cofre e do estado.
+    let comentarios: String = unit
+        .lines()
+        .filter(|linha| linha.trim_start().starts_with('#'))
+        .collect::<Vec<_>>()
+        .join(
+            "
+",
+        );
+    assert!(
+        comentarios.contains("nota http-token novo --nome") && comentarios.contains("--escrita"),
+        "falta ensinar o token --escrita"
+    );
+    assert!(comentarios.contains("somente leitura"));
+    assert!(
+        !linhas
+            .iter()
+            .any(|l| l.starts_with("ReadWritePaths=") && l.contains("/home/USUARIO "))
+    );
+    assert!(linhas.contains(&"UMask=0077"));
+}
+
+/// Um `nota mcp --escrita` de verdade, falando JSON-RPC por linha (o Claude local do re-servidor).
+fn mcp_chamar(
+    entrada: &mut impl Write,
+    saida: &mut impl BufRead,
+    id: u32,
+    ferramenta: &str,
+    argumentos: serde_json::Value,
+) -> serde_json::Value {
+    let pedido = serde_json::json!({
+        "jsonrpc": "2.0", "id": id, "method": "tools/call",
+        "params": { "name": ferramenta, "arguments": argumentos }
+    });
+    writeln!(entrada, "{pedido}").unwrap();
+    entrada.flush().unwrap();
+    let mut linha = String::new();
+    let lidos = saida.read_line(&mut linha).unwrap();
+    assert!(lidos > 0, "o nota mcp --escrita fechou sem responder");
+    let resposta: serde_json::Value = serde_json::from_str(&linha).unwrap();
+    assert_eq!(resposta["result"]["isError"], false, "{resposta}");
+    serde_json::from_str(resposta["result"]["content"][0]["text"].as_str().unwrap()).unwrap()
+}
+
+/// H4: o que o MCP grava na pasta do re-servidor é uma mudança de arquivo como qualquer outra:
+/// o vigia a vê, o ciclo a manda ao `nota-servidor` e o outro aparelho a baixa. O arquivo
+/// temporário da gravação (com ponto no nome) nunca sobe.
+#[test]
+fn uma_nota_criada_pelo_mcp_com_o_servico_destravado_sobe_e_o_pc_baixa() {
+    let servidor = Servidor::novo();
+    let pc = Pc::novo(&servidor);
+    let (re, servico) = headless_conectado(&servidor);
+    let servico = Arc::new(servico);
+    servico.destravar(FRASE).unwrap();
+    servico.aguardar_ciclo(0, ESPERA).expect("primeiro ciclo");
+    // O ciclo periódico está a uma hora de distância: só o vigia pode mandar a nota.
+    let _vigia = vigiar(Arc::clone(&servico)).unwrap();
+
+    let mut filho = executavel()
+        .args(["mcp", "--cofre", re.cofre(), "--escrita"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut entrada = filho.stdin.take().unwrap();
+    let mut saida = BufReader::new(filho.stdout.take().unwrap());
+
+    let feito = mcp_chamar(
+        &mut entrada,
+        &mut saida,
+        1,
+        "criar",
+        serde_json::json!({"caminho":"Claude/Ideia","texto":"# Ideia\n\nCriada pelo MCP.\n"}),
+    );
+    assert_eq!(feito["caminho"], "Claude/Ideia.md");
+    let texto = esperar(|| {
+        pc.sincronizar();
+        pc.ler("Claude/Ideia.md")
+    });
+    assert_eq!(texto, "# Ideia\n\nCriada pelo MCP.\n");
+
+    // Um acréscimo depois também sobe (a captura rápida do Claude).
+    mcp_chamar(
+        &mut entrada,
+        &mut saida,
+        2,
+        "acrescentar",
+        serde_json::json!({"caminho":"Claude/Ideia","texto":"- e um acréscimo\n"}),
+    );
+    let texto = esperar(|| {
+        pc.sincronizar();
+        pc.ler("Claude/Ideia.md")
+            .filter(|t| t.contains("acréscimo"))
+    });
+    assert_eq!(texto, "# Ideia\n\nCriada pelo MCP.\n- e um acréscimo\n");
+
+    drop(entrada);
+    let _ = filho.wait();
+    // Nenhum arquivo temporário sobrou aqui nem foi parar no outro aparelho.
+    for pasta in [re.cofre.path(), pc.cofre.path()] {
+        let nomes: Vec<String> = arquivos(pasta)
+            .into_iter()
+            .map(|(caminho, _)| caminho.strip_prefix(pasta).unwrap().display().to_string())
+            .collect();
+        assert!(
+            nomes.iter().all(|nome| {
+                !nome
+                    .split(std::path::is_separator)
+                    .any(|parte| parte.starts_with('.'))
+            }),
+            "sobrou arquivo escondido em {}: {nomes:?}",
+            pasta.display()
+        );
+    }
 }
