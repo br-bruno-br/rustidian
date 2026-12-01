@@ -8,8 +8,10 @@
 //! seguintes devolver ao Obsidian o que ele entregou.
 
 pub mod lz;
+pub mod secoes;
 
 pub use lz::descomprimir_base64;
+pub use secoes::{ArquivoEmbutido, TextoDaSecao, ler_arquivos, ler_links, ler_textos};
 
 use std::fmt;
 
