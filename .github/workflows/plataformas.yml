@@ -1,0 +1,41 @@
+name: Windows e macOS
+
+# O "Rust checks" (native.yml) roda tudo no Ubuntu. Este confere que o app com tela e o
+# `nota` sem tela também compilam no Windows e no macOS, e roda os testes do `nota`
+# (CLI, HTTP e MCP), que não precisam de tela.
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ['docs/**', 'README.md', 'ES.md', 'VISION.md']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  plataforma:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, macos-14]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install declared Rust toolchain
+        run: rustup toolchain install 1.95.0 --profile minimal
+      - name: Restore the Rust build cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        env:
+          RUSTUP_TOOLCHAIN: '1.95.0'
+        with:
+          cache-on-failure: true
+      - name: Compila o app com tela
+        run: cargo +1.95.0 check --locked --bin rustidian
+      - name: Compila o nota sem tela
+        run: cargo +1.95.0 check --locked --no-default-features --lib --bins
+      - name: Testes do nota (CLI, HTTP e MCP)
+        run: cargo +1.95.0 test --locked --no-default-features --test nota_cli --test nota_http --test nota_mcp --no-fail-fast
