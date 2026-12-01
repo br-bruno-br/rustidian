@@ -269,3 +269,29 @@ fn a9_o_alt_enter_segue_o_link_com_o_cursor_nele_mesmo_fora_das_sugestoes() {
     });
     assert_eq!(session.app().tabs.len(), 1, "Alt+Enter segue na mesma aba");
 }
+
+#[test]
+fn a9_com_a_tela_dividida_a_barra_de_status_e_uma_so() {
+    // Guarda: a barra de status é um painel da janela, não de cada painel dividido.
+    let mut session = Session::open();
+    session.open_note("Second");
+    assert_eq!(quantos(&session, "palavras"), 1);
+    session.command("Dividir à direita");
+    session.settle();
+    assert!(session.app().panes.is_split());
+    assert_eq!(
+        quantos(&session, "palavras"),
+        1,
+        "a contagem de palavras aparece uma vez com dois painéis"
+    );
+    assert_eq!(quantos(&session, "caracteres"), 1);
+    let barras = session
+        .harness
+        .query_all_by_label_contains("Pré-visualização ao vivo")
+        .count()
+        + session
+            .harness
+            .query_all_by_label_contains("Código-fonte")
+            .count();
+    assert!(barras <= 1, "o modo da nota aparece uma vez ({barras})");
+}
