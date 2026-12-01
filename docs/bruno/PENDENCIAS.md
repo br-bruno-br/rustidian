@@ -34,7 +34,7 @@ Para cada item, o fluxo é o da `/orquestra`:
 | A14 | Acabamento do histórico: "1 dias", "5.0 min" e botões que parecem texto (`HISTORICO-NOTAS.md:125`) | app | P | feito (a86c594) |
 | A15 | O nome da nota muda de lugar com o painel direito aberto (`UXD:40`); conferir antes | app | P | pendente |
 | A16 | Busca: lupa e botão de limpar; marcar a nota aberta; "Apagar" perto da navegação (`UXS:80`, `UXD:93,190`) | busca | P | pendente |
-| A17 | Rodapé: "Nota" ambíguo e rodapé repetido; contraste do "Usar paleta" no Elpis Gold (`UXD:44,48,119,288,311`) | tema | P | pendente |
+| A17 | Rodapé: "Nota" ambíguo e rodapé repetido; contraste do "Usar paleta" no Elpis Gold (`UXD:44,48,119,288,311`) | tema | P | parcial: contraste do "Usar paleta" conferido (já passa, 6,77 a 8,63:1 no Elpis Gold) e travado por teste; "Nota" no rodapé e o rodapé repetido seguem pendentes (sem texto indicado nas fontes; a repetição por painel é a A9) |
 | A18 | Polimento: ajustes de 1 a 2 px, cursor no texto de exemplo, cards ao rolar, amostra escura e raiz da árvore (`UXD:63,80`) | tema | P | pendente |
 | A19 | Renomear ou mover pasta com subpastas dá "Acesso negado" no Windows com o vigia ligado (`PLANO.md:158`, teste ignorado em `navegacao.rs:2184`) | arquivos (`operations.rs`, `watcher.rs`) | M | feito (c32f7c4) |
 | A20 | Trava do cofre contra dois programas abertos ao mesmo tempo (`COMPARACAO:175`) | arquivos | M | pendente |
@@ -50,8 +50,8 @@ Para cada item, o fluxo é o da `/orquestra`:
 | A30 | Excalidraw 9a a 9e: só mostrar, sem gravar (worktree `rustidian-excal`) | excalidraw | G | 9a feita (os 5 commits de "Excalidraw 9a" na main); 9b pendente |
 | A31 | B1 decidido: o menu do corretor abre embaixo da linha da palavra; tirar as sugestões que não são palavras | editor | M | feito (ce4efd7, f951fd6; o menu ancora na linha da palavra: embaixo, ou em cima se não couber; o filtro tira hífen solto, dígito, pontuação, letra sozinha e pedaço partido que não é palavra) |
 | A32 | B3 decidido: um ponto na aba e na barra de status enquanto não salvou; no erro, o caminho do arquivo e "Tentar de novo" | app | M | feito (d94f564; o botão cobre a nota aberta em aba; cartões do quadro e outros caminhos de gravação ficam sem ele) |
-| A33 | B13 decidido: mais contraste na parte vazia da barrinha da meta; meta batida na cor de destaque do tema | tema | P | pendente |
-| A34 | B9 decidido: comando "Alternar tema claro/escuro" na paleta, sem atalho novo | tema | P | pendente |
+| A33 | B13 decidido: mais contraste na parte vazia da barrinha da meta; meta batida na cor de destaque do tema | tema | P | feito (micro commit na branch `pend-arquivos`): trilho a 3,21 a 3,31:1 contra o fundo; meta batida na cor de destaque |
+| A34 | B9 decidido: comando "Alternar tema claro/escuro" na paleta, sem atalho novo | tema | P | feito (micro commit na branch `pend-arquivos`): o comando já existia; agora grava a sessão na hora, como o seletor |
 | A35 | No diálogo do histórico, o título "Histórico de versões" encosta no botão "Mudar nome da versão" com a janela de 1280x800 (visto na captura da A14) | app (histórico) | P | feito (3ccdefd) |
 
 ## B. Precisa de decisão ou ação do dono (perguntar em lote)
