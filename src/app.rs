@@ -168,6 +168,7 @@ pub struct NotesApp {
     #[cfg(feature = "agente")]
     agent: crate::terminal_ui::Panel,
     page_pan: crate::page_pan::PagePan,
+    selection_scroll: crate::selection_scroll::SelectionScroll,
     pub(crate) appearance: theme::Appearance,
     system_theme: theme::SystemTheme,
     pub(crate) palette: theme::palette::Palette,
@@ -337,6 +338,7 @@ impl NotesApp {
             #[cfg(feature = "agente")]
             agent: Default::default(),
             page_pan: Default::default(),
+            selection_scroll: Default::default(),
             appearance: theme::palette::app_wide_appearance(),
             system_theme: Default::default(),
             palette: theme::palette::app_wide(),
@@ -5238,6 +5240,7 @@ impl NotesApp {
         } else {
             80.0
         };
+        let area = self.selection_scroll.apply(ui.ctx(), scroll_id, area);
         let scroll = self.page_pan.scroll_area(scroll_id, area).show(ui, |ui| {
             theme::document_style(ui, self.document_font_size);
             let width = ui.available_width();
@@ -5336,6 +5339,7 @@ impl NotesApp {
         crate::ui_probe::record(ui.ctx(), "document-viewport", scroll.inner_rect);
         self.focus_viewport_height = scroll.inner_rect.height();
         self.page_pan.viewport(&scroll);
+        self.selection_scroll.after_show(ui.ctx(), id, &scroll);
         crate::ui_probe::metric(
             ui.ctx(),
             "document-scroll-y",

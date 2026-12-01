@@ -41,6 +41,7 @@ mod quadro_h2h3;
 mod quadro_vivo;
 mod query_leitura;
 mod recentes;
+mod rolar_selecao;
 mod substituir;
 mod tabela;
 mod tabela_formatar;
