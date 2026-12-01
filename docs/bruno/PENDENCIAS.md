@@ -18,9 +18,9 @@ Para cada item, o fluxo é o da `/orquestra`:
 
 | # | Pendência | Linha (arquivo principal) | Tam. | Estado |
 |---|---|---|---|---|
-| A1 | Item 3 dez: formatar a seleção dentro da célula, com o ajuste de letra do bloco `query` | tabela (`table_ui.rs`) | M | em andamento |
+| A1 | Item 3 dez: formatar a seleção dentro da célula, com o ajuste de letra do bloco `query` | tabela (`table_ui.rs`) | M | feito (8f088d1, 3749e4d, d5763e9) |
 | A2 | Tabela no modo fonte: alinhar ao sair, Tab célula a célula, CSV colado sem tab, colar coluna, números à direita na Leitura (`PLANO.md:117`, `UXS:51`) | tabela | M | pendente |
-| A3 | Item 4 dez: rolagem automática ao arrastar a seleção (reproduzir o defeito antes) | editor (`editor_ui.rs`) | M | feito |
+| A3 | Item 4 dez: rolagem automática ao arrastar a seleção (reproduzir o defeito antes) | editor (`editor_ui.rs`) | M | feito (7318a86) |
 | A4 | Quebra de tarefa longa sem recuo no editor ao vivo (`UXD:108,234,262`) | editor | M | pendente |
 | A5 | Listas numeradas sem recuo (`UXD:37,235,311`) | editor | P | pendente |
 | A6 | `---` do front matter aparecendo na pré-visualização (`UXD:34,235`); conferir antes | editor | P | pendente |
@@ -36,9 +36,9 @@ Para cada item, o fluxo é o da `/orquestra`:
 | A16 | Busca: lupa e botão de limpar; marcar a nota aberta; "Apagar" perto da navegação (`UXS:80`, `UXD:93,190`) | busca | P | pendente |
 | A17 | Rodapé: "Nota" ambíguo e rodapé repetido; contraste do "Usar paleta" no Elpis Gold (`UXD:44,48,119,288,311`) | tema | P | pendente |
 | A18 | Polimento: ajustes de 1 a 2 px, cursor no texto de exemplo, cards ao rolar, amostra escura e raiz da árvore (`UXD:63,80`) | tema | P | pendente |
-| A19 | Renomear ou mover pasta com subpastas dá "Acesso negado" no Windows com o vigia ligado (`PLANO.md:158`, teste ignorado em `navegacao.rs:2184`) | arquivos (`operations.rs`, `watcher.rs`) | M | feito (762a12f) |
+| A19 | Renomear ou mover pasta com subpastas dá "Acesso negado" no Windows com o vigia ligado (`PLANO.md:158`, teste ignorado em `navegacao.rs:2184`) | arquivos (`operations.rs`, `watcher.rs`) | M | feito (c32f7c4) |
 | A20 | Trava do cofre contra dois programas abertos ao mesmo tempo (`COMPARACAO:175`) | arquivos | M | pendente |
-| A21 | Testes instáveis sob carga: `copiar_pasta`, `folder_move_behavior`, `historico_h3h4`, autosave do quadro (só o teste) e calendário | testes | M | pendente |
+| A21 | Testes instáveis sob carga: `copiar_pasta`, `folder_move_behavior`, `historico_h3h4`, autosave do quadro (só o teste), calendário e os de escrita do MCP (`nota_mcp`: crlf e oito acrescentos dão "resposta sem status" com a máquina carregada; passam 3/3 sozinhos) | testes | M | pendente |
 | A22 | Digitação em nota de 5.000 linhas leva de 73 a 86 ms por quadro; perfilar e baixar (`UXD:351`, `PLANO.md:353`) | desempenho | G | pendente |
 | A23 | Parágrafos borrados depois da rolagem, por meio pixel (`UXD:115`) | desempenho | M | pendente |
 | A24 | Dependências seguras num commit só: walkdir, regex, url, ureq, pulldown-cmark, rustix e base64 0.23 (item 5 dez) | dependências (`Cargo.toml`) | P | pendente (depois da 9a) |
@@ -47,7 +47,7 @@ Para cada item, o fluxo é o da `/orquestra`:
 | A27 | R8b: tirar o Python que sobrou (8 `.py` rastreados e 4 workflows com python3, xvfb ou gui_smoke) (`PLANO.md:105,144-159`) | CI e testes | G | pendente |
 | A28 | R8b-1: confirmar na CI Linux os ramos por sistema e o empacotamento pelo xtask | CI | P | pendente |
 | A29 | Docs: o PLANO diz "H2 próximo", "H3 depois" e "falta a chave do dono", e isso está desatualizado (`PLANO.md:264,289,434`) | docs | P | feito (neste commit) |
-| A30 | Excalidraw 9a a 9e: só mostrar, sem gravar (worktree `rustidian-excal`) | excalidraw | G | 9a em andamento |
+| A30 | Excalidraw 9a a 9e: só mostrar, sem gravar (worktree `rustidian-excal`) | excalidraw | G | 9a feita (os 5 commits de "Excalidraw 9a" na main); 9b pendente |
 | A31 | B1 decidido: o menu do corretor abre embaixo da linha da palavra; tirar as sugestões que não são palavras | editor | M | pendente |
 | A32 | B3 decidido: um ponto na aba e na barra de status enquanto não salvou; no erro, o caminho do arquivo e "Tentar de novo" | app | M | pendente |
 | A33 | B13 decidido: mais contraste na parte vazia da barrinha da meta; meta batida na cor de destaque do tema | tema | P | pendente |
