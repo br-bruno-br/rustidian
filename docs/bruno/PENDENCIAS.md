@@ -28,17 +28,17 @@ Para cada item, o fluxo é o da `/orquestra`:
 | A8 | Vários cursores: "3 cursores" na barra de status; a 3ª ocorrência com outra cor (`UXS:10,37`, `UXD:57,119`) | editor | P | pendente |
 | A9 | Alt+Enter só nas sugestões do `[[`; barra de status repetida em cada painel; "N notas" some (`UXD:298`) | editor | P | pendente |
 | A10 | Limites do multicursor: Enter, ↑/↓ sem coluna, `[[` e pares, Ctrl+A/Z/B/I, IME, Ctrl+Alt+↑/↓ (`PLANO.md:118`) | editor | G | pendente |
-| A11 | `after_note_saved` apaga o erro de um diálogo aberto (`HISTORICO-NOTAS.md:122`) | app (`app.rs`) | P | feito |
-| A12 | O aviso "a nota ainda tem este trecho" lê o arquivo salvo, não o editor (`HISTORICO-NOTAS.md:121`) | app | P | feito |
+| A11 | `after_note_saved` apaga o erro de um diálogo aberto (`HISTORICO-NOTAS.md:122`) | app (`app.rs`) | P | feito (b126b55) |
+| A12 | O aviso "a nota ainda tem este trecho" lê o arquivo salvo, não o editor (`HISTORICO-NOTAS.md:121`) | app | P | feito (adb542c) |
 | A13 | Histórico: o ponto semeado sem cursor exato; galhos só valem depois de reabrir; o diálogo mostra só 60 trechos (`HISTORICO-NOTAS.md:176,181`) | app | M | pendente |
-| A14 | Acabamento do histórico: "1 dias", "5.0 min" e botões que parecem texto (`HISTORICO-NOTAS.md:125`) | app | P | feito |
+| A14 | Acabamento do histórico: "1 dias", "5.0 min" e botões que parecem texto (`HISTORICO-NOTAS.md:125`) | app | P | feito (a86c594) |
 | A15 | O nome da nota muda de lugar com o painel direito aberto (`UXD:40`); conferir antes | app | P | pendente |
 | A16 | Busca: lupa e botão de limpar; marcar a nota aberta; "Apagar" perto da navegação (`UXS:80`, `UXD:93,190`) | busca | P | pendente |
 | A17 | Rodapé: "Nota" ambíguo e rodapé repetido; contraste do "Usar paleta" no Elpis Gold (`UXD:44,48,119,288,311`) | tema | P | pendente |
 | A18 | Polimento: ajustes de 1 a 2 px, cursor no texto de exemplo, cards ao rolar, amostra escura e raiz da árvore (`UXD:63,80`) | tema | P | pendente |
 | A19 | Renomear ou mover pasta com subpastas dá "Acesso negado" no Windows com o vigia ligado (`PLANO.md:158`, teste ignorado em `navegacao.rs:2184`) | arquivos (`operations.rs`, `watcher.rs`) | M | feito (c32f7c4) |
 | A20 | Trava do cofre contra dois programas abertos ao mesmo tempo (`COMPARACAO:175`) | arquivos | M | pendente |
-| A21 | Testes instáveis sob carga: `copiar_pasta`, `folder_move_behavior`, `historico_h3h4`, autosave do quadro (só o teste), calendário e os de escrita do MCP (`nota_mcp`: crlf e oito acrescentos dão "resposta sem status" com a máquina carregada; passam 3/3 sozinhos) | testes | M | pendente |
+| A21 | Testes instáveis sob carga: `copiar_pasta`, `folder_move_behavior`, `historico_h3h4`, autosave do quadro (só o teste), calendário e os de escrita do MCP (`nota_mcp`: crlf e oito acrescentos dão "resposta sem status" com a máquina carregada; passam 3/3 sozinhos), `conflito::decidir_depois...` (um quadro de 7 s) e dois do histórico que dão "Database already open" (`historico_que_nao_abre...` e `nota_alterada_fora_do_app...`, falham também na main 134e94a) | testes | M | pendente |
 | A22 | Digitação em nota de 5.000 linhas leva de 73 a 86 ms por quadro; perfilar e baixar (`UXD:351`, `PLANO.md:353`) | desempenho | G | pendente |
 | A23 | Parágrafos borrados depois da rolagem, por meio pixel (`UXD:115`) | desempenho | M | pendente |
 | A24 | Dependências seguras num commit só: walkdir, regex, url, ureq, pulldown-cmark, rustix e base64 0.23 (item 5 dez) | dependências (`Cargo.toml`) | P | pendente (depois da 9a) |
@@ -52,6 +52,7 @@ Para cada item, o fluxo é o da `/orquestra`:
 | A32 | B3 decidido: um ponto na aba e na barra de status enquanto não salvou; no erro, o caminho do arquivo e "Tentar de novo" | app | M | pendente |
 | A33 | B13 decidido: mais contraste na parte vazia da barrinha da meta; meta batida na cor de destaque do tema | tema | P | pendente |
 | A34 | B9 decidido: comando "Alternar tema claro/escuro" na paleta, sem atalho novo | tema | P | pendente |
+| A35 | No diálogo do histórico, o título "Histórico de versões" encosta no botão "Mudar nome da versão" com a janela de 1280x800 (visto na captura da A14) | app (histórico) | P | pendente |
 
 ## B. Precisa de decisão ou ação do dono (perguntar em lote)
 
