@@ -119,6 +119,73 @@ enum TableAction {
     Follow,
     /// Shift+Enter: a line break inside the cell, written as `<br>` in the file.
     Break,
+    /// Arrow Up on the first visual line of the cell: the cell above (or out of the table).
+    LineUp,
+    /// Arrow Down on the last visual line of the cell: the cell below (or out of the table).
+    LineDown,
+}
+
+/// Arrow Up/Down without modifiers, when the cell has nowhere left to go inside itself
+/// (`can_up`/`can_down`). The arrow is taken out of the frame; whatever came after it waits for
+/// the next one. Anything typed before it may have moved the caret, so then the arrow waits too.
+fn take_vertical(
+    events: &mut Vec<egui::Event>,
+    deferred: &mut Vec<egui::Event>,
+    can_up: bool,
+    can_down: bool,
+) -> Option<TableAction> {
+    let (index, key, modifiers) = events.iter().enumerate().find_map(|(index, event)| {
+        if let egui::Event::Key {
+            key: key @ (Key::ArrowUp | Key::ArrowDown),
+            pressed: true,
+            modifiers,
+            ..
+        } = event
+        {
+            Some((index, *key, *modifiers))
+        } else {
+            None
+        }
+    })?;
+    if !modifiers.matches_exact(egui::Modifiers::NONE) {
+        return None;
+    }
+    let moved_before = events[..index].iter().any(|event| {
+        matches!(
+            event,
+            egui::Event::Key { pressed: true, .. }
+                | egui::Event::Text(_)
+                | egui::Event::Paste(_)
+                | egui::Event::Cut
+                | egui::Event::Ime(_)
+        )
+    });
+    if moved_before {
+        defer_from(events, deferred, index);
+        return None;
+    }
+    let action = match key {
+        Key::ArrowUp if can_up => TableAction::LineUp,
+        Key::ArrowDown if can_down => TableAction::LineDown,
+        _ => return None,
+    };
+    events.remove(index);
+    defer_from(events, deferred, index);
+    Some(action)
+}
+
+/// Whether the caret has no further visual line above (`.0`) and below (`.1`) it in the cell.
+/// A selection always has room to leave. Rows of zero height do not count, as in `egui`.
+fn vertical_room(galley: &egui::Galley, cursor: CCursorRange) -> (bool, bool) {
+    if !cursor.is_empty() {
+        return (true, true);
+    }
+    let row = galley.layout_from_cursor(cursor.primary).row;
+    let sized = |index: usize| galley.rows[index].height() > 0.0;
+    (
+        !(0..row).any(sized),
+        !(row + 1..galley.rows.len()).any(sized),
+    )
 }
 
 fn take_action(
@@ -761,6 +828,50 @@ impl Tables {
                                 } else {
                                     None
                                 };
+                                let action = if action.is_none()
+                                    && focused
+                                    && ui.input(|input| {
+                                        input.events.iter().any(|event| {
+                                            matches!(
+                                                event,
+                                                egui::Event::Key {
+                                                    key: Key::ArrowUp | Key::ArrowDown,
+                                                    pressed: true,
+                                                    ..
+                                                }
+                                            )
+                                        })
+                                    }) {
+                                    let length = cell.text.chars().count();
+                                    let cursor = TextEditState::load(ui.ctx(), field_id)
+                                        .and_then(|state| state.cursor.char_range())
+                                        .unwrap_or_else(|| CCursorRange::one(CCursor::new(length)));
+                                    let galley = ui.fonts_mut(|fonts| {
+                                        fonts.layout_no_wrap(
+                                            cell.text.clone(),
+                                            egui::FontId::new(
+                                                crate::theme::document_size(ui, 18.0),
+                                                crate::theme::fonts::text("regular"),
+                                            ),
+                                            ui.visuals().text_color(),
+                                        )
+                                    });
+                                    let (can_up, can_down) = vertical_room(&galley, cursor);
+                                    let taken = ui.input_mut(|input| {
+                                        take_vertical(
+                                            &mut input.events,
+                                            &mut self.deferred,
+                                            can_up,
+                                            can_down,
+                                        )
+                                    });
+                                    if !self.deferred.is_empty() {
+                                        ui.ctx().request_repaint();
+                                    }
+                                    taken
+                                } else {
+                                    action
+                                };
                                 // A range copied from a spreadsheet fills cells from this one on,
                                 // instead of landing as text inside it.
                                 if focused
@@ -774,6 +885,8 @@ impl Tables {
                                     Some(TableAction::Previous) => Some(-1),
                                     Some(TableAction::Next) => Some(1),
                                     Some(TableAction::Down) => Some(2),
+                                    Some(TableAction::LineUp) => Some(-2),
+                                    Some(TableAction::LineDown) => Some(3),
                                     _ => None,
                                 };
                                 let discrete = focused
@@ -1497,6 +1610,8 @@ impl Tables {
             let columns = self.views[table].model.alignments.len();
             let rows = self.views[table].model.rows.len();
             let destination = match direction {
+                -2 if row > 0 => Some((table, row - 1, column)),
+                3 if row + 1 < rows => Some((table, row + 1, column)),
                 -1 if column > 0 => Some((table, row, column - 1)),
                 -1 if row > 0 => Some((table, row - 1, columns - 1)),
                 1 if column + 1 < columns => Some((table, row, column + 1)),
@@ -1512,6 +1627,32 @@ impl Tables {
                     self.apply(ui, tab, id, table, Action::InsertRow(rows));
                     Some((table, rows, if direction == 2 { column } else { 0 }))
                 }
+                -2 if placements.iter().any(|placement| {
+                    placement.ordinal == table && placement.characters.start == 0
+                }) =>
+                {
+                    // A table at the very start has no line before it, and position 0 is inside
+                    // it (it would reopen the first cell): the arrow does nothing.
+                    None
+                }
+                3 if placements.iter().any(|placement| {
+                    placement.ordinal == table
+                        && placement.characters.end >= tab.document.text.chars().count()
+                        && !tab.document.text.ends_with('\n')
+                }) =>
+                {
+                    // The table ends the text without a line break: the end of the text is
+                    // inside its last row, so there is nowhere to go (it would reopen the cell).
+                    None
+                }
+                3 => {
+                    // Past the last row: out of the table, never a new row (unlike Enter).
+                    exit = placements
+                        .iter()
+                        .find(|placement| placement.ordinal == table)
+                        .map(|placement| placement.characters.end);
+                    None
+                }
                 _ => {
                     exit = Some(
                         placements
@@ -1522,7 +1663,10 @@ impl Tables {
                     None
                 }
             };
-            checkpoint(ui.ctx(), id, &tab.document.text);
+            // Arrow keys only move the caret: not an edit, so no undo point.
+            if !matches!(direction, -2 | 3) {
+                checkpoint(ui.ctx(), id, &tab.document.text);
+            }
             self.focus = destination;
             ui.ctx().request_repaint();
         }
@@ -1767,5 +1911,59 @@ mod tests {
                 assert!(deferred.is_empty());
             }
         }
+    }
+    #[test]
+    fn vertical_arrows_navigate_only_when_the_direction_has_nowhere_left_to_go_in_the_cell() {
+        for (up, down) in [(false, false), (true, false), (false, true), (true, true)] {
+            for (key_value, expected, allowed) in [
+                (Key::ArrowUp, TableAction::LineUp, up),
+                (Key::ArrowDown, TableAction::LineDown, down),
+            ] {
+                let mut events = vec![key(key_value, egui::Modifiers::NONE)];
+                let mut deferred = Vec::new();
+                let action = take_vertical(&mut events, &mut deferred, up, down);
+                if allowed {
+                    assert_eq!(action, Some(expected), "{key_value:?} com {up}/{down}");
+                    assert!(events.is_empty() && deferred.is_empty());
+                } else {
+                    assert_eq!(action, None, "{key_value:?} com {up}/{down}");
+                    assert_eq!(events, vec![key(key_value, egui::Modifiers::NONE)]);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn vertical_arrows_ignore_modifiers_and_defer_what_came_after_them() {
+        for modifiers in [
+            egui::Modifiers::SHIFT,
+            egui::Modifiers::ALT,
+            egui::Modifiers::COMMAND,
+        ] {
+            let mut events = vec![key(Key::ArrowDown, modifiers)];
+            let mut deferred = Vec::new();
+            assert_eq!(take_vertical(&mut events, &mut deferred, true, true), None);
+            assert_eq!(events.len(), 1);
+        }
+        let mut events = vec![
+            key(Key::ArrowDown, egui::Modifiers::NONE),
+            egui::Event::Text("x".into()),
+        ];
+        let mut deferred = Vec::new();
+        assert_eq!(
+            take_vertical(&mut events, &mut deferred, true, true),
+            Some(TableAction::LineDown)
+        );
+        assert!(events.is_empty());
+        assert_eq!(deferred, vec![egui::Event::Text("x".into())]);
+        // Text typed before the arrow may have moved the caret: the arrow waits a frame.
+        let mut events = vec![
+            egui::Event::Text("x".into()),
+            key(Key::ArrowDown, egui::Modifiers::NONE),
+        ];
+        let mut deferred = Vec::new();
+        assert_eq!(take_vertical(&mut events, &mut deferred, true, true), None);
+        assert_eq!(events, vec![egui::Event::Text("x".into())]);
+        assert_eq!(deferred, vec![key(Key::ArrowDown, egui::Modifiers::NONE)]);
     }
 }
