@@ -442,6 +442,83 @@ fn real_pt_br_dictionary() {
         suggestions.iter().any(|s| s == "computador"),
         "{suggestions:?}"
     );
+    // A31: nenhuma sugestão é lixo (espaço ou hífen solto, dígito, letra sozinha, pedaço partido).
+    for typo in [
+        "caxorro",
+        "jardin",
+        "cafe",
+        "xpto",
+        "informatca",
+        "pasaro",
+        "obrigdo",
+        "casaa",
+        "vitrinee",
+        "naoo",
+        "voce",
+        "tbm",
+        "vc",
+        "wifi",
+        "emailde",
+        "reuniao",
+        "prazoo",
+        "hojee",
+        "ontemm",
+        "qeu",
+        "teh",
+        "xx",
+        "asdf",
+        "plano-",
+        "lista-x",
+        "cliente2",
+        "mouse",
+        "tamanho",
+        "teclado",
+        "guardachuva",
+        "couveflor",
+        "bemvindo",
+        "derepente",
+        "atoa",
+        "ate",
+        "so",
+        "ja",
+    ] {
+        let suggestions = engine.suggest(typo, 5);
+        println!("A31 {typo}: {suggestions:?}");
+        for suggestion in &suggestions {
+            assert!(
+                !suggestion.starts_with([' ', '-']),
+                "{typo}: {suggestions:?}"
+            );
+            assert!(!suggestion.ends_with([' ', '-']), "{typo}: {suggestions:?}");
+            assert!(
+                !suggestion.chars().any(|c| c.is_ascii_digit()),
+                "{typo}: {suggestions:?}"
+            );
+            assert!(
+                suggestion.chars().filter(|&c| c == ' ').count() <= 1,
+                "{typo}: {suggestions:?}"
+            );
+            if suggestion.chars().count() == 1 {
+                assert!(
+                    ["a", "e", "o", "é", "à"].contains(&suggestion.as_str()),
+                    "{typo}: {suggestions:?}"
+                );
+            }
+            for piece in suggestion.split([' ', '-']) {
+                assert!(
+                    piece.chars().count() > 1 || ["a", "e", "o", "é", "à"].contains(&piece),
+                    "{typo}: {suggestions:?}"
+                );
+            }
+        }
+    }
+    let suggestions = engine.suggest("caxorro", 5);
+    assert!(
+        suggestions.contains(&"cachorro".to_string())
+            && !suggestions.iter().any(|s| s.contains(' ')),
+        "{suggestions:?}"
+    );
+    assert!(engine.suggest("informatca", 5).is_empty());
     let text = "Eu gosto de programar e tenho uma casa no Brasil. Ontem fui ao mercado comprar pão, leite e ovos.\n".repeat(2000);
     let all = words(&text);
     let mut checker = Checker::new(Some(Arc::new(engine)), Personal::default());
@@ -472,4 +549,255 @@ fn a_text_in_another_language_is_not_underlined() {
     let all = words(&mostly_right);
     let (flagged, _) = checker.flagged(&mostly_right, &all, 0..usize::MAX, usize::MAX);
     assert_eq!(found(&mostly_right, &flagged), ["zzzz", "yyyy"]);
+}
+
+// ---------------------------------------------------------------------------------------------
+// A31: sugestões que não são palavras saem da lista
+// ---------------------------------------------------------------------------------------------
+
+/// As palavras que o dicionário aceitaria como pedaço de uma sugestão partida ou com hífen.
+fn conhecida(pedaco: &str) -> bool {
+    const PALAVRAS: &[&str] = &[
+        "a",
+        "e",
+        "o",
+        "é",
+        "ao",
+        "de",
+        "do",
+        "se",
+        "te",
+        "casa",
+        "hoje",
+        "vitrine",
+        "guarda",
+        "chuva",
+        "couve",
+        "flor",
+        "bem",
+        "vindo",
+        "beija",
+        "ontem",
+        "reunia",
+        "toa",
+        "ato",
+        "tecla",
+        "volta",
+        "ar",
+        "maria",
+        "plano",
+        "lista",
+        "cliente",
+        "mouse",
+        "obrigado",
+        "que",
+        "eu",
+        "partir",
+        "por",
+        "isso",
+        "pode",
+        "ainda",
+        "mais",
+        "pra",
+        "zoo",
+        // Os compostos que o dicionário tem inteiros.
+        "guarda-chuva",
+        "couve-flor",
+        "bem-vindo",
+        "beija-flor",
+    ];
+    PALAVRAS.contains(&pedaco.to_lowercase().as_str())
+}
+
+/// O que o menu mostraria para `typo` com as sugestões `cruas` (as do VERO, na ordem do motor).
+fn filtradas(typo: &str, cruas: &[&str]) -> Vec<String> {
+    usable_suggestions(
+        typo,
+        cruas.iter().map(|s| (*s).to_string()).collect(),
+        conhecida,
+    )
+}
+
+#[test]
+fn a_split_whose_pieces_are_not_words_is_dropped() {
+    // "caxorro": "caxo rro" é lixo; as palavras inteiras ficam.
+    assert_eq!(
+        filtradas(
+            "caxorro",
+            &["cachorro", "coxarro", "caiorro", "caporro", "caxo rro"]
+        ),
+        ["cachorro", "coxarro", "caiorro", "caporro"]
+    );
+    // Cacos de uma palavra só: nada sobra.
+    assert!(
+        filtradas(
+            "informatca",
+            &["não formatca", "informa tca", "i nformatca"]
+        )
+        .is_empty()
+    );
+    assert!(filtradas("zzzz", &["z zzz"]).is_empty());
+    assert_eq!(
+        filtradas(
+            "vitrinee",
+            &["vitrine", "vitrines", "vitrine e", "vi trinee"]
+        ),
+        ["vitrine", "vitrines", "vitrine e"]
+    );
+    assert_eq!(
+        filtradas("xpto", &["xoto", "apto", "opto", "x pto"]),
+        ["xoto", "apto", "opto"]
+    );
+}
+
+#[test]
+fn a_split_into_two_real_words_stays() {
+    assert_eq!(filtradas("hojee", &["hoje", "hoje e"]), ["hoje", "hoje e"]);
+    assert_eq!(
+        filtradas("apartir", &["partir", "a partir", "apa rtir", "apar tir"]),
+        ["partir", "a partir"]
+    );
+    assert_eq!(
+        filtradas(
+            "guardachuva",
+            &["guarda-chuva", "guarda chuva", "guar dachuva"]
+        ),
+        ["guarda-chuva", "guarda chuva"]
+    );
+}
+
+#[test]
+fn a_single_letter_piece_must_be_a_one_letter_word() {
+    // "m", "h" e "s" sozinhos não são palavras; "a", "e" e "o" são.
+    assert_eq!(
+        filtradas("ontemm", &["ontem", "ontem m", "o ntemm"]),
+        ["ontem"]
+    );
+    assert_eq!(filtradas("eh", &["êh", "e", "e h"]), ["êh", "e"]);
+}
+
+#[test]
+fn a_suggestion_with_spaces_at_the_edges_or_in_excess_is_dropped() {
+    assert_eq!(
+        filtradas("jardin", &["jardim", "jardim ", " jardim", "jardim  e"]),
+        ["jardim"]
+    );
+    assert_eq!(
+        filtradas("mouse", &["mouses", "mouse ", "m ouse"]),
+        ["mouses"]
+    );
+    // Três palavras não são "duas palavras coladas".
+    assert!(filtradas("casaemaisa", &["casa e a"]).is_empty());
+}
+
+#[test]
+fn a_loose_hyphen_is_dropped() {
+    // Hífen no começo, no fim ou ao lado de um espaço.
+    assert_eq!(
+        filtradas(
+            "plano-",
+            &["planos", "plano", "plano ", "plano -", "-plano", "plano-"]
+        ),
+        ["planos", "plano"]
+    );
+    assert!(filtradas("lista-x", &["lista -x", "lista- x", "-lista-x"]).is_empty());
+    // Pedaço de uma ou duas letras ao lado do hífen: lasca de palavra.
+    assert_eq!(
+        filtradas("reuniao", &["reunião", "reunia-o", "reuni-ao", "reunia o"]),
+        ["reunião", "reunia o"]
+    );
+    assert_eq!(
+        filtradas(
+            "mouse",
+            &["mouses", "mo-use", "tecla-do", "te-clado", "volta-ar"]
+        ),
+        ["mouses"]
+    );
+    assert_eq!(
+        filtradas("obrigadoo", &["obrigado", "obrigado-o", "obriga-doo"]),
+        ["obrigado"]
+    );
+}
+
+#[test]
+fn a_real_compound_with_a_hyphen_stays() {
+    assert_eq!(
+        filtradas("couveflor", &["couve-flor", "couve flor", "co uveflor"]),
+        ["couve-flor", "couve flor"]
+    );
+    assert_eq!(
+        filtradas("bemvindo", &["bem-vindo", "bem vindo"]),
+        ["bem-vindo", "bem vindo"]
+    );
+    assert_eq!(filtradas("beijaflor", &["beija-flor"]), ["beija-flor"]);
+    // O que o dono digitou já tinha hífen: o composto corrigido fica.
+    assert_eq!(
+        filtradas("guarda-chuvaa", &["guarda-chuva"]),
+        ["guarda-chuva"]
+    );
+}
+
+#[test]
+fn a_suggestion_with_a_digit_or_only_punctuation_is_dropped() {
+    assert_eq!(
+        filtradas("cliente2", &["cliente", "clientes", "cliente 2"]),
+        ["cliente", "clientes"]
+    );
+    assert!(filtradas("x", &["a1", "2fa", "x2", "123"]).is_empty());
+    assert!(filtradas("x", &["-", "...", "—", "'", "a.", "(a)"]).is_empty());
+}
+
+#[test]
+fn a_loose_letter_is_not_a_suggestion_for_a_longer_word() {
+    // "vc": "c", "v" e "s" não ajudam; "vá" tem acento e passa.
+    assert_eq!(
+        filtradas("vc", &["vs", "c", "v", "vá", "vã", "o"]),
+        ["vs", "vá", "vã", "o"]
+    );
+    // "ç": só as letras que são palavras.
+    assert_eq!(filtradas("ç", &["c", "l", "á", "e", "a", "n"]), ["e", "a"]);
+}
+
+#[test]
+fn an_apostrophe_inside_a_word_is_fine_and_outside_is_not() {
+    assert_eq!(filtradas("dagua", &["d'água", "d água"]), ["d'água"]);
+    assert_eq!(
+        filtradas("Marias", &["Maria 's", "Maria's", "'s"]),
+        ["Maria's"]
+    );
+}
+
+#[test]
+fn a_whole_word_with_an_accent_is_never_dropped() {
+    assert_eq!(
+        filtradas("tambem", &["também", "sambem", "ta mbem"]),
+        ["também", "sambem"]
+    );
+    assert_eq!(
+        filtradas(
+            "agradeco",
+            &["agradeço", "agradeci", "agrade-co", "agrade co"]
+        ),
+        ["agradeço", "agradeci"]
+    );
+}
+
+#[test]
+fn the_engine_fills_the_five_slots_with_what_is_left() {
+    // O corte em 5 vem depois do filtro: lixo no começo não gasta vaga.
+    let engine = engine();
+    for typo in ["casaa", "textoo", "gatoo", "naoo"] {
+        let suggestions = engine.suggest(typo, 5);
+        assert!(suggestions.len() <= 5, "{typo}: {suggestions:?}");
+        for suggestion in &suggestions {
+            assert!(
+                !suggestion.starts_with(' ')
+                    && !suggestion.ends_with(' ')
+                    && !suggestion.ends_with('-')
+                    && !suggestion.starts_with('-')
+                    && !suggestion.chars().any(|c| c.is_ascii_digit()),
+                "{typo}: {suggestions:?}"
+            );
+        }
+    }
 }

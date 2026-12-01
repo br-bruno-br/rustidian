@@ -392,10 +392,98 @@ impl Engine {
     pub fn suggest(&self, word: &str, max: usize) -> Vec<String> {
         let mut out = Vec::new();
         self.dict.suggest(word, &mut out);
+        let out = usable_suggestions(word, out, |piece| self.check(piece));
         let mut out = order_suggestions(word, out);
         out.truncate(max);
         out
     }
+}
+
+/// As palavras de uma letra só do português; qualquer outra letra sozinha não é sugestão.
+const ONE_LETTER_WORDS: [&str; 5] = ["a", "e", "o", "é", "à"];
+
+/// Letras e, entre elas, hífen ou apóstrofo (um só de cada vez): sem espaço, dígito, pontuação
+/// solta nem hífen no começo ou no fim.
+fn is_clean_word(piece: &str) -> bool {
+    let (Some(first), Some(last)) = (piece.chars().next(), piece.chars().next_back()) else {
+        return false;
+    };
+    if !first.is_alphabetic() || !last.is_alphabetic() {
+        return false;
+    }
+    let mut previous_was_joiner = false;
+    piece.chars().all(|c| {
+        let joiner = matches!(c, '-' | '\'' | '\u{2019}');
+        let allowed = c.is_alphabetic() || (joiner && !previous_was_joiner);
+        previous_was_joiner = joiner;
+        allowed
+    })
+}
+
+/// Um composto com hífen só é sugestão quando o dicionário o tem inteiro e cada pedaço é uma
+/// palavra, não uma lasca: de uma ou duas letras ("ta-manho", "tecla-do", "volta-ar") só vale se o
+/// dono já digitou o hífen.
+fn is_real_compound(piece: &str, typo_has_hyphen: bool, accepts: &impl Fn(&str) -> bool) -> bool {
+    let shortest = if typo_has_hyphen { 2 } else { 3 };
+    accepts(piece)
+        && piece
+            .split('-')
+            .all(|part| part.chars().count() >= shortest && accepts(part))
+}
+
+/// Um dos dois lados de uma sugestão partida: uma palavra do dicionário, nunca um pedaço.
+fn is_real_piece(piece: &str, typo_has_hyphen: bool, accepts: &impl Fn(&str) -> bool) -> bool {
+    if !is_clean_word(piece) {
+        return false;
+    }
+    if piece.contains('-') {
+        return is_real_compound(piece, typo_has_hyphen, accepts);
+    }
+    if piece.chars().count() == 1 {
+        return ONE_LETTER_WORDS.contains(&piece.to_lowercase().as_str());
+    }
+    accepts(piece)
+}
+
+/// A sugestão serve de palavra? As do motor vêm com lixo: "caxo rro", "jardim " (espaço na ponta),
+/// "reunia-o", "plano -", "cliente 2", uma letra sozinha. Ficam as palavras inteiras (sem dígito
+/// nem pontuação solta), os compostos de verdade e as partidas em duas palavras que existem.
+fn is_useful_suggestion(
+    suggestion: &str,
+    typo_has_hyphen: bool,
+    accepts: &impl Fn(&str) -> bool,
+) -> bool {
+    let mut pieces = suggestion.split(' ');
+    match (pieces.next(), pieces.next(), pieces.next()) {
+        (Some(whole), None, _) => {
+            if !is_clean_word(whole) {
+                return false;
+            }
+            if whole.contains('-') {
+                return is_real_compound(whole, typo_has_hyphen, accepts);
+            }
+            whole.chars().count() > 1 || ONE_LETTER_WORDS.contains(&whole.to_lowercase().as_str())
+        }
+        (Some(first), Some(second), None) => {
+            is_real_piece(first, typo_has_hyphen, accepts)
+                && is_real_piece(second, typo_has_hyphen, accepts)
+        }
+        _ => false,
+    }
+}
+
+/// As sugestões do motor para `word` menos as que não são palavras. `accepts` diz se um pedaço
+/// é palavra do dicionário.
+fn usable_suggestions(
+    word: &str,
+    suggestions: Vec<String>,
+    accepts: impl Fn(&str) -> bool,
+) -> Vec<String> {
+    let typo_has_hyphen = word.contains('-');
+    suggestions
+        .into_iter()
+        .filter(|suggestion| is_useful_suggestion(suggestion, typo_has_hyphen, &accepts))
+        .collect()
 }
 
 /// O spellbook devolve "casa a" e "casa-a" (a palavra partida) antes das palavras inteiras.
