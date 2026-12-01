@@ -39,6 +39,7 @@ mod onde_aparece;
 mod prints;
 mod quadro_h2h3;
 mod quadro_vivo;
+mod query_leitura;
 mod recentes;
 mod substituir;
 mod tabela;

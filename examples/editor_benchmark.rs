@@ -49,6 +49,10 @@ mod page_preview;
 mod preview;
 #[cfg(not(test))]
 #[allow(dead_code, unused_imports)]
+#[path = "../src/query_ui.rs"]
+mod query_ui;
+#[cfg(not(test))]
+#[allow(dead_code, unused_imports)]
 #[path = "../src/slash_menu_ui.rs"]
 mod slash_menu_ui;
 #[cfg(not(test))]

@@ -26,6 +26,7 @@ mod page_pan;
 mod page_preview;
 mod preview;
 mod properties_ui;
+mod query_ui;
 mod quick_capture_ui;
 mod recovery_ui;
 mod session;

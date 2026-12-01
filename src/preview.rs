@@ -939,6 +939,7 @@ fn render(
             document_id,
             embedding,
             cache,
+            vault,
         );
         let area = egui::Rect::from_x_y_ranges(ui.max_rect().x_range(), top..=ui.cursor().top());
         if !embedded {
@@ -1110,6 +1111,7 @@ fn show_blocks(
     document_id: egui::Id,
     mut embedding: Option<&mut crate::note_embed_ui::Context<'_>>,
     cache: &mut CommonMarkCache,
+    vault: Option<&rustidian::vault::Vault>,
 ) -> Option<String> {
     let mut clicked = None;
     ui.style_mut().spacing.item_spacing.y = 0.0;
@@ -1201,6 +1203,7 @@ fn show_blocks(
                                     document_id,
                                     embedding.as_deref_mut(),
                                     cache,
+                                    vault,
                                 )
                             });
                             crate::ui_probe::record(
@@ -1299,6 +1302,17 @@ fn show_blocks(
                 .show(ui, |ui| {
                     if code.language.eq_ignore_ascii_case("mermaid") {
                         crate::diagrams::show(ui, &code.body, ordinal)
+                    } else if let Some(vault) =
+                        vault.filter(|_| code.language.eq_ignore_ascii_case("query"))
+                        && let Some(search) = rustidian::query::reading_search(&code.body)
+                    {
+                        // Só na Leitura e com o cofre carregado; sem isso, bloco de código comum.
+                        let (response, link) =
+                            crate::query_ui::show(ui, vault, from, &search, ordinal);
+                        if link.is_some() {
+                            clicked = link;
+                        }
+                        response
                     } else {
                         crate::code_ui::reading(ui, &code.body, &code.language, ordinal)
                     }
