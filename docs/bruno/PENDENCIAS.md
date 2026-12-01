@@ -48,24 +48,28 @@ Para cada item, o fluxo é o da `/orquestra`:
 | A28 | R8b-1: confirmar na CI Linux os ramos por sistema e o empacotamento pelo xtask | CI | P | pendente |
 | A29 | Docs: o PLANO diz "H2 próximo", "H3 depois" e "falta a chave do dono", e isso está desatualizado (`PLANO.md:264,289,434`) | docs | P | feito (neste commit) |
 | A30 | Excalidraw 9a a 9e: só mostrar, sem gravar (worktree `rustidian-excal`) | excalidraw | G | 9a em andamento |
+| A31 | B1 decidido: o menu do corretor abre embaixo da linha da palavra; tirar as sugestões que não são palavras | editor | M | pendente |
+| A32 | B3 decidido: um ponto na aba e na barra de status enquanto não salvou; no erro, o caminho do arquivo e "Tentar de novo" | app | M | pendente |
+| A33 | B13 decidido: mais contraste na parte vazia da barrinha da meta; meta batida na cor de destaque do tema | tema | P | pendente |
+| A34 | B9 decidido: comando "Alternar tema claro/escuro" na paleta, sem atalho novo | tema | P | pendente |
 
 ## B. Precisa de decisão ou ação do dono (perguntar em lote)
 
 | # | Pendência | O que o dono decide |
 |---|---|---|
-| B1 | Menu do corretor cobre a palavra; filtrar sugestões que não são palavras (`UXD:74,205,285,308`) | encurtar o menu ou abrir embaixo |
+| B1 | Menu do corretor cobre a palavra; filtrar sugestões que não são palavras (`UXD:74,205,285,308`) | decidido em 01/12 → A31 |
 | B2 | Leitura e edição desenham a nota de formas diferentes (`UXD:106…`, `UXS:18-24`) | aprovar uma frente própria (G) |
-| B3 | "Não salvo" sem indicador forte; erro sem "Tentar de novo" (`UXS:34`) | aprovar o indicador |
+| B3 | "Não salvo" sem indicador forte; erro sem "Tentar de novo" (`UXS:34`) | decidido em 01/12 → A32 |
 | B4 | O seletor Nota/Quadro/Lista espreme o cabeçalho (quadro) | esconder, mover ou pôr num menu |
 | B5 | Um padrão único de "selecionado"; o selecionado das Configurações some no escuro | aprovar o padrão |
 | B6 | Botões secundários sem estilo único | aprovar o estilo |
 | B7 | Ícone de recolher pastas, ícones repetidos e dicas | arte nova |
 | B8 | Paleta: prefixos e nomes, mostrar o atalho, destrutivos no fim | o padrão dos nomes |
-| B9 | Atalho para alternar o tema | qual atalho, ou um botão |
+| B9 | Atalho para alternar o tema | decidido em 01/12 → A34 |
 | B10 | Cofre de exemplo em inglês | cofre pt-BR separado ou traduzir |
 | B11 | Nome do cofre repetido; título da janela | hoje está recusado; reabrir? |
 | B12 | Histórico: textos e layout; juntar os 4 comandos em "Histórico: …" | aprovar os textos e os nomes |
-| B13 | Meta de palavras quase invisível no escuro | a cor de sucesso |
+| B13 | Meta de palavras quase invisível no escuro | decidido em 01/12 → A33 |
 | B14 | Opcionais: itálico verdadeiro, paletas novas, abas compactas | pedir |
 | B15 | htmd 0.6.1 e two-face 0.5.2; `rustfmt.toml` e AGENTS.md | só se quiser |
 | B16 | Favoritos do Obsidian, PDF na nota e modo Vim | se quer |
