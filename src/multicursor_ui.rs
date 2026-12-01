@@ -236,6 +236,14 @@ impl MultiCursor {
             .map_or(1, |active| active.extras.len() + 1)
     }
 
+    /// Quantos cursores a aba `tab` tem agora: 1 quando não há vários (a barra de status só
+    /// conta de 2 para cima).
+    pub fn cursors_in(&self, tab: u64) -> usize {
+        self.active
+            .as_ref()
+            .filter(|active| active.tab == tab)
+            .map_or(1, |active| active.extras.len() + 1)
+    }
     /// Os cursores além do principal, para o editor pintar.
     pub fn extras(&self, id: egui::Id) -> &[Sel] {
         self.active

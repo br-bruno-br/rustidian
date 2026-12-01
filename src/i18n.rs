@@ -311,6 +311,11 @@ pub fn contagem(n: usize, singular: &str, plural: &str) -> String {
     format!("{n} {}", if n == 1 { singular } else { plural })
 }
 
+/// A contagem de cursores da barra de status: "2 cursores" (com um só, "1 cursor").
+pub fn cursores(n: usize) -> String {
+    contagem(n, "cursor", "cursores")
+}
+
 /// Um número de campo: sem casa quando é inteiro ("5") e com vírgula quando não ("1,5").
 fn numero_do_campo_em_texto(n: f64) -> String {
     let arredondado = (n * 10.0).round() / 10.0;

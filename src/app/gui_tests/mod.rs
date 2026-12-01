@@ -39,6 +39,7 @@ mod nota_quadro;
 mod onde_aparece;
 mod pendencias_a32;
 mod pendencias_a5a7;
+mod pendencias_a8a9;
 mod prints;
 mod quadro_h2h3;
 mod quadro_vivo;

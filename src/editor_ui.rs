@@ -294,6 +294,11 @@ impl Editor {
         self.multi.count()
     }
 
+    /// Quantos cursores a aba `tab` tem agora (1 quando não há vários).
+    pub fn cursors_in(&self, tab: u64) -> usize {
+        self.multi.cursors_in(tab)
+    }
+
     /// O texto das linhas que têm altura no último layout: as dobradas ficam com altura zero
     /// (só os testes de tela olham).
     #[cfg(test)]

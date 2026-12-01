@@ -9101,6 +9101,21 @@ impl NotesApp {
                             .size(11.0)
                             .weak(),
                         );
+                        // Vários cursores (Alt+clique, Ctrl+D): a barra diz quantos há.
+                        let cursores = self.tabs.get(self.active).map_or(1, |tab| {
+                            if matches!(tab.view, View::Live | View::Source | View::Split) {
+                                self.editor.cursors_in(tab.id())
+                            } else {
+                                1
+                            }
+                        });
+                        if cursores > 1 {
+                            ui.label(
+                                RichText::new(rustidian::i18n::cursores(cursores))
+                                    .size(11.0)
+                                    .weak(),
+                            );
+                        }
                         // A meta do dia (item 12): desligada (0), não aparece nem é contada.
                         let meta = self.editor_preferences.word_goal;
                         if meta > 0 {
