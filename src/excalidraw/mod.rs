@@ -20,10 +20,12 @@ macro_rules! amostra {
     };
 }
 
+pub mod cena;
 pub mod envelope;
 pub mod lz;
 pub mod secoes;
 
+pub use cena::{Cena, Elemento, Geometria};
 pub use envelope::{Envelope, EstiloJson, Faixa, FimDeLinha, TipoBloco};
 pub use lz::descomprimir_base64;
 pub use secoes::{ArquivoEmbutido, TextoDaSecao, ler_arquivos, ler_links, ler_textos};
