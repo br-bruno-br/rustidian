@@ -20,7 +20,7 @@ Para cada item, o fluxo é o da `/orquestra`:
 |---|---|---|---|---|
 | A1 | Item 3 dez: formatar a seleção dentro da célula, com o ajuste de letra do bloco `query` | tabela (`table_ui.rs`) | M | em andamento |
 | A2 | Tabela no modo fonte: alinhar ao sair, Tab célula a célula, CSV colado sem tab, colar coluna, números à direita na Leitura (`PLANO.md:117`, `UXS:51`) | tabela | M | pendente |
-| A3 | Item 4 dez: rolagem automática ao arrastar a seleção (reproduzir o defeito antes) | editor (`editor_ui.rs`) | M | pendente |
+| A3 | Item 4 dez: rolagem automática ao arrastar a seleção (reproduzir o defeito antes) | editor (`editor_ui.rs`) | M | feito |
 | A4 | Quebra de tarefa longa sem recuo no editor ao vivo (`UXD:108,234,262`) | editor | M | pendente |
 | A5 | Listas numeradas sem recuo (`UXD:37,235,311`) | editor | P | pendente |
 | A6 | `---` do front matter aparecendo na pré-visualização (`UXD:34,235`); conferir antes | editor | P | pendente |

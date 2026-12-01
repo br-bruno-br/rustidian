@@ -15,7 +15,7 @@ Fonte: `docs/bruno/UPSTREAM-2026-12-01.md`, com os 18 commits do original de `19
 | 1 | Blocos `query` na Leitura: lista clicável de notas que batem | feito (6c08da4, cfd74c9) |
 | 2 | Setas Cima e Baixo entre células de tabela | feito (864d30c, 6ba7170) |
 | 3 | Menu de formatação na seleção dentro da célula | feito (d894aaf, 5185972) |
-| 4 | Rolagem automática ao arrastar a seleção (primeiro um teste que reproduz o defeito) | pendente |
+| 4 | Rolagem automática ao arrastar a seleção (primeiro um teste que reproduz o defeito) | feito |
 | 5 | Dependências seguras num commit: walkdir, regex, url, ureq, pulldown-cmark, rustix, base64 0.23 | pendente |
 | 6 | Dependências com teste, uma por commit: serde-saphyr 2.2, ratex 0.1.16, trash 5.4, notify 9 | pendente |
 | 7 | Excalidraw 9a: ler e mostrar `.excalidraw.md` (`json` e `compressed-json`), sem escrever | pendente |
@@ -29,3 +29,11 @@ Fonte: `docs/bruno/UPSTREAM-2026-12-01.md`, com os 18 commits do original de `19
 - O botão direito dentro da seleção de uma célula com foco a mantém; fora da seleção, move o cursor (o menu vem sem formatação). A seleção é congelada quando o menu abre.
 - Aplicar grava pela ação de editar célula (a barra vertical continua escapada), com ponto de desfazer antes e depois: um Ctrl+Z desfaz tudo. A célula volta ao foco com o trecho formatado selecionado. Aplicar o mesmo marcador de novo remove (a regra de `editor::wrap`).
 - Ctrl+B e Ctrl+I dentro da célula **não fazem nada hoje** (o atalho do editor só vale para o texto da nota); não foram ligados, fica como pedido à parte. Há um teste que documenta isso.
+
+**Notas do item 4 (rolagem automática ao arrastar a seleção)**
+- Defeito reproduzido antes da correção (nota de 300 linhas em Fonte, arrasto até a borda de baixo): o deslocamento ficava em 0 e a seleção parava na última linha da tela (linha 20).
+- Condição: botão primário apertado e o arrasto começou no editor (Fonte ou Live Preview). Fora do editor (barra lateral, cabeçalho, alça de bloco) não aciona; o arrasto de bloco continua com a rolagem própria dele.
+- Velocidade (`src/selection_scroll.rs`, função pura `deslocamento`): zero na faixa segura; começa a 30 px por dentro de cada borda e cresce em linha reta até a velocidade cheia 100 px além da borda; tampa em 600 px/s; o tempo do quadro é tampado em 50 ms. Área visível com 60 px ou menos não rola. As faixas são em pixels da tela (zoom e fonte grande valem igual).
+- O pedido do quadro N vale no quadro N+1, antes de desenhar a área de rolagem, e o novo deslocamento fica entre 0 e (conteúdo menos área visível). Só pede repintura enquanto o deslocamento muda: parado na borda do fim, não repinta. Soltar o botão para no mesmo quadro.
+- Nada é gravado na memória do egui: o sinal "arrastando a seleção do editor" é lido do próprio egui (`dragged_id`) a cada quadro. A ponta da seleção acompanha o texto com o ponteiro parado sem movimento sintético (o teste confere).
+- Fora do escopo: Modo de Leitura (texto de etiquetas, não `TextEdit`) e arrasto dentro de célula de tabela (a célula tem o próprio campo de texto).
