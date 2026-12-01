@@ -1909,9 +1909,18 @@ impl NotesApp {
         self.after_note_saved();
     }
 
+    /// Há um diálogo na tela que pode estar mostrando o erro da ação que a pessoa pediu.
+    fn dialog_com_erro_aberto(&self) -> bool {
+        self.dialog.is_some() || self.pending.is_some() || self.recovery_manager.active()
+    }
+
     /// What follows any note's bytes reaching the disk (a tab's or a canvas card's).
     fn after_note_saved(&mut self) {
-        self.error = None;
+        // Um diálogo aberto (o do histórico, o aviso de restaurar, os de nome e de pasta) mostra o
+        // erro da própria ação: o salvamento de outra nota não pode apagá-lo.
+        if !self.dialog_com_erro_aberto() {
+            self.error = None;
+        }
         if let Some(vault) = &self.vault {
             self.tree = Tree::from_vault(vault);
             self.files = rustidian::search::FileMatcher::from_vault(vault);
@@ -6185,6 +6194,8 @@ impl NotesApp {
                                     request.expected = tab.document.clone();
                                 }
                                 self.pending = None;
+                                // A ação que tinha falhado deu certo: o erro velho sai.
+                                self.error = None;
                                 self.run_pending(next, ctx);
                             }
                         }

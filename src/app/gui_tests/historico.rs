@@ -948,3 +948,43 @@ fn prints_do_historico_h2() {
     gravar_print_h2(&mut session, &pasta, "4-apagar-do-historico.png");
     assert!(session.has_label("A nota ainda tem este trecho."));
 }
+
+#[test]
+fn salvar_nao_apaga_o_erro_de_um_dialogo_do_historico_aberto() {
+    let mut session = tela_com_senha_no_historico();
+    session.app_mut().error = Some("Não foi possível restaurar a nota.".into());
+    // O salvamento automático de outra nota termina com o diálogo ainda aberto.
+    session.app_mut().after_note_saved();
+    assert_eq!(
+        session.app().error.as_deref(),
+        Some("Não foi possível restaurar a nota."),
+        "o erro fica até a pessoa fechar o diálogo"
+    );
+    session.key(egui::Modifiers::NONE, egui::Key::Escape);
+    session.wait_for(|app| !app.recovery_manager.active());
+    // Sem diálogo, o salvamento volta a limpar o erro de um salvamento que falhou.
+    session.app_mut().after_note_saved();
+    assert_eq!(session.app().error, None);
+}
+
+#[test]
+fn salvar_nao_apaga_o_erro_do_aviso_de_restaurar_e_dar_certo_apaga() {
+    let mut session = sessao_com_original();
+    session.app_mut().autosave_enabled = false;
+    session.key(CTRL, egui::Key::A);
+    session.type_text("UNSAVED_RECOVERY\n");
+    let primeira = textos(&session, "Alvo.md")[0].clone();
+    let pedido = restaurar_pedido(&session, &primeira);
+    session.app_mut().pending = Some(Pending::RestoreSnapshot(Box::new(pedido)));
+    session.app_mut().error = Some("Falhou da primeira vez.".into());
+    session.settle();
+    session.app_mut().after_note_saved();
+    assert!(
+        session.app().error.is_some(),
+        "o aviso aberto mantém o erro de antes"
+    );
+    // A ação que falhou deu certo: o erro velho não fica na tela.
+    click_label(&mut session, "Salvar e continuar");
+    session.wait_for(|app| app.pending.is_none());
+    assert_eq!(session.app().error, None);
+}
