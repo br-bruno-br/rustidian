@@ -28,10 +28,10 @@ Para cada item, o fluxo é o da `/orquestra`:
 | A8 | Vários cursores: "3 cursores" na barra de status; a 3ª ocorrência com outra cor (`UXS:10,37`, `UXD:57,119`) | editor | P | pendente |
 | A9 | Alt+Enter só nas sugestões do `[[`; barra de status repetida em cada painel; "N notas" some (`UXD:298`) | editor | P | pendente |
 | A10 | Limites do multicursor: Enter, ↑/↓ sem coluna, `[[` e pares, Ctrl+A/Z/B/I, IME, Ctrl+Alt+↑/↓ (`PLANO.md:118`) | editor | G | pendente |
-| A11 | `after_note_saved` apaga o erro de um diálogo aberto (`HISTORICO-NOTAS.md:122`) | app (`app.rs`) | P | pendente |
-| A12 | O aviso "a nota ainda tem este trecho" lê o arquivo salvo, não o editor (`HISTORICO-NOTAS.md:121`) | app | P | pendente |
+| A11 | `after_note_saved` apaga o erro de um diálogo aberto (`HISTORICO-NOTAS.md:122`) | app (`app.rs`) | P | feito |
+| A12 | O aviso "a nota ainda tem este trecho" lê o arquivo salvo, não o editor (`HISTORICO-NOTAS.md:121`) | app | P | feito |
 | A13 | Histórico: o ponto semeado sem cursor exato; galhos só valem depois de reabrir; o diálogo mostra só 60 trechos (`HISTORICO-NOTAS.md:176,181`) | app | M | pendente |
-| A14 | Acabamento do histórico: "1 dias", "5.0 min" e botões que parecem texto (`HISTORICO-NOTAS.md:125`) | app | P | pendente |
+| A14 | Acabamento do histórico: "1 dias", "5.0 min" e botões que parecem texto (`HISTORICO-NOTAS.md:125`) | app | P | feito |
 | A15 | O nome da nota muda de lugar com o painel direito aberto (`UXD:40`); conferir antes | app | P | pendente |
 | A16 | Busca: lupa e botão de limpar; marcar a nota aberta; "Apagar" perto da navegação (`UXS:80`, `UXD:93,190`) | busca | P | pendente |
 | A17 | Rodapé: "Nota" ambíguo e rodapé repetido; contraste do "Usar paleta" no Elpis Gold (`UXD:44,48,119,288,311`) | tema | P | pendente |
