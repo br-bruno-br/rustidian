@@ -43,6 +43,7 @@ mod query_leitura;
 mod recentes;
 mod substituir;
 mod tabela;
+mod tabela_formatar;
 mod tabela_quebra;
 mod tabela_setas;
 mod tarefas;
