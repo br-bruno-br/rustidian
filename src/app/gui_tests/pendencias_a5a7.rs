@@ -14,6 +14,8 @@ use std::sync::Arc;
 const MARCADORES_E_NUMEROS: &str =
     "- Primeiro marcador\n- Segundo marcador\n\n1. Primeiro número\n2. Segundo número\n";
 
+const FRONT_MATTER: &str = "---\ntags: [exemplo]\n---\n";
+
 impl Session {
     /// O layout do último quadro do editor e a posição dele na tela.
     fn layout_do_editor(&self) -> (Arc<egui::Galley>, egui::Pos2) {
@@ -78,6 +80,49 @@ fn a5_lista_numerada_tem_o_mesmo_recuo_do_marcador_na_pre_visualizacao_ao_vivo()
         (x_marcador - x_numero).abs() < 0.5,
         "o número ({x_numero}) começa no mesmo x do marcador ({x_marcador})"
     );
+}
+
+#[test]
+fn a6_o_front_matter_nao_aparece_na_leitura_nem_na_pre_visualizacao_ao_vivo() {
+    let nota = format!("{FRONT_MATTER}# Titulo\n\nCorpo da nota.\n");
+    // Leitura: só o painel de propriedades, nunca o `---` cru.
+    let mut session = Session::open_with(&[("Meta.md", nota.as_bytes())]);
+    session.open_note("Meta");
+    session.command("Reading view");
+    session.settle();
+    session.settle();
+    assert!(
+        session.has_label("Corpo da nota"),
+        "a leitura mostra o corpo"
+    );
+    assert!(
+        !session.has_label("---"),
+        "a leitura não mostra o `---` do front matter"
+    );
+    assert!(
+        !session.has_label("tags: [exemplo]"),
+        "a leitura não mostra o YAML cru"
+    );
+    // Ao vivo: o trecho do front matter fica transparente e sem largura.
+    let session = Session::ao_vivo("Meta", &nota);
+    let (galley, _) = session.layout_do_editor();
+    let ate = FRONT_MATTER.len();
+    let mut conferidas = 0;
+    for section in &galley.job.sections {
+        if section.byte_range.start.0 < ate {
+            conferidas += 1;
+            assert_eq!(
+                section.format.color,
+                egui::Color32::TRANSPARENT,
+                "o front matter está escondido ao vivo"
+            );
+            assert!(
+                section.format.font_id.size < 0.1,
+                "o front matter não ocupa largura ao vivo"
+            );
+        }
+    }
+    assert!(conferidas > 0, "o layout tem trechos do front matter");
 }
 
 #[test]
