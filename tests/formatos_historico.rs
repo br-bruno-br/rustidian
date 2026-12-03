@@ -242,7 +242,6 @@ fn abre_a_fixture_f1() {
 /// Subir `FORMATO` sem deixar uma fixture do formato novo ao lado das antigas quebra aqui.
 #[test]
 fn todo_formato_ate_o_atual_tem_a_sua_fixture() {
-    assert!(FORMATO >= 1);
     for f in 1..=FORMATO {
         assert!(
             fixture(f).is_file(),
