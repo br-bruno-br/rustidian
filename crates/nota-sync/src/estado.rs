@@ -36,6 +36,12 @@ const META_LOG_PROX: &str = "log_prox";
 /// Versão do formato deste banco (tabelas e JSON de cada valor). Sobe só quando uma versão
 /// antiga NÃO consegue mais ler o que a nova grava; mudança aditiva (campo novo com padrão,
 /// chave nova no `meta`) não sobe. Um banco sem a marca é o formato 1 (o de antes da marca).
+///
+/// Sobe, por exemplo, ao acrescentar uma variante a [`Intencao`] (versão antiga não lê o
+/// diário e para a sincronização toda), ou ao tirar/mudar o tipo de um campo. NÃO sobe ao
+/// acrescentar um campo com `#[serde(default)]` (versão antiga ignora o que não conhece).
+/// Quem lê banco antigo precisa de padrão para todo campo novo: `tests/formatos_sync.rs`
+/// abre fixtures dos formatos já lançados e quebra se isso for esquecido.
 pub const FORMATO_ESTADO: u64 = 1;
 /// Começo da mensagem de `ErroSync::Estado` quando o banco é de uma versão mais nova.
 /// (Variante própria quebraria os `match` exaustivos do app Android.)
