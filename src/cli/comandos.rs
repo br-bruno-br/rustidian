@@ -65,6 +65,7 @@ pub(super) fn executar(
         | Comando::Estado
         | Comando::HttpToken
         | Comando::Mcp
+        | Comando::Copias
         | Comando::Criar
         | Comando::Editar
         | Comando::Acrescentar => Err(Falha::Uso(
