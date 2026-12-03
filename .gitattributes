@@ -7,5 +7,6 @@ assets/icons/proof export-ignore
 docs/performance export-ignore
 experiments export-ignore
 
-# The format-lock fixtures are binary databases: never touch line endings.
+# Fixtures de formato (bancos redb e JSON do protocolo): byte a byte, sem conversao de fim de linha.
+tests/fixtures/formatos/** -text
 tests/fixtures/formatos/*.redb binary
