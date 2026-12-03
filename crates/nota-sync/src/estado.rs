@@ -13,7 +13,10 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use redb::{Database, ReadableDatabase, ReadableTable, ReadableTableMetadata, TableDefinition};
+use redb::{
+    Database, ReadOnlyDatabase, ReadableDatabase, ReadableTable, ReadableTableMetadata,
+    TableDefinition, TableError,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::erro::ErroSync;
@@ -26,9 +29,18 @@ const DIARIO: TableDefinition<u64, &[u8]> = TableDefinition::new("diario");
 const META: TableDefinition<&str, u64> = TableDefinition::new("meta");
 const LOG: TableDefinition<u64, &str> = TableDefinition::new("log");
 
+const META_FORMATO: &str = "formato";
 const META_SEQ: &str = "seq";
 const META_DIARIO_PROX: &str = "diario_prox";
 const META_LOG_PROX: &str = "log_prox";
+/// Versão do formato deste banco (tabelas e JSON de cada valor). Sobe só quando uma versão
+/// antiga NÃO consegue mais ler o que a nova grava; mudança aditiva (campo novo com padrão,
+/// chave nova no `meta`) não sobe. Um banco sem a marca é o formato 1 (o de antes da marca).
+pub const FORMATO_ESTADO: u64 = 1;
+/// Começo da mensagem de `ErroSync::Estado` quando o banco é de uma versão mais nova.
+/// (Variante própria quebraria os `match` exaustivos do app Android.)
+pub const AVISO_ESTADO_MAIS_NOVO: &str =
+    "o estado da sincronização foi gravado por uma versão mais nova do Rustidian (formato ";
 /// Quantas linhas de log ficam guardadas.
 const LOG_MAXIMO: u64 = 500;
 
@@ -103,21 +115,56 @@ fn json<T: Serialize>(v: &T) -> Result<Vec<u8>, ErroSync> {
 }
 
 impl Estado {
+    /// Abre (ou cria) o banco de estado.
+    ///
+    /// Banco gravado por uma versão mais nova (`formato` maior que [`FORMATO_ESTADO`]): devolve
+    /// `ErroSync::Estado` e **não escreve nada no arquivo**; quem chama deixa a sincronização
+    /// parada com o aviso (nunca apaga nem recria o banco por causa disso).
     pub fn abrir(arquivo: &Path) -> Result<Self, ErroSync> {
         if let Some(pai) = arquivo.parent() {
             std::fs::create_dir_all(pai).map_err(est)?;
         }
+        // Abrir um redb de verdade (`Database::create`) já regrava cabeçalho e alocador ao
+        // abrir e ao fechar. Por isso o formato é conferido antes, numa abertura só de
+        // leitura, que não mexe em byte nenhum. Se essa abertura falhar (arquivo novo, ou
+        // que precisa de reparo), segue para a abertura normal e confere de novo.
+        if arquivo.is_file()
+            && let Ok(somente_leitura) = ReadOnlyDatabase::open(arquivo)
+        {
+            Self::conferir_formato(&somente_leitura)?;
+        }
         let db = Database::create(arquivo).map_err(est)?;
+        Self::conferir_formato(&db)?;
         let w = db.begin_write().map_err(est)?;
         {
             w.open_table(BASE).map_err(est)?;
             w.open_table(REMOTO).map_err(est)?;
             w.open_table(DIARIO).map_err(est)?;
-            w.open_table(META).map_err(est)?;
+            let mut m = w.open_table(META).map_err(est)?;
+            // Marca o formato (banco novo, ou banco de antes da marca, que é o formato 1).
+            if m.get(META_FORMATO).map_err(est)?.is_none() {
+                m.insert(META_FORMATO, FORMATO_ESTADO).map_err(est)?;
+            }
             w.open_table(LOG).map_err(est)?;
         }
         w.commit().map_err(est)?;
         Ok(Self { db })
+    }
+
+    /// Lê a marca `formato` sem escrever. Sem tabela `meta` ou sem a chave: formato 1.
+    fn conferir_formato(db: &impl ReadableDatabase) -> Result<(), ErroSync> {
+        let r = db.begin_read().map_err(est)?;
+        let formato = match r.open_table(META) {
+            Ok(t) => t.get(META_FORMATO).map_err(est)?.map(|v| v.value()),
+            Err(TableError::TableDoesNotExist(_)) => None,
+            Err(e) => return Err(est(e)),
+        };
+        match formato {
+            Some(f) if f > FORMATO_ESTADO => Err(ErroSync::Estado(format!(
+                "{AVISO_ESTADO_MAIS_NOVO}{f}); atualize o programa"
+            ))),
+            _ => Ok(()),
+        }
     }
 
     pub fn seq(&self) -> Result<u64, ErroSync> {
@@ -373,6 +420,98 @@ mod testes {
         assert_eq!(e.diario().unwrap().len(), 1);
         assert_eq!(e.base().unwrap()["a"], entrada);
         assert!(!e.diario_vazio().unwrap());
+    }
+
+    fn bytes_de(p: &Path) -> Vec<u8> {
+        std::fs::read(p).unwrap()
+    }
+
+    /// Grava `formato = f` no banco como uma versão futura faria.
+    fn marcar_formato(p: &Path, f: u64) {
+        let e = Estado::abrir(p).unwrap();
+        let w = e.db.begin_write().unwrap();
+        {
+            let mut m = w.open_table(META).unwrap();
+            m.insert(META_FORMATO, f).unwrap();
+        }
+        w.commit().unwrap();
+    }
+
+    #[test]
+    fn banco_novo_recebe_a_marca_de_formato() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("s.redb");
+        let e = Estado::abrir(&p).unwrap();
+        let r = e.db.begin_read().unwrap();
+        let t = r.open_table(META).unwrap();
+        assert_eq!(
+            t.get(META_FORMATO).unwrap().unwrap().value(),
+            FORMATO_ESTADO
+        );
+    }
+
+    #[test]
+    fn banco_de_antes_da_marca_vira_formato_1_e_mantem_os_dados() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("s.redb");
+        {
+            let e = Estado::abrir(&p).unwrap();
+            e.guardar_remoto(&[item("a", 3)], 3).unwrap();
+            // Tira a marca: é como o banco gravado antes de ela existir.
+            let w = e.db.begin_write().unwrap();
+            {
+                let mut m = w.open_table(META).unwrap();
+                m.remove(META_FORMATO).unwrap();
+            }
+            w.commit().unwrap();
+        }
+        let e = Estado::abrir(&p).unwrap();
+        assert_eq!(e.seq().unwrap(), 3);
+        assert_eq!(e.remotos().unwrap()["a"].versao, 3);
+        let r = e.db.begin_read().unwrap();
+        let t = r.open_table(META).unwrap();
+        assert_eq!(t.get(META_FORMATO).unwrap().unwrap().value(), 1);
+    }
+
+    #[test]
+    fn formato_mais_novo_recusa_sem_escrever_nada() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("s.redb");
+        {
+            let e = Estado::abrir(&p).unwrap();
+            e.guardar_remoto(&[item("a", 3)], 3).unwrap();
+        }
+        marcar_formato(&p, 99);
+        let antes = bytes_de(&p);
+
+        let erro = match Estado::abrir(&p) {
+            Ok(_) => panic!("devia recusar um estado de formato mais novo"),
+            Err(e) => e,
+        };
+        let ErroSync::Estado(msg) = &erro else {
+            panic!("erro inesperado: {erro:?}");
+        };
+        assert_eq!(
+            msg,
+            "o estado da sincronização foi gravado por uma versão mais nova do Rustidian (formato 99); atualize o programa"
+        );
+        assert!(msg.starts_with(AVISO_ESTADO_MAIS_NOVO));
+        assert!(
+            bytes_de(&p) == antes,
+            "o arquivo não pode mudar nem um byte"
+        );
+
+        // Tentar de novo (a cada ciclo) também não escreve.
+        assert!(Estado::abrir(&p).is_err());
+        assert!(bytes_de(&p) == antes);
+    }
+
+    #[test]
+    fn formato_igual_ao_suportado_abre() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("s.redb");
+        marcar_formato(&p, FORMATO_ESTADO);
+        assert!(Estado::abrir(&p).is_ok());
     }
 
     #[test]
