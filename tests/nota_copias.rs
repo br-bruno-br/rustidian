@@ -228,12 +228,12 @@ fn uso_errado_do_comando_copias() {
 }
 
 #[test]
-fn o_servico_e_o_pareamento_copiam_os_bancos_antes_do_estado_da_sincronizacao() {
+fn o_servico_copia_os_bancos_antes_do_estado_da_sincronizacao() {
     let c = cenario();
     arquivo(&c.sync(), "sync de um build velho");
     arquivo(c.estado.join("build.txt").as_path(), "0.0.1+velho\n");
-    // `conectar` sem --servidor falha ao validar, mas só depois da cópia (antes do estado).
-    let saida = c.nota(&["conectar"]);
+    // Sem token o serviço desiste logo; a cópia vem antes de ele tocar no estado.
+    let saida = c.nota(&["servico"]);
     assert_ne!(saida.codigo, 0);
     let lista = copias::listar(&c.locais());
     assert_eq!(lista.len(), 1, "{}{}", saida.stdout, saida.stderr);
@@ -249,6 +249,6 @@ fn o_servico_e_o_pareamento_copiam_os_bancos_antes_do_estado_da_sincronizacao() 
         copias::BUILD
     );
     // Rodar de novo, no mesmo build, não copia mais.
-    c.nota(&["conectar"]);
+    c.nota(&["servico"]);
     assert_eq!(copias::listar(&c.locais()).len(), 1);
 }

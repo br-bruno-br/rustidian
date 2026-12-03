@@ -38,10 +38,12 @@ pub(super) fn executar(
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("NOTA_ESTADO").map(PathBuf::from))
         .filter(|pasta| !pasta.as_os_str().is_empty());
-    if matches!(comando, Comando::Conectar | Comando::Servico)
+    if comando == Comando::Servico
         && let Some(cofre) = cofre.as_deref()
     {
-        // O serviço (e o pareamento) abrem o sync.redb: se o build mudou, copia antes.
+        // O serviço abre o sync.redb a cada início (o systemd o reinicia a cada atualização): se o
+        // build mudou, copia antes. `conectar` não entra: ele só grava a config (e um `conectar`
+        // que falha não deixa nada na pasta de estado).
         super::copias::copiar_ao_abrir(cofre, pasta_de_estado.as_deref());
     }
     let estado = match Estado::para(cofre.as_deref(), pasta_de_estado.as_deref()) {
