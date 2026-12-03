@@ -58,7 +58,9 @@ const VERSOES: TableDefinition<(u32, u64), &[u8]> = TableDefinition::new("versoe
 const PEDACOS: TableDefinition<[u8; 32], &[u8]> = TableDefinition::new("pedacos");
 const REFS: TableDefinition<[u8; 32], u32> = TableDefinition::new("refs");
 
-const FORMATO: u8 = 1;
+/// A marca de formato do banco (tabela `meta`, chave `"formato"`). Só sobe de propósito, junto de
+/// uma migração e de uma fixture nova em `tests/fixtures/formatos/` (ver `tests/formatos_historico.rs`).
+pub const FORMATO: u8 = 1;
 
 type TVersoes<'t> = Table<'t, (u32, u64), &'static [u8]>;
 type TPedacos<'t> = Table<'t, [u8; 32], &'static [u8]>;
@@ -232,6 +234,42 @@ struct Mudancas<'a> {
     refazer: bool,
 }
 
+/// O erro para uma marca de formato que não é a desta versão: maior vira [`Erro::FormatoNovo`]
+/// (recusa sem estragar); menor ou ilegível segue como [`Erro::Corrompido`].
+fn erro_de_formato(f: &[u8]) -> Erro {
+    match f {
+        [achado] if *achado > FORMATO => Erro::FormatoNovo {
+            achado: *achado,
+            suportado: FORMATO,
+        },
+        _ => Erro::Corrompido(format!("formato {f:?} desconhecido")),
+    }
+}
+
+/// Espia a marca de formato com o banco aberto só para leitura. Se o arquivo não existe, não abre
+/// ou não tem a marca, não opina (a abertura normal decide e dá o seu próprio erro).
+fn recusar_formato_novo(caminho: &Path) -> Result<()> {
+    if !caminho.exists() {
+        return Ok(());
+    }
+    let Ok(db) = redb::ReadOnlyDatabase::open(caminho) else {
+        return Ok(());
+    };
+    let formato = (|| -> Option<Vec<u8>> {
+        let r = db.begin_read().ok()?;
+        let meta = r.open_table(META).ok()?;
+        let v = meta.get("formato").ok()??.value().to_vec();
+        Some(v)
+    })();
+    match formato {
+        Some(f) if f != [FORMATO] => match erro_de_formato(&f) {
+            e @ Erro::FormatoNovo { .. } => Err(e),
+            _ => Ok(()),
+        },
+        _ => Ok(()),
+    }
+}
+
 impl Historico {
     /// Abre (ou cria) o histórico com as opções e o codec padrão.
     pub fn abrir(caminho: &Path) -> Result<Historico> {
@@ -241,6 +279,9 @@ impl Historico {
     /// Abre (ou cria) o histórico com opções e codec à escolha. Um banco gravado com outro codec
     /// não abre: troque o codec por uma migração, não por engano.
     pub fn abrir_com(caminho: &Path, opc: Opcoes, codec: Box<dyn Codec>) -> Result<Historico> {
+        // Antes de qualquer abertura para escrita: um banco de formato mais novo é recusado sem ser
+        // tocado (nem o cabeçalho do arquivo é regravado).
+        recusar_formato_novo(caminho)?;
         let db = Database::create(caminho)?;
         let w = db.begin_write()?;
         {
@@ -250,7 +291,7 @@ impl Historico {
             match (codec_gravado, formato) {
                 (Some(c), Some(f)) => {
                     if f != [FORMATO] {
-                        return Err(Erro::Corrompido(format!("formato {f:?} desconhecido")));
+                        return Err(erro_de_formato(&f));
                     }
                     if c != codec.nome().as_bytes() {
                         return Err(Erro::Argumento(format!(

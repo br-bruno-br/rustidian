@@ -11,6 +11,9 @@ pub enum Erro {
     Codec(String),
     /// Os dados guardados não fazem sentido (registro truncado, pedaço faltando).
     Corrompido(String),
+    /// O banco foi gravado por uma versão mais nova do programa (marca de formato maior que a que
+    /// esta versão conhece). Nada foi lido nem alterado: o arquivo fica como estava.
+    FormatoNovo { achado: u8, suportado: u8 },
     /// A versão não passou na conferência blake3: o texto lido não é o que foi gravado.
     Integridade { nota: String, versao: u64 },
     /// A nota ou a versão pedida não existe (ou foi podada).
@@ -27,6 +30,10 @@ impl fmt::Display for Erro {
             Erro::Banco(m) => write!(f, "banco do histórico: {m}"),
             Erro::Codec(m) => write!(f, "compressão do histórico: {m}"),
             Erro::Corrompido(m) => write!(f, "histórico corrompido: {m}"),
+            Erro::FormatoNovo { achado, .. } => write!(
+                f,
+                "o histórico foi gravado por uma versão mais nova do Rustidian (formato {achado}); atualize o programa"
+            ),
             Erro::Integridade { nota, versao } => write!(
                 f,
                 "versão {versao} da nota {nota}: a impressão blake3 não confere"

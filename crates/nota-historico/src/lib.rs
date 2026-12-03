@@ -26,7 +26,7 @@ pub use escritor::{
     historico_do_trecho, normalizar,
 };
 pub use historico::{
-    ApagadoEmTodas, Durabilidade, Estatisticas, EstatisticasNota, Historico, Opcoes,
+    ApagadoEmTodas, Durabilidade, Estatisticas, EstatisticasNota, FORMATO, Historico, Opcoes,
     RelatorioCompactacao, RelatorioPoda,
 };
 pub use pedacos::ParametrosPedacos;
