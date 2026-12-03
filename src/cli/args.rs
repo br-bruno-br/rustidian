@@ -68,6 +68,14 @@ MCP local, por stdio (sem token: é um processo local, sobre --cofre ou NOTA_COF
                        --escrita (aí também criar, editar e acrescentar). Para o Claude Code desta
                        máquina: claude mcp add rustidian -- nota mcp --cofre <pasta> [--escrita]
 
+Cópias dos bancos (o histórico e o estado da sincronização, copiados quando o programa muda de versão):
+  copias               lista as cópias deste cofre: id, data (UTC), build de onde vieram, tamanho e
+                       arquivos; ficam as 3 mais novas, fora do cofre (--json; --estado muda a pasta)
+  copias restaurar <id>
+                       devolve os bancos dessa cópia (o começo do id basta), depois de guardar os
+                       atuais numa cópia \"antes-de-restaurar\". Recusa se algum banco estiver aberto:
+                       feche o Rustidian e o serviço do nota antes
+
 Opções:
   --cofre <pasta>      a pasta do cofre (ou a variável de ambiente NOTA_COFRE)
   --json               saída em JSON (uma lista; ler devolve um objeto)
@@ -87,6 +95,7 @@ Opções:
   --sem-foto           não lê nem grava a foto do índice (vale também no mcp)
   --verboso            mostra no stderr o que o índice fez (notas lidas e reaproveitadas)
   -h, --ajuda          esta ajuda
+  --version, -V        o build deste programa (versão e commit), como \"nota 0.1.6+abc123def456\"
 
 Saída: 0 deu certo; 1 nada encontrado, nota inexistente, nota que já existe (criar) ou falha do disco;
 2 uso errado (caminho recusado, texto grande demais); 3 conflito (editar com versão velha: nada foi gravado).
@@ -108,6 +117,7 @@ pub enum Comando {
     Estado,
     HttpToken,
     Mcp,
+    Copias,
     Criar,
     Editar,
     Acrescentar,
@@ -147,6 +157,7 @@ impl Comando {
             "estado" => Self::Estado,
             "http-token" => Self::HttpToken,
             "mcp" => Self::Mcp,
+            "copias" | "cópias" => Self::Copias,
             "criar" => Self::Criar,
             "editar" => Self::Editar,
             "acrescentar" => Self::Acrescentar,
@@ -273,6 +284,9 @@ pub fn interpretar(args: &[String]) -> Result<Pedido, String> {
     }
     if comando == Comando::Mcp {
         return mcp(texto, opcoes);
+    }
+    if comando == Comando::Copias {
+        return copias(texto, opcoes);
     }
     if opcoes.http.is_some() && comando != Comando::Servico {
         return Err("--http só vale para o comando servico.".into());
@@ -402,6 +416,42 @@ fn mcp(texto: String, opcoes: Opcoes) -> Result<Pedido, String> {
     }
     Ok(Pedido::Executar {
         comando: Comando::Mcp,
+        texto,
+        opcoes,
+    })
+}
+
+/// `nota copias` e `nota copias restaurar <id>`: só `--cofre`, `--estado` e `--json`.
+fn copias(texto: String, opcoes: Opcoes) -> Result<Pedido, String> {
+    let so_as_dele = Opcoes {
+        cofre: opcoes.cofre.clone(),
+        estado: opcoes.estado.clone(),
+        json: opcoes.json,
+        ..Opcoes::default()
+    };
+    if so_as_dele != opcoes {
+        return Err("O comando copias só aceita --cofre, --estado e --json.".into());
+    }
+    let mut palavras = texto.split_whitespace();
+    match (palavras.next(), palavras.next(), palavras.next()) {
+        (None, ..) => {}
+        (Some("restaurar"), Some(_), None) if !opcoes.json => {}
+        (Some("restaurar"), Some(_), None) => {
+            return Err("--json só vale para listar as cópias, não para restaurar.".into());
+        }
+        (Some("restaurar"), None, _) => {
+            return Err(
+                "O comando copias restaurar precisa do id da cópia (veja: nota copias).".into(),
+            );
+        }
+        _ => {
+            return Err(
+                "Use \"nota copias\" para listar ou \"nota copias restaurar <id>\".".into(),
+            );
+        }
+    }
+    Ok(Pedido::Executar {
+        comando: Comando::Copias,
         texto,
         opcoes,
     })

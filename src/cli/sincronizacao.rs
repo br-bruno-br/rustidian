@@ -38,6 +38,12 @@ pub(super) fn executar(
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("NOTA_ESTADO").map(PathBuf::from))
         .filter(|pasta| !pasta.as_os_str().is_empty());
+    if matches!(comando, Comando::Conectar | Comando::Servico)
+        && let Some(cofre) = cofre.as_deref()
+    {
+        // O serviço (e o pareamento) abrem o sync.redb: se o build mudou, copia antes.
+        super::copias::copiar_ao_abrir(cofre, pasta_de_estado.as_deref());
+    }
     let estado = match Estado::para(cofre.as_deref(), pasta_de_estado.as_deref()) {
         Ok(estado) => estado,
         Err(mensagem) => return uso_errado(&mensagem),

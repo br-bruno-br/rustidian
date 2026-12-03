@@ -58,6 +58,7 @@ mod args;
 mod comandos;
 mod conectar;
 pub mod controle;
+mod copias;
 pub mod entrada;
 pub mod escrita;
 pub mod estado;
@@ -131,6 +132,18 @@ pub fn executar_com(
     cofre_do_ambiente: Option<PathBuf>,
     contexto: &Contexto,
 ) -> Saida {
+    if let [unico] = args
+        && (unico == "--version" || unico == "-V")
+    {
+        return Saida {
+            stdout: format!(
+                "nota {}
+",
+                crate::copias::BUILD
+            ),
+            ..Saida::default()
+        };
+    }
     let (comando, texto, opcoes) = match interpretar(args) {
         Ok(Pedido::Ajuda) => {
             return Saida {
@@ -145,6 +158,9 @@ pub fn executar_com(
         }) => (comando, texto, opcoes),
         Err(mensagem) => return uso_errado(&mensagem),
     };
+    if comando == Comando::Copias {
+        return copias::executar(&texto, &opcoes, cofre_do_ambiente);
+    }
     if comando.e_de_sincronizacao() {
         return sincronizacao::executar(comando, &texto, &opcoes, cofre_do_ambiente, contexto);
     }
