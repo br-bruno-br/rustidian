@@ -709,6 +709,7 @@ impl NotesApp {
             cancelled: cancelled.clone(),
         });
         let ctx = self.ctx.clone();
+        let opening = self.loading_root.is_some();
         let document = self
             .loading_root
             .is_some()
@@ -724,6 +725,14 @@ impl NotesApp {
             .name("rustidian-index".into())
             .spawn(move || {
                 let prepare = || -> Result<_, String> {
+                    if opening {
+                        // Se este build é outro que o da última abertura, copia os bancos do cofre
+                        // (histórico e sync) ANTES de entregar o cofre: o histórico e a sincronização
+                        // só abrem os bancos depois que `self.vault` existe. Falha só avisa no stderr.
+                        rustidian::copias::conferir_ao_abrir(
+                            rustidian::copias::Locais::do_sistema(&root).as_ref(),
+                        );
+                    }
                     let vault =
                         Vault::open_cancellable(&root, || cancelled.load(Ordering::Relaxed))?;
                     if let Some(path) = &document {

@@ -1195,3 +1195,73 @@ fn a35_capturas() {
         gravar_print_h2(&mut session, &pasta, &format!("{largura}x{altura}.png"));
     }
 }
+
+/// A cópia dos bancos ao trocar de build acontece ANTES de o cofre ser entregue ao app, e é só
+/// depois da entrega que o histórico (e a sincronização) abrem os bancos. A prova: o arquivo
+/// copiado tem os bytes de antes de qualquer abertura (abrir o `redb` já regrava o cabeçalho).
+#[test]
+fn trocar_de_build_copia_os_bancos_antes_do_historico_abrir() {
+    isolate_user_state();
+    let folder = tempfile::tempdir().expect("cofre temporário");
+    let root = folder.path().to_path_buf();
+    std::fs::write(root.join("Home.md"), "# Home\n").unwrap();
+    let banco = rustidian::historico_fundo::arquivo_do_cofre(&root);
+    std::fs::create_dir_all(banco.parent().unwrap()).unwrap();
+    {
+        let mut h = nota_historico::Historico::abrir(&banco).unwrap();
+        h.gravar(
+            &nota_historico::NotaId::novo("Home.md"),
+            "# Home\n",
+            SystemTime::now(),
+            Origem::Editor,
+        )
+        .unwrap();
+        h.persistir().unwrap();
+    }
+    let bytes_do_banco = std::fs::read(&banco).unwrap();
+    // O sync.redb deste cofre (o conteúdo não importa: a cópia não abre o arquivo).
+    let sync = rustidian::paths::state_file(&root, "sync", "redb").unwrap();
+    std::fs::create_dir_all(sync.parent().unwrap()).unwrap();
+    std::fs::write(&sync, b"sync do build velho").unwrap();
+    // O último build que abriu este cofre foi outro.
+    let marcador = rustidian::paths::state_file(&root, "build", "txt").unwrap();
+    std::fs::create_dir_all(marcador.parent().unwrap()).unwrap();
+    std::fs::write(&marcador, "0.0.1+velho\n").unwrap();
+
+    let locais = rustidian::copias::Locais::do_sistema(&root).unwrap();
+    assert!(rustidian::copias::listar(&locais).is_empty());
+
+    let harness = Harness::builder()
+        .with_size(egui::vec2(1280.0, 800.0))
+        .allow_missing_glyphs()
+        .with_accessibility_check(false)
+        .build_eframe({
+            let root = root.clone();
+            move |cc| NotesApp::new(cc, &root, Instant::now(), None)
+        });
+    let mut session = Session { folder, harness };
+    session.wait_for(|app| app.vault.is_some() && app.loading.is_none());
+
+    let copias = rustidian::copias::listar(&locais);
+    assert_eq!(copias.len(), 1, "uma cópia, feita na abertura do cofre");
+    assert_eq!(copias[0].build, "0.0.1+velho");
+    assert_eq!(copias[0].arquivos, ["historico.redb", "sync.redb"]);
+    assert_eq!(
+        std::fs::read(copias[0].pasta.join("historico.redb")).unwrap(),
+        bytes_do_banco,
+        "o banco foi copiado antes de o histórico abri-lo"
+    );
+    assert_eq!(
+        std::fs::read(copias[0].pasta.join("sync.redb")).unwrap(),
+        b"sync do build velho"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&marcador).unwrap().trim(),
+        rustidian::copias::BUILD
+    );
+    // Reabrir com o mesmo build não copia de novo.
+    assert_eq!(
+        rustidian::copias::conferir_ao_abrir(Some(&locais)),
+        rustidian::copias::Desfecho::Igual
+    );
+}
