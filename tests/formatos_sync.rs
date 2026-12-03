@@ -10,10 +10,18 @@
 
 use std::fmt::Debug;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
+use nota_cripto::ChaveCofre;
 use nota_sync::estado::{Estado, FaseEnvio, Intencao};
 use nota_sync::motor::EntradaBase;
 use nota_sync::protocolo::{Conflito409, ItemRemoto, Mudancas, PedidoPublicar, RespostaPublicar};
+use nota_sync::{Opcoes, RemotoMemoria};
+use redb::{Database, TableDefinition};
+use rustidian::sync::gate::SaveGate;
+use rustidian::sync::runner::{SyncRunner, Timing};
+use rustidian::sync::status::Phase;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -210,6 +218,78 @@ fn estado_f1_marcado_abre_e_mantem_tudo() {
     drop(e);
     let e = Estado::abrir(&arq).unwrap();
     assert_eq!(e.log().unwrap().len(), 4);
+}
+
+// ------------------------------------------------ estado de uma versão mais nova (no app)
+
+/// Grava `formato = 99` no `meta` como uma versão futura faria. Os nomes da tabela e da chave
+/// fazem parte do contrato do arquivo: se mudarem, versões antigas não acham a marca.
+fn gravar_formato_futuro(arquivo: &Path) {
+    const META: TableDefinition<&str, u64> = TableDefinition::new("meta");
+    let db = Database::create(arquivo).unwrap();
+    let w = db.begin_write().unwrap();
+    {
+        let mut m = w.open_table(META).unwrap();
+        m.insert("formato", 99).unwrap();
+    }
+    w.commit().unwrap();
+}
+
+/// O que o app (e o `nota servico`, que usa o mesmo `SyncRunner`) faz quando o `sync.redb` é de
+/// uma versão mais nova: a sincronização para com um aviso, e o banco e o cofre ficam como estão.
+/// Nada de apagar nem recriar o estado (isso faria o aparelho ressincronizar tudo do zero).
+#[test]
+fn app_com_estado_de_versao_mais_nova_para_com_aviso_e_nao_mexe_em_nada() {
+    let cofre = tempfile::tempdir().unwrap();
+    std::fs::write(cofre.path().join("nota.md"), "minha nota").unwrap();
+    let estado = tempfile::tempdir().unwrap();
+    let arquivo = estado.path().join("sync.redb");
+    {
+        // O estado de antes (com dados) e depois a marca de uma versão futura.
+        let e = Estado::abrir(&arquivo).unwrap();
+        preencher(&e);
+    }
+    gravar_formato_futuro(&arquivo);
+    let antes = std::fs::read(&arquivo).unwrap();
+
+    let runner = SyncRunner::start(
+        Opcoes {
+            cofre: cofre.path().to_path_buf(),
+            estado: arquivo.clone(),
+            aparelho: "pc".into(),
+        },
+        ChaveCofre::nova(),
+        RemotoMemoria::novo(),
+        Arc::new(SaveGate::default()),
+        Timing::default(),
+        || {},
+    );
+    let limite = Instant::now() + Duration::from_secs(20);
+    let status = loop {
+        let s = runner.status();
+        if s.phase == Phase::Failed || Instant::now() > limite {
+            break s;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    runner.stop(Duration::from_secs(5));
+
+    assert_eq!(status.phase, Phase::Failed);
+    let erro = status.error.expect("a tela precisa do motivo");
+    assert!(
+        erro.contains(
+            "o estado da sincronização foi gravado por uma versão mais nova do Rustidian (formato 99); atualize o programa"
+        ),
+        "{erro}"
+    );
+    assert!(
+        std::fs::read(&arquivo).unwrap() == antes,
+        "sync.redb intacto"
+    );
+    assert_eq!(
+        std::fs::read_to_string(cofre.path().join("nota.md")).unwrap(),
+        "minha nota"
+    );
 }
 
 // ---------------------------------------------------------------- protocolo (JSON no fio)
