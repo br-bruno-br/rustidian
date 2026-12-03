@@ -6,6 +6,7 @@ use std::{
 };
 
 fn main() -> io::Result<()> {
+    emit_build_id();
     const FONT_BYTES: u64 = 11_020_136;
     const PART_BYTES: u64 = 512 * 1024;
     let root =
@@ -34,4 +35,19 @@ fn main() -> io::Result<()> {
         }
     }
     output.flush()
+}
+
+/// `RUSTIDIAN_BUILD` = `<version>+<12 first chars of GITHUB_SHA>` on CI, `<version>+local` anywhere
+/// else. The app compares it with the last build that opened a vault to copy the databases before
+/// a new version touches them (see `src/copias.rs`). No `git` here: the CI hands the commit over.
+fn emit_build_id() {
+    println!("cargo:rerun-if-env-changed=GITHUB_SHA");
+    let version = env::var("CARGO_PKG_VERSION").expect("Cargo sets the package version");
+    let suffix = match env::var("GITHUB_SHA") {
+        Ok(sha) if sha.len() >= 12 && sha.bytes().all(|byte| byte.is_ascii_hexdigit()) => {
+            sha[..12].to_ascii_lowercase()
+        }
+        _ => "local".to_owned(),
+    };
+    println!("cargo:rustc-env=RUSTIDIAN_BUILD={version}+{suffix}");
 }

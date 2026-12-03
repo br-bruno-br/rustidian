@@ -138,7 +138,7 @@ fn main() -> eframe::Result {
         .as_deref()
         .is_some_and(|arg| arg == "--version" || arg == "-V")
     {
-        println!("{} {}", rustidian::APP_NAME, env!("CARGO_PKG_VERSION"));
+        println!("{} {}", rustidian::APP_NAME, rustidian::copias::BUILD);
         return Ok(());
     }
     if first
