@@ -6,3 +6,6 @@ assets/icons/artwork export-ignore
 assets/icons/proof export-ignore
 docs/performance export-ignore
 experiments export-ignore
+
+# Fixtures de formato (sync.redb e JSON do protocolo): byte a byte, sem conversao de fim de linha.
+tests/fixtures/formatos/** -text

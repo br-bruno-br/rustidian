@@ -1,0 +1,20 @@
+{
+  "itens": [
+    {
+      "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "versao": 3,
+      "hash_blob": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+      "apagado": false,
+      "seq": 5
+    },
+    {
+      "id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "versao": 2,
+      "hash_blob": null,
+      "apagado": true,
+      "seq": 6
+    }
+  ],
+  "seq": 6,
+  "mais": true
+}
