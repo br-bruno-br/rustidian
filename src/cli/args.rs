@@ -37,7 +37,9 @@ Sincronização (o aparelho headless; a chave do cofre só fica na memória do s
   servico              o processo de longa duração (systemd): sobe trancado, destrava pelo canal local,
                        sincroniza e vigia a pasta; sai limpo com SIGTERM ou Ctrl+C.
                        O token vem de $CREDENTIALS_DIRECTORY/nota-token (LoadCredentialEncrypted=
-                       nota-token no unit) ou, para teste, de --token-arquivo
+                       nota-token no unit) ou, para teste, de --token-arquivo. Se o systemd também
+                       entrega a credencial nota-frase (a frase-senha cifrada com systemd-creds), o
+                       serviço destrava sozinho ao subir; frase errada: segue trancado e avisa no log
   destravar            lê a frase-senha do stdin e a manda ao serviço, que guarda a chave na memória
   trancar              o serviço esquece a chave e para de sincronizar
   estado               trancado ou destravado, último ciclo, erros, conflitos e número de notas (--json)
