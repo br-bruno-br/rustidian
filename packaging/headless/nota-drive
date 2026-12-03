@@ -1,0 +1,64 @@
+#!/usr/bin/env bash
+# nota-drive: copia SO DE IDA das notas .md do cofre para uma pasta legivel do Google Drive.
+#
+# Roda como o usuario do cofre (replay), pelo nota-drive.timer (a cada 15 min), com o `rclone`
+# ja configurado (remoto `gdrive:`). Espelha o cofre com `rclone sync`, SEM a pasta .rustidian/
+# e SEM os temporarios .nota-*.tmp. O que o sync apagaria ou trocaria no Drive vai para
+# <PASTA>-apagadas/<AAAA-MM-DD> (--backup-dir), nunca some de vez.
+#
+# Protecoes contra espelhar um cofre apagado e esvaziar o Drive:
+#   - recusa rodar se o cofre nao existir ou nao tiver nenhum arquivo .md;
+#   - --max-delete 50: se o sync quiser apagar mais de 50 arquivos de uma vez, o rclone para.
+#
+# Variaveis (as padrao valem no HP):
+#   DRIVE_COFRE    o cofre                       (/home/replay/cofre)
+#   DRIVE_REMOTO   o remoto do rclone            (gdrive)
+#   DRIVE_PASTA    a pasta no Drive              (Rustidian-notas)
+#   DRIVE_RCLONE   o comando rclone              (rclone)
+#   DRIVE_MAX_APAGAR  limite de exclusoes        (50)
+set -euo pipefail
+
+COFRE="${DRIVE_COFRE:-/home/replay/cofre}"
+REMOTO="${DRIVE_REMOTO:-gdrive}"
+PASTA="${DRIVE_PASTA:-Rustidian-notas}"
+RCLONE="${DRIVE_RCLONE:-rclone}"
+MAX_APAGAR="${DRIVE_MAX_APAGAR:-50}"
+
+log() { printf 'nota-drive: %s\n' "$*"; }
+
+if [ -z "$PASTA" ] || [[ "$PASTA" == */ ]] || [[ "$PASTA" == /* ]]; then
+  log "ERRO: DRIVE_PASTA invalida (\"$PASTA\"): use um nome de pasta sem barra no comeco nem no fim."
+  exit 2
+fi
+if [ ! -d "$COFRE" ]; then
+  log "ERRO: o cofre \"$COFRE\" nao existe; nada foi copiado."
+  exit 1
+fi
+# Ha pelo menos uma nota .md fora das pastas ocultas (.rustidian, .trash, .obsidian)?
+if [ -z "$(find "$COFRE" \( -name '.*' -prune \) -o -type f -name '*.md' -print -quit 2>/dev/null)" ]; then
+  log "ERRO: o cofre \"$COFRE\" nao tem nenhuma nota .md; recuso copiar para nao esvaziar o Drive."
+  exit 1
+fi
+
+HOJE="$(date +%Y-%m-%d)"
+DESTINO="$REMOTO:$PASTA"
+APAGADAS="$REMOTO:$PASTA-apagadas/$HOJE"
+
+set +e
+"$RCLONE" sync "$COFRE" "$DESTINO" \
+  --exclude '.rustidian/**' \
+  --exclude '.nota-*.tmp' \
+  --backup-dir "$APAGADAS" \
+  --max-delete "$MAX_APAGAR" \
+  --fast-list \
+  --stats 0 \
+  --log-level NOTICE
+codigo=$?
+set -e
+
+case "$codigo" in
+  0) ;;
+  7) log "ERRO: o sync quis apagar mais de $MAX_APAGAR arquivos do Drive e o rclone parou; confira o cofre e a pasta $DESTINO." ;;
+  *) log "ERRO: o rclone saiu com codigo $codigo." ;;
+esac
+exit "$codigo"

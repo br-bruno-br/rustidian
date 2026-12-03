@@ -1,0 +1,30 @@
+# Copia as notas .md do cofre para o Google Drive (veja nota-drive e INSTALAR.md).
+# Copie para /etc/systemd/system/nota-drive.service. Quem dispara e o nota-drive.timer.
+[Unit]
+Description=Copia as notas do cofre para o Google Drive (so de ida, com rclone)
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=replay
+# Troque o nome da pasta do Drive aqui, se quiser outro (o remoto `gdrive:` ja esta no rclone do replay).
+Environment=DRIVE_COFRE=/home/replay/cofre
+Environment=DRIVE_REMOTO=gdrive
+Environment=DRIVE_PASTA=Rustidian-notas
+ExecStart=/usr/local/bin/nota-drive
+TimeoutStartSec=30min
+Nice=10
+IOSchedulingClass=idle
+# So le o cofre e escreve o cache do rclone; o resto do disco e so leitura.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=-/home/replay/.cache/rclone -/home/replay/.config/rclone
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
