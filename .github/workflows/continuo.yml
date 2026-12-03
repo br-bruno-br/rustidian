@@ -45,6 +45,8 @@ jobs:
           done
       - name: Teste do atualizador
         run: bash packaging/headless/testes/testar-atualizador.sh
+      - name: Teste da copia para o Drive
+        run: bash packaging/headless/testes/testar-drive.sh
 
   publicar:
     # So um push em main (nao pull request, nem fork) que passou no "Rust checks".
