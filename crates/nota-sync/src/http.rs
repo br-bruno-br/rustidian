@@ -8,6 +8,9 @@
 //!   redirecionamento é desligado (o token não vai para outro lugar) e o proxy do ambiente é
 //!   ignorado.
 //! - **Tempos limite:** 10 s para conectar e 120 s no total por chamada.
+//! - **Identificação:** `User-Agent: nota-sync/<versão do crate>` (mais o programa, se o app
+//!   disser qual) e `x-nota-versao: <protocolo>` em toda requisição. Só informativos, para
+//!   diagnóstico: nenhum lado recusa conexão por causa deles.
 
 use std::fmt;
 use std::time::Duration;
@@ -15,8 +18,8 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 use crate::protocolo::{
-    BLOB_MAXIMO, CABECALHO_HASH, CHAVE_MAXIMA, Conflito409, Mudancas, PedidoPublicar,
-    RespostaPublicar, hex64, sha256_hex,
+    BLOB_MAXIMO, CABECALHO_HASH, CABECALHO_VERSAO, CHAVE_MAXIMA, Conflito409, Mudancas,
+    PedidoPublicar, RespostaPublicar, VERSAO_PROTOCOLO, hex64, sha256_hex,
 };
 use crate::remoto::{EnvioChave, ErroRemoto, Remoto};
 
@@ -95,6 +98,18 @@ impl RemotoHttp {
         Self::com_tempos(config, Duration::from_secs(10), Duration::from_secs(120))
     }
 
+    /// Como `novo`, acrescentando ao `User-Agent` o programa que usa o cliente (por exemplo
+    /// `rustidian/0.1.6`), para o servidor saber, no diagnóstico, que versão do app fala com ele.
+    pub fn novo_com_programa(config: &Config, programa: &str) -> Result<Self, String> {
+        config.validar()?;
+        Self::construir(
+            config,
+            Duration::from_secs(10),
+            Duration::from_secs(120),
+            programa,
+        )
+    }
+
     /// Como `novo`, com tempos escolhidos (os testes usam tempos curtos).
     pub fn com_tempos(
         config: &Config,
@@ -102,13 +117,28 @@ impl RemotoHttp {
         total: Duration,
     ) -> Result<Self, String> {
         config.validar()?;
+        Self::construir(config, conectar, total, "")
+    }
+
+    fn construir(
+        config: &Config,
+        conectar: Duration,
+        total: Duration,
+        programa: &str,
+    ) -> Result<Self, String> {
+        let programa = programa.trim();
+        let mut agente = format!("nota-sync/{}", env!("CARGO_PKG_VERSION"));
+        if !programa.is_empty() && !programa.chars().any(|c| c.is_control()) {
+            agente.push(' ');
+            agente.push_str(programa);
+        }
         let agent: ureq::Agent = ureq::Agent::config_builder()
             .http_status_as_error(false)
             .max_redirects(0)
             .proxy(None)
             .timeout_connect(Some(conectar))
             .timeout_global(Some(total))
-            .user_agent("nota-sync")
+            .user_agent(agente)
             .build()
             .into();
         Ok(Self {
@@ -155,6 +185,7 @@ impl Remoto for RemotoHttp {
             .agent
             .get(self.url("/v1/chave"))
             .header("Authorization", &self.autorizacao)
+            .header(CABECALHO_VERSAO, VERSAO_PROTOCOLO)
             .call()
             .map_err(Self::rede)?;
         let status = resp.status().as_u16();
@@ -179,6 +210,7 @@ impl Remoto for RemotoHttp {
             .agent
             .put(self.url("/v1/chave"))
             .header("Authorization", &self.autorizacao)
+            .header(CABECALHO_VERSAO, VERSAO_PROTOCOLO)
             .content_type("application/octet-stream")
             .send(bytes)
             .map_err(Self::rede)?;
@@ -196,6 +228,7 @@ impl Remoto for RemotoHttp {
             .agent
             .get(self.url(&format!("/v1/mudancas?desde={desde}")))
             .header("Authorization", &self.autorizacao)
+            .header(CABECALHO_VERSAO, VERSAO_PROTOCOLO)
             .call()
             .map_err(Self::rede)?;
         let status = resp.status().as_u16();
@@ -215,6 +248,7 @@ impl Remoto for RemotoHttp {
             .agent
             .get(self.url(&format!("/v1/blob/{hash}")))
             .header("Authorization", &self.autorizacao)
+            .header(CABECALHO_VERSAO, VERSAO_PROTOCOLO)
             .call()
             .map_err(Self::rede)?;
         let status = resp.status().as_u16();
@@ -231,6 +265,7 @@ impl Remoto for RemotoHttp {
             .agent
             .put(self.url("/v1/blob"))
             .header("Authorization", &self.autorizacao)
+            .header(CABECALHO_VERSAO, VERSAO_PROTOCOLO)
             .header(CABECALHO_HASH, &hash)
             .content_type("application/octet-stream")
             .send(bytes)
@@ -274,6 +309,7 @@ impl Remoto for RemotoHttp {
             .agent
             .post(self.url(&format!("/v1/item/{id}")))
             .header("Authorization", &self.autorizacao)
+            .header(CABECALHO_VERSAO, VERSAO_PROTOCOLO)
             .content_type("application/json")
             .send(&json[..])
             .map_err(Self::rede)?;

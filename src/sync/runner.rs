@@ -388,11 +388,15 @@ pub fn start_for_vault(
         return Err("Este cofre não está conectado a um servidor de sincronização.".into());
     }
     let (key, token) = load_secrets(store, vault)?;
-    let remote = RemotoHttp::novo(&Config {
-        servidor: config.server.clone(),
-        token,
-        aparelho: config.device.clone(),
-    })?;
+    // The version goes in the `User-Agent` (informational, for diagnosing mixed versions).
+    let remote = RemotoHttp::novo_com_programa(
+        &Config {
+            servidor: config.server.clone(),
+            token,
+            aparelho: config.device.clone(),
+        },
+        concat!("rustidian/", env!("CARGO_PKG_VERSION")),
+    )?;
     if let Some(parent) = files.database.parent() {
         std::fs::create_dir_all(parent).map_err(|e| {
             format!("Não foi possível criar a pasta de estado da sincronização: {e}")
