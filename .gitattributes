@@ -6,3 +6,6 @@ assets/icons/artwork export-ignore
 assets/icons/proof export-ignore
 docs/performance export-ignore
 experiments export-ignore
+
+# The format-lock fixtures are binary databases: never touch line endings.
+tests/fixtures/formatos/*.redb binary
