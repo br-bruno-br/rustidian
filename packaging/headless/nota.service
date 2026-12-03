@@ -86,6 +86,14 @@ User=USUARIO
 # serviço). O `nota servico` lê dali; nenhum token em claro fica no disco.
 LoadCredentialEncrypted=nota-token:/etc/credstore.encrypted/nota-token
 
+# A frase-senha do cofre, também cifrada com `systemd-creds` neste computador: o serviço a lê de
+# $CREDENTIALS_DIRECTORY/nota-frase ao subir e se destrava sozinho (depois de cada atualização ou
+# reinício), sem ninguém digitar. Frase errada: o serviço segue de pé e TRANCADO e diz o motivo no
+# journal (nada de laço de reinício). O ARQUIVO É OBRIGATÓRIO: a doc do systemd 255 não promete
+# ignorar um arquivo ausente, então trate que sem ele o serviço não sobe (crie-o ANTES de
+# `systemctl enable --now`; veja INSTALAR.md). Quem não quer destravar sozinho apaga esta linha.
+LoadCredentialEncrypted=nota-frase:/etc/credstore.encrypted/nota-frase
+
 # A pasta de estado (sync.json, sync.redb, controle.json): /var/lib/nota, dono USUARIO, modo 0700.
 # O `nota destravar`/`estado`/`trancar` rodam como USUARIO e usam a mesma pasta com --estado.
 StateDirectory=nota

@@ -33,6 +33,44 @@ use super::token::{OrigemToken, TokenServico};
 /// Quanto esperar o ciclo em andamento ao trancar ou sair.
 const ESPERA_AO_PARAR: Duration = Duration::from_secs(5);
 
+/// O nome da credencial do systemd com a frase-senha do cofre (`LoadCredentialEncrypted=nota-frase:...`).
+pub const NOME_DA_FRASE: &str = "nota-frase";
+
+/// As esperas entre as tentativas de destravar pela credencial quando o erro pode passar sozinho
+/// (servidor ou rede ainda fora do ar logo depois do boot): 5, 10, 20, 40 s e depois 60 s, até
+/// uns 10 minutos no total. Frase errada não repete.
+const ESPERAS_DA_CREDENCIAL: [Duration; 14] = [
+    Duration::from_secs(5),
+    Duration::from_secs(10),
+    Duration::from_secs(20),
+    Duration::from_secs(40),
+    Duration::from_secs(60),
+    Duration::from_secs(60),
+    Duration::from_secs(60),
+    Duration::from_secs(60),
+    Duration::from_secs(60),
+    Duration::from_secs(60),
+    Duration::from_secs(60),
+    Duration::from_secs(60),
+    Duration::from_secs(60),
+    Duration::from_secs(60),
+];
+
+/// Como terminou uma tentativa de destravar pela credencial `nota-frase`.
+#[derive(Debug, PartialEq, Eq)]
+pub enum PorCredencial {
+    /// Não há credencial `nota-frase` (nem pasta de credenciais): o serviço segue como sempre.
+    Ausente,
+    /// Alguém (o `nota destravar`) já tinha destravado: nada a fazer.
+    JaDestravado,
+    /// A credencial abriu a chave e a sync está ligada.
+    Destravado,
+    /// Não adianta repetir: frase errada ou vazia, token recusado, chave estragada. Segue trancado.
+    Recusado(String),
+    /// Falhou por algo que pode passar (servidor fora do ar, disco): tenta de novo.
+    Falhou(String),
+}
+
 /// O que `nota estado` mostra (e o que o canal de controle devolve em JSON).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EstadoServico {
@@ -188,6 +226,59 @@ impl Servico {
         Ok(())
     }
 
+    /// Uma tentativa de destravar com a credencial `nota-frase` de `pasta` (o
+    /// `$CREDENTIALS_DIRECTORY` do systemd). Usa o mesmo [`Servico::destravar`] do canal de
+    /// controle (mesma Argon2id, mesmo desembrulho), só que SEM o freio do canal: o serviço não
+    /// repete frase errada. A frase só existe aqui por um instante: o texto lido é sobrescrito
+    /// antes de sair, e nada daqui a mostra nem a grava.
+    pub fn destravar_pela_credencial(&self, pasta: Option<&Path>) -> PorCredencial {
+        let Some(pasta) = pasta.filter(|pasta| !pasta.as_os_str().is_empty()) else {
+            return PorCredencial::Ausente;
+        };
+        let arquivo = pasta.join(NOME_DA_FRASE);
+        let bytes = match std::fs::read(&arquivo) {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return PorCredencial::Ausente,
+            Err(e) => {
+                return PorCredencial::Falhou(format!(
+                    "não foi possível ler a credencial \"{}\": {e}",
+                    arquivo.display()
+                ));
+            }
+        };
+        let mut frase = match String::from_utf8(bytes) {
+            Ok(frase) => frase,
+            Err(e) => {
+                let mut bytes = e.into_bytes();
+                bytes.fill(0);
+                std::hint::black_box(&bytes);
+                return PorCredencial::Recusado(format!(
+                    "a credencial \"{}\" não é texto UTF-8",
+                    arquivo.display()
+                ));
+            }
+        };
+        // Como `frase_do_stdin`: o fim de linha não faz parte da frase.
+        while frase.ends_with(['\n', '\r']) {
+            frase.pop();
+        }
+        if frase.is_empty() {
+            return PorCredencial::Recusado(format!(
+                "a credencial \"{}\" está vazia",
+                arquivo.display()
+            ));
+        }
+        let resultado = self.destravar(&frase);
+        super::entrada::apagar(frase);
+        match resultado {
+            Ok(()) => PorCredencial::Destravado,
+            Err(e @ (ConnectError::Server(_) | ConnectError::Local(_))) => {
+                PorCredencial::Falhou(e.to_string())
+            }
+            Err(e) => PorCredencial::Recusado(e.to_string()),
+        }
+    }
+
     /// Tranca: derruba a sync e esquece K. Trancado já: não faz nada.
     pub fn trancar(&self) {
         let _transicao = self
@@ -326,6 +417,62 @@ fn conta(raiz: &Path, caminho: &Path) -> bool {
         .any(|parte| parte.as_os_str().to_string_lossy().starts_with('.'))
 }
 
+/// Destrava com a credencial `nota-frase`, se houver, tentando de novo (com `esperas` entre as
+/// tentativas) enquanto o erro puder passar sozinho e `parar` não vier. Escreve no stderr (o
+/// journald): "destravado pela credencial" ou o motivo, nunca a frase. Frase errada ou recusada
+/// termina na hora e o serviço fica trancado, sem sair (sem laço de reinício do systemd).
+pub fn destravar_ao_subir(
+    servico: &Servico,
+    pasta: Option<&Path>,
+    parar: &AtomicBool,
+    esperas: &[Duration],
+) -> PorCredencial {
+    let mut tentativa = 0usize;
+    loop {
+        if servico.destravado() {
+            return PorCredencial::JaDestravado;
+        }
+        let resultado = servico.destravar_pela_credencial(pasta);
+        match &resultado {
+            PorCredencial::Ausente | PorCredencial::JaDestravado => return resultado,
+            PorCredencial::Destravado => {
+                eprintln!("nota servico: destravado pela credencial {NOME_DA_FRASE}.");
+                return resultado;
+            }
+            PorCredencial::Recusado(motivo) => {
+                eprintln!(
+                    "nota servico: a credencial {NOME_DA_FRASE} não destravou ({motivo}); o serviço segue TRANCADO (use \"nota destravar\")."
+                );
+                return resultado;
+            }
+            PorCredencial::Falhou(motivo) => {
+                let Some(&espera) = esperas.get(tentativa) else {
+                    eprintln!(
+                        "nota servico: a credencial {NOME_DA_FRASE} não destravou ({motivo}); desisti depois de {} tentativas e o serviço segue TRANCADO (use \"nota destravar\").",
+                        tentativa + 1
+                    );
+                    return resultado;
+                };
+                eprintln!(
+                    "nota servico: a credencial {NOME_DA_FRASE} ainda não destravou ({motivo}); tento de novo em {} s.",
+                    espera.as_secs()
+                );
+                tentativa += 1;
+                let fim = std::time::Instant::now() + espera;
+                while std::time::Instant::now() < fim {
+                    if parar.load(Ordering::Relaxed) {
+                        return resultado;
+                    }
+                    std::thread::sleep(Duration::from_millis(100).min(espera));
+                }
+                if parar.load(Ordering::Relaxed) {
+                    return resultado;
+                }
+            }
+        }
+    }
+}
+
 /// O processo de longa duração (`nota servico`): o canal de controle e o vigia no ar, o serviço
 /// trancado até alguém destravar. Volta quando `parar` vira `true` (SIGTERM, Ctrl+C), depois de
 /// tranca-lo: a sync para, K é zerada e o `controle.json` some.
@@ -353,7 +500,7 @@ pub fn rodar(
         None => None,
     };
     eprintln!(
-        "nota servico: cofre {}; canal de controle em 127.0.0.1:{}; TRANCADO (destrave com \"nota destravar\").",
+        "nota servico: cofre {}; canal de controle em 127.0.0.1:{}; TRANCADO (destrave com \"nota destravar\".",
         servico.cofre().display(),
         canal.porta()
     );
@@ -363,9 +510,22 @@ pub fn rodar(
             servidor.endereco()
         );
     }
-    while !parar.load(Ordering::Relaxed) {
-        std::thread::sleep(Duration::from_millis(200));
-    }
+    // A credencial `nota-frase` (se o systemd a entregou) destrava o serviço sem o dono digitar;
+    // numa thread, para o canal de controle e o HTTP já estarem no ar enquanto ela tenta.
+    let credenciais = std::env::var_os("CREDENTIALS_DIRECTORY").map(PathBuf::from);
+    std::thread::scope(|escopo| {
+        escopo.spawn(|| {
+            destravar_ao_subir(
+                &servico,
+                credenciais.as_deref(),
+                parar,
+                &ESPERAS_DA_CREDENCIAL,
+            );
+        });
+        while !parar.load(Ordering::Relaxed) {
+            std::thread::sleep(Duration::from_millis(200));
+        }
+    });
     eprintln!("nota servico: saindo (trancando, K esquecida).");
     drop(servidor_http);
     drop(vigia);

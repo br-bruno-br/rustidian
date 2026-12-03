@@ -17,7 +17,9 @@ use std::time::{Duration, Instant};
 use nota_servidor::{ConfigServidor, ServidorLocal, tokens};
 use rustidian::cli::controle::{self, Canal};
 use rustidian::cli::estado::Estado;
-use rustidian::cli::servico::{EstadoServico, Servico, vigiar};
+use rustidian::cli::servico::{
+    EstadoServico, NOME_DA_FRASE, PorCredencial, Servico, destravar_ao_subir, vigiar,
+};
 use rustidian::cli::token::{OrigemToken, TokenServico};
 use rustidian::sync::config::SyncFiles;
 use rustidian::sync::connect::ConnectError;
@@ -1044,6 +1046,8 @@ fn o_unit_de_exemplo_tem_as_diretivas_combinadas() {
         .collect();
     for esperada in [
         "LoadCredentialEncrypted=nota-token:/etc/credstore.encrypted/nota-token",
+        // A frase cifrada no HP: o serviço destrava sozinho ao subir (`destravar_ao_subir`).
+        "LoadCredentialEncrypted=nota-frase:/etc/credstore.encrypted/nota-frase",
         // O modelo final já liga o HTTP (e o MCP) no IP da Tailscale do HP.
         "ExecStart=/usr/local/bin/nota servico --cofre /home/USUARIO/cofre --http 100.x.y.z:8081",
         // O cofre fica visível só para leitura e a lista de ReadWritePaths o libera: o arquivo
@@ -1063,6 +1067,7 @@ fn o_unit_de_exemplo_tem_as_diretivas_combinadas() {
         && l.contains("/var/lib/nota")));
     // O nome da credencial no unit é o que o serviço procura.
     assert_eq!(rustidian::cli::token::NOME_DA_CREDENCIAL, "nota-token");
+    assert_eq!(NOME_DA_FRASE, "nota-frase");
 
     // H4: o unit ensina o token que escreve, e a escrita não ganha nada além do cofre e do estado.
     let comentarios: String = unit
@@ -1179,4 +1184,217 @@ fn uma_nota_criada_pelo_mcp_com_o_servico_destravado_sobe_e_o_pc_baixa() {
             pasta.display()
         );
     }
+}
+
+/// Pasta de credenciais com a frase (e, para o processo, o token), como o systemd monta.
+fn pasta_com_frase(frase: &str, token: Option<&str>) -> tempfile::TempDir {
+    let pasta = tempfile::tempdir().unwrap();
+    // Com quebra de linha no fim, como um `echo` deixaria: ela não faz parte da frase.
+    fs::write(pasta.path().join(NOME_DA_FRASE), format!("{frase}\n")).unwrap();
+    if let Some(token) = token {
+        fs::write(pasta.path().join("nota-token"), format!("{token}\n")).unwrap();
+    }
+    pasta
+}
+
+#[test]
+fn a_credencial_nota_frase_destrava_pelo_mesmo_caminho_e_nada_vai_para_o_disco() {
+    let servidor = Servidor::novo();
+    let pc = Pc::novo(&servidor);
+    pc.escrever("do-pc.md", "do pc");
+    pc.sincronizar();
+    let (re, servico) = headless_conectado(&servidor);
+    let credenciais = pasta_com_frase(FRASE, None);
+
+    let parar = std::sync::atomic::AtomicBool::new(false);
+    let resultado = destravar_ao_subir(&servico, Some(credenciais.path()), &parar, &[]);
+    assert_eq!(resultado, PorCredencial::Destravado);
+    assert!(servico.estado().destravado);
+    servico.aguardar_ciclo(0, ESPERA).expect("o primeiro ciclo");
+    assert_eq!(
+        fs::read_to_string(re.cofre.path().join("do-pc.md")).unwrap(),
+        "do pc"
+    );
+    // Já destravado: uma segunda chamada não faz nada.
+    assert_eq!(
+        destravar_ao_subir(&servico, Some(credenciais.path()), &parar, &[]),
+        PorCredencial::JaDestravado
+    );
+    // A frase só está no arquivo da pasta de credenciais (que o systemd mantém na memória):
+    // nem o cofre nem a pasta de estado a têm.
+    let achados = vazamentos(
+        &[re.estado.path(), re.cofre.path()],
+        &pc.chave(),
+        FRASE,
+        &re.token,
+    );
+    assert!(achados.is_empty(), "vazou: {achados:?}");
+}
+
+#[test]
+fn credencial_com_frase_errada_vazia_ou_ausente_deixa_o_servico_trancado_sem_repetir() {
+    let servidor = Servidor::novo();
+    let _pc = Pc::novo(&servidor);
+    let (_re, servico) = headless_conectado(&servidor);
+    let parar = std::sync::atomic::AtomicBool::new(false);
+    // Se repetisse, a lista de esperas teria sido gasta e o resultado seria outro.
+    let esperas = [Duration::from_millis(10); 3];
+
+    // Sem credencial: comportamento de sempre.
+    assert_eq!(
+        destravar_ao_subir(&servico, None, &parar, &esperas),
+        PorCredencial::Ausente
+    );
+    let vazia = tempfile::tempdir().unwrap();
+    assert_eq!(
+        destravar_ao_subir(&servico, Some(vazia.path()), &parar, &esperas),
+        PorCredencial::Ausente
+    );
+    assert_eq!(
+        destravar_ao_subir(&servico, Some(Path::new("")), &parar, &esperas),
+        PorCredencial::Ausente
+    );
+
+    // Frase errada: recusada de primeira, sem eco da frase, e continua trancado.
+    let errada = "uma frase que nao abre nada";
+    let credenciais = pasta_com_frase(errada, None);
+    let resultado = destravar_ao_subir(&servico, Some(credenciais.path()), &parar, &esperas);
+    let PorCredencial::Recusado(motivo) = resultado else {
+        panic!("esperava Recusado, veio {resultado:?}");
+    };
+    assert!(motivo.contains("Frase secreta incorreta"), "{motivo}");
+    assert!(!motivo.contains(errada));
+    assert!(!servico.estado().destravado);
+
+    // Frase vazia (só o fim de linha): recusada.
+    let credenciais = pasta_com_frase("", None);
+    assert!(matches!(
+        destravar_ao_subir(&servico, Some(credenciais.path()), &parar, &esperas),
+        PorCredencial::Recusado(_)
+    ));
+    assert!(!servico.estado().destravado);
+}
+
+#[test]
+fn credencial_com_o_servidor_fora_do_ar_tenta_de_novo_e_desiste_sem_destravar() {
+    let servidor = Servidor::novo();
+    let _pc = Pc::novo(&servidor);
+    let (_re, servico) = headless_conectado(&servidor);
+    let credenciais = pasta_com_frase(FRASE, None);
+    drop(servidor);
+    let parar = std::sync::atomic::AtomicBool::new(false);
+    let esperas = [Duration::from_millis(10); 2];
+    let resultado = destravar_ao_subir(&servico, Some(credenciais.path()), &parar, &esperas);
+    assert!(
+        matches!(resultado, PorCredencial::Falhou(_)),
+        "{resultado:?}"
+    );
+    assert!(!servico.estado().destravado);
+
+    // `parar` interrompe a espera.
+    parar.store(true, std::sync::atomic::Ordering::Relaxed);
+    let inicio = Instant::now();
+    let resultado = destravar_ao_subir(
+        &servico,
+        Some(credenciais.path()),
+        &parar,
+        &[Duration::from_secs(30)],
+    );
+    assert!(
+        matches!(resultado, PorCredencial::Falhou(_)),
+        "{resultado:?}"
+    );
+    assert!(inicio.elapsed() < Duration::from_secs(10));
+}
+
+/// O processo `nota servico` de verdade com `nota-token` e `nota-frase` na pasta de credenciais:
+/// sobe e destrava sozinho, sem ninguém chamar `nota destravar`; o log diz só que destravou.
+#[test]
+fn o_processo_nota_servico_destrava_sozinho_com_a_credencial_nota_frase() {
+    let servidor = Servidor::novo();
+    let pc = Pc::novo(&servidor);
+    pc.escrever("do-pc.md", "do pc para o re-servidor");
+    pc.sincronizar();
+    let re = Headless::novo(&servidor);
+    assert_eq!(re.conectar(&servidor, FRASE).codigo, 0);
+    let credenciais = pasta_com_frase(FRASE, Some(&re.token));
+    let log = re._fora.path().join("servico.log");
+
+    let mut comando = executavel();
+    comando
+        .args(["servico", "--cofre", re.cofre(), "--estado", re.estado()])
+        .env("CREDENTIALS_DIRECTORY", credenciais.path())
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(fs::File::create(&log).unwrap());
+    let mut filho = ProcessoServico(comando.spawn().unwrap());
+
+    let baixada = esperar(|| {
+        assert!(
+            filho.0.try_wait().unwrap().is_none(),
+            "o serviço saiu: {}",
+            fs::read_to_string(&log).unwrap_or_default()
+        );
+        fs::read_to_string(re.cofre.path().join("do-pc.md")).ok()
+    });
+    assert_eq!(baixada, "do pc para o re-servidor");
+    let estado = estado_json(&re, &mut filho);
+    assert_eq!(estado["destravado"], true);
+    assert_eq!(estado["token"], "systemd");
+    let registro = fs::read_to_string(&log).unwrap();
+    assert!(
+        registro.contains("destravado pela credencial"),
+        "{registro}"
+    );
+    assert!(!registro.contains(FRASE), "a frase foi para o log");
+    assert!(!registro.contains(&re.token), "o token foi para o log");
+    let achados = vazamentos(
+        &[re.estado.path(), re.cofre.path()],
+        &pc.chave(),
+        FRASE,
+        &re.token,
+    );
+    assert!(achados.is_empty(), "vazou: {achados:?}");
+}
+
+/// Frase errada na credencial: o processo NÃO sai (nada de laço de reinício), segue trancado e
+/// o log diz o motivo sem repetir a frase.
+#[test]
+fn o_processo_com_a_frase_errada_na_credencial_segue_de_pe_e_trancado() {
+    let servidor = Servidor::novo();
+    let _pc = Pc::novo(&servidor);
+    let re = Headless::novo(&servidor);
+    assert_eq!(re.conectar(&servidor, FRASE).codigo, 0);
+    let errada = "frase que esta errada de proposito";
+    let credenciais = pasta_com_frase(errada, Some(&re.token));
+    let log = re._fora.path().join("servico.log");
+
+    let mut comando = executavel();
+    comando
+        .args(["servico", "--cofre", re.cofre(), "--estado", re.estado()])
+        .env("CREDENTIALS_DIRECTORY", credenciais.path())
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(fs::File::create(&log).unwrap());
+    let mut filho = ProcessoServico(comando.spawn().unwrap());
+
+    let registro = esperar(|| {
+        let texto = fs::read_to_string(&log).unwrap_or_default();
+        texto.contains("não destravou").then_some(texto)
+    });
+    assert!(registro.contains("TRANCADO"), "{registro}");
+    assert!(!registro.contains(errada), "a frase foi para o log");
+    assert!(
+        filho.0.try_wait().unwrap().is_none(),
+        "o serviço não pode sair (o systemd o reiniciaria em laço)"
+    );
+    let estado = estado_json(&re, &mut filho);
+    assert_eq!(estado["destravado"], false);
+    assert_eq!(estado["fase"], "trancado");
+    // E o dono ainda destrava à mão com a frase certa.
+    let saida = nota(
+        &["destravar", "--cofre", re.cofre(), "--estado", re.estado()],
+        &format!("{FRASE}\n"),
+    );
+    assert_eq!(saida.codigo, 0, "{}", saida.stderr);
 }
