@@ -20,7 +20,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
 
 use chrono::NaiveDateTime;
-use nota_cripto::{ChaveCofre, IdArquivo};
+use nota_cripto::{ChaveCofre, Erro as ErroCripto, IdArquivo, VERSAO_BLOB};
 
 use crate::caminhos::{caminho_valido, nome_conflito};
 use crate::cofre::{self, hash_de};
@@ -34,6 +34,36 @@ use crate::remoto::Remoto;
 const CACHE_MAXIMO: usize = 1024 * 1024;
 /// Limite da guarda contra exclusão em massa (cofre vazio ou desmontado).
 const MASSA_MINIMA: usize = 20;
+
+/// Por que um blob baixado do servidor não foi aceito.
+enum Recusa {
+    /// O blob foi gravado por uma versão MAIS NOVA do formato (outro aparelho já atualizou).
+    /// Não é defeito do blob: é este programa que está velho. O item fica pendente e nada
+    /// é feito com ele (nem baixar, nem enviar por cima, nem apagar) até atualizar.
+    MaisNova(u8),
+    /// Adulterado, caminho perigoso, id que não bate etc.: recusa permanente deste blob.
+    Outra(String),
+}
+
+impl Recusa {
+    fn texto(self) -> String {
+        match self {
+            Recusa::MaisNova(f) => format!("blob gravado por uma versão mais nova (formato {f})"),
+            Recusa::Outra(m) => m,
+        }
+    }
+}
+
+/// O aviso que a tela e o `nota estado` mostram. Sem conteúdo de nota: só o caminho.
+fn aviso_versao_mais_nova(caminho: Option<&str>, id: &str, formato: u8) -> String {
+    let quem = match caminho {
+        Some(c) => format!("a nota \"{c}\""),
+        None => format!("uma nota (item {})", &id[..8.min(id.len())]),
+    };
+    format!(
+        "{quem} foi gravada por uma versão mais nova do Rustidian (formato {formato}); atualize o Rustidian. Ela fica como está e volta a sincronizar depois da atualização."
+    )
+}
 
 /// Onde ficam as coisas deste aparelho.
 #[derive(Debug, Clone)]
@@ -82,6 +112,10 @@ pub struct Sincronizador<R: Remoto> {
     execucoes: usize,
     queda: Option<(usize, Momento)>,
     gancho_efeito: Option<GanchoEfeito>,
+    /// Blobs que este programa não sabe ler por serem de formato mais novo: id → (hash do
+    /// blob, formato). Só na memória: evita baixar o mesmo blob a cada ciclo, e some quando
+    /// o programa é atualizado e reiniciado.
+    mais_novas: HashMap<String, (String, u8)>,
 }
 
 fn io(e: std::io::Error) -> ErroSync {
@@ -113,6 +147,7 @@ impl<R: Remoto> Sincronizador<R> {
             execucoes: 0,
             queda: None,
             gancho_efeito: None,
+            mais_novas: HashMap::new(),
         })
     }
 
@@ -205,6 +240,10 @@ impl<R: Remoto> Sincronizador<R> {
         let caixa = self.estado.remotos()?;
         let mut mudancas: Vec<MudancaRemota> = Vec::new();
         let mut blobs: BTreeMap<String, String> = BTreeMap::new();
+        // Itens que o servidor tem em formato mais novo que este programa lê: ficam
+        // pendentes e NADA é feito com eles (o motor não os vê como mudança remota, então
+        // uma edição ou exclusão local sobre eles viraria publicação por cima da versão nova).
+        let mut seguradas: BTreeSet<String> = BTreeSet::new();
         for item in caixa.values() {
             let versao_base = base.get(&item.id).map_or(0, |e| e.versao);
             if item.versao <= versao_base {
@@ -227,8 +266,18 @@ impl<R: Remoto> Sincronizador<R> {
                 ));
                 continue;
             };
-            match self.conteudo_remoto(&item.id, &hash_blob)? {
+            let ja_sabida = self
+                .mais_novas
+                .get(&item.id)
+                .filter(|(hash, _)| *hash == hash_blob)
+                .map(|(_, formato)| *formato);
+            let lido = match ja_sabida {
+                Some(formato) => Err(Recusa::MaisNova(formato)),
+                None => self.conteudo_remoto(&item.id, &hash_blob)?,
+            };
+            match lido {
                 Ok((caminho, bytes)) => {
+                    self.mais_novas.remove(&item.id);
                     mudancas.push(MudancaRemota {
                         id: item.id.clone(),
                         versao: item.versao,
@@ -241,7 +290,23 @@ impl<R: Remoto> Sincronizador<R> {
                         self.cache.insert(item.id.clone(), bytes);
                     }
                 }
-                Err(motivo) => self.recusar(motivo),
+                Err(Recusa::MaisNova(formato)) => {
+                    self.mais_novas
+                        .insert(item.id.clone(), (hash_blob, formato));
+                    let nome = base
+                        .get(&item.id)
+                        .and_then(|e| e.caminho.as_deref())
+                        .or_else(|| {
+                            locais
+                                .iter()
+                                .find(|l| l.id == item.id)
+                                .map(|l| l.caminho.as_str())
+                        })
+                        .map(str::to_owned);
+                    self.recusar(aviso_versao_mais_nova(nome.as_deref(), &item.id, formato));
+                    seguradas.insert(item.id.clone());
+                }
+                Err(Recusa::Outra(motivo)) => self.recusar(motivo),
             }
         }
 
@@ -251,6 +316,25 @@ impl<R: Remoto> Sincronizador<R> {
             entradas: base.clone(),
         };
         let acoes = motor::reconciliar(&locais, &estado_base, &mudancas);
+        let acoes: Vec<Acao> = acoes
+            .into_iter()
+            .filter(|a| {
+                let do_caminho = |c: &str| {
+                    locais
+                        .iter()
+                        .find(|l| l.caminho == c)
+                        .is_some_and(|l| seguradas.contains(&l.id))
+                };
+                !match a {
+                    Acao::Enviar { caminho }
+                    | Acao::ApagarLocal { caminho }
+                    | Acao::GravarConflito { caminho, .. } => do_caminho(caminho),
+                    Acao::EnviarLapide { id }
+                    | Acao::Baixar { id }
+                    | Acao::BaixarComo { id, .. } => seguradas.contains(id),
+                }
+            })
+            .collect();
 
         // Guarda: muita exclusão de uma vez costuma ser cofre vazio ou desmontado.
         let lapides = acoes
@@ -411,14 +495,16 @@ impl<R: Remoto> Sincronizador<R> {
         &mut self,
         id: &str,
         hash_blob: &str,
-    ) -> Result<Result<(String, Vec<u8>), String>, ErroSync> {
+    ) -> Result<Result<(String, Vec<u8>), Recusa>, ErroSync> {
         let curto = &id[..8.min(id.len())];
         let blob = match self.remoto.baixar_blob(hash_blob) {
             Ok(b) => b,
             // O índice cita um blob que o servidor não tem (backup antigo, disco trocado):
             // recusa só este item, o resto do cofre continua sincronizando.
             Err(crate::remoto::ErroRemoto::NaoEncontrado) => {
-                return Ok(Err(format!("blob do item {curto} ausente no servidor")));
+                return Ok(Err(Recusa::Outra(format!(
+                    "blob do item {curto} ausente no servidor"
+                ))));
             }
             Err(e) => return Err(e.into()),
         };
@@ -429,19 +515,26 @@ impl<R: Remoto> Sincronizador<R> {
         }
         let (caminho, bytes) = match self.chave.decifrar(&IdArquivo(id.to_string()), &blob) {
             Ok(x) => x,
-            Err(e) => return Ok(Err(format!("blob do item {curto} não abre: {e}"))),
+            Err(ErroCripto::FormatoDesconhecido(v)) if v > VERSAO_BLOB => {
+                return Ok(Err(Recusa::MaisNova(v)));
+            }
+            Err(e) => {
+                return Ok(Err(Recusa::Outra(format!(
+                    "blob do item {curto} não abre: {e}"
+                ))));
+            }
         };
         if !caminho_valido(&caminho) {
-            return Ok(Err(format!(
+            return Ok(Err(Recusa::Outra(format!(
                 "item {curto} recusado: caminho perigoso ou inválido"
-            )));
+            ))));
         }
         match self.chave.id_de(&caminho) {
             Ok(esperado) if esperado.0 == id => {}
             _ => {
-                return Ok(Err(format!(
+                return Ok(Err(Recusa::Outra(format!(
                     "item {curto} recusado: o caminho não bate com o id"
-                )));
+                ))));
             }
         }
         Ok(Ok((caminho, bytes)))
@@ -466,7 +559,7 @@ impl<R: Remoto> Sincronizador<R> {
                 "item {} mudou de caminho ou conteúdo no meio do ciclo",
                 &id[..8.min(id.len())]
             ))),
-            Err(m) => Ok(Err(m)),
+            Err(r) => Ok(Err(r.texto())),
         }
     }
 

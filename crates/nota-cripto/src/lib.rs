@@ -22,7 +22,7 @@ use unicode_normalization::UnicodeNormalization;
 use zeroize::{ZeroizeOnDrop, Zeroizing};
 
 /// Versão atual do formato do blob de arquivo.
-const VERSAO_BLOB: u8 = 1;
+pub const VERSAO_BLOB: u8 = 1;
 /// Versão atual do formato do `cofre.chave`.
 const VERSAO_COFRE: u8 = 1;
 /// Maior conteúdo aceito por arquivo (50 MiB).
