@@ -160,8 +160,20 @@ restaurar_dados() { # restaurar_dados <nota anterior>
   if [ -n "$RESTAURAR" ]; then
     NOTA_ANTERIOR="$nota" bash -c "$RESTAURAR" || log "a restauracao dos dados falhou; confira 'nota copias' a mao."
   else
+    # A copia mais nova que nao seja uma "antes-de-restaurar": e a que a versao ruim fez ao
+    # subir, com os dados de antes dela. `nota copias --json` lista da mais nova para a velha.
+    local id
     # shellcheck disable=SC2086
-    $COMO "$nota" copias restaurar --cofre "$COFRE" --estado "$ESTADO" \
+    id="$($COMO "$nota" copias --json --cofre "$COFRE" --estado "$ESTADO" 2>/dev/null \
+      | tr '{' '\n' | grep -v '"build":"antes-de-restaurar"' \
+      | sed -n 's/.*"id":"\([^"]*\)".*/\1/p' | head -n 1 || true)"
+    if [ -z "$id" ]; then
+      log "nenhuma copia dos dados para restaurar; os dados ficam como estao."
+      return 0
+    fi
+    log "copia escolhida: $id"
+    # shellcheck disable=SC2086
+    $COMO "$nota" copias restaurar "$id" --cofre "$COFRE" --estado "$ESTADO" \
       || log "a restauracao dos dados falhou; confira 'nota copias' a mao."
   fi
 }

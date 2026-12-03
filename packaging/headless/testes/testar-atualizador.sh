@@ -41,7 +41,10 @@ publicar() {
       echo "  --version) echo \"nota $sha\"; exit 0 ;;"
       if [ "$copias" = sim ]; then
         echo '  --ajuda|--help) echo "comandos: estado, copias restaurar"; exit 0 ;;'
-        echo "  copias) echo \"restaurou \$* (de $sha)\" >> \"$LOG\"; exit 0 ;;"
+        echo '  copias) if [ "$2" = --json ]; then'
+        echo '      echo '"'"'[{"id":"20261203-020000_antes-de-restaurar","data":"x","build":"antes-de-restaurar","tamanho":1,"arquivos":["sync.redb"]},{"id":"20261203-010000_0.1.6+aaaaaaaaaaaa","data":"x","build":"0.1.6+aaaaaaaaaaaa","tamanho":1,"arquivos":["sync.redb"]}]'"'"
+        echo '      exit 0; fi'
+        echo "    echo \"restaurou \$* (de $sha)\" >> \"$LOG\"; exit 0 ;;"
       else
         echo '  --ajuda|--help) echo "comandos: estado"; exit 0 ;;'
       fi
@@ -183,6 +186,7 @@ confere "sai 1" igual "$CODIGO" 1
 confere "voltou para F" igual "$(instalado)" "$F"
 confere "restaurou os dados com o nota de F" igual "$(conta restaurou)" 1
 confere "restaurou com --cofre e --estado" grep -q -- "--cofre $TMP/cofre --estado $TMP/estado" "$LOG"
+confere "restaurou a copia mais nova que nao e antes-de-restaurar" grep -q -- "restaurar 20261203-010000_0.1.6+aaaaaaaaaaaa --cofre" "$LOG"
 ORDEM="$(awk '{print $1}' "$LOG" | tr '\n' ' ')"
 confere "ordem: reiniciou, parou, restaurou, reiniciou" igual "$ORDEM" "reiniciou parou restaurou reiniciou "
 

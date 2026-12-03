@@ -10,3 +10,10 @@ experiments export-ignore
 # Fixtures de formato (bancos redb e JSON do protocolo): byte a byte, sem conversao de fim de linha.
 tests/fixtures/formatos/** -text
 tests/fixtures/formatos/*.redb binary
+
+# Scripts e units do HP (Linux): sempre LF, mesmo num checkout do Windows.
+packaging/headless/nota-atualizar text eol=lf
+packaging/headless/nota-drive text eol=lf
+packaging/headless/**/*.sh text eol=lf
+packaging/headless/*.service text eol=lf
+packaging/headless/*.timer text eol=lf
