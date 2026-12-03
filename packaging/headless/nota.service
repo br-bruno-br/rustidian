@@ -1,6 +1,7 @@
 # Exemplo de unit do systemd para o `nota servico` (o Rustidian sem tela) no re-servidor.
-# Copie para /etc/systemd/system/nota.service, troque USUARIO (3 lugares) e rode
-# `sudo systemctl daemon-reload`. NADA aqui foi instalado: é só o modelo.
+# Copie para /etc/systemd/system/nota.service, troque USUARIO (3 lugares) e 100.x.y.z e rode
+# `sudo systemctl daemon-reload`. NADA aqui foi instalado: é só o modelo. O INSTALAR.md desta
+# pasta traz o passo a passo inteiro para o re-servidor (com `sed` para as trocas).
 #
 # Antes de subir o serviço, uma vez só (veja também o que `nota conectar` imprime no fim):
 #
@@ -18,11 +19,16 @@
 #        shred -u /tmp/nota-token.txt
 #      O nome embutido (--name=nota-token) tem de ser igual ao ID abaixo, senão o systemd recusa.
 #
-#   3. Suba e destrave com a frase-senha (a chave K só fica na memória: faça isto a cada reinício):
+#   3. Cifre também a FRASE-SENHA do cofre (nota-frase, veja LoadCredentialEncrypted abaixo): o
+#      serviço a lê ao subir e se destrava sozinho, a cada reinício e a cada atualização. O
+#      passo a passo completo, com a frase digitada num terminal sem eco e sem passar por arquivo
+#      em claro, está em INSTALAR.md (esta pasta). Depois suba:
 #        sudo systemctl enable --now nota.service
-#        sudo -u USUARIO nota destravar --cofre /home/USUARIO/cofre --estado /var/lib/nota
-#        sudo -u USUARIO nota estado    --cofre /home/USUARIO/cofre --estado /var/lib/nota
-#      (`nota estado` mostra "token: systemd" quando a credencial foi entregue.)
+#        sudo -u USUARIO nota estado --cofre /home/USUARIO/cofre --estado /var/lib/nota
+#      (`nota estado` mostra "estado: destravado" e "token: systemd"; frase errada na credencial
+#      deixa o serviço de pé e trancado, com o motivo no journal; aí vale `nota destravar`.)
+#      Sem a credencial nota-frase (apague a linha LoadCredentialEncrypted=nota-frase), o serviço
+#      sobe trancado e se destrava à mão: sudo -u USUARIO nota destravar --cofre ... --estado ...
 #
 # HTTP e MCP (opcional, H3a, H3b e H4): para outros aparelhos da Tailscale consultarem o cofre
 # (estado, buscar, ler, listar, backlinks), inclusive com o serviço trancado. As rotas /v1/* são
