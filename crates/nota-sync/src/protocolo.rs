@@ -62,6 +62,15 @@ pub struct Conflito409 {
 /// Cabeçalho opcional de `PUT /v1/blob` com o SHA-256 que o cliente espera.
 pub const CABECALHO_HASH: &str = "x-hash-sha256";
 
+/// Versão do protocolo que este cliente fala, enviada em toda requisição no cabeçalho
+/// [`CABECALHO_VERSAO`]. **Só informativa** (diagnóstico e futuro): nenhum lado recusa conexão
+/// por causa dela, e servidores que não a conhecem simplesmente a ignoram. Só sobe quando o
+/// formato das mensagens muda de um jeito que exige saber com quem se fala.
+pub const VERSAO_PROTOCOLO: &str = "1";
+
+/// Cabeçalho informativo com [`VERSAO_PROTOCOLO`].
+pub const CABECALHO_VERSAO: &str = "x-nota-versao";
+
 /// SHA-256 em hex minúsculo (64 caracteres).
 pub fn sha256_hex(bytes: &[u8]) -> String {
     let d = Sha256::digest(bytes);

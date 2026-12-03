@@ -9,13 +9,16 @@
 //! (a versão do formato) trocado. Nada aqui usa rede nem o estado real do usuário.
 
 use std::fs;
+use std::io::{Read, Write};
+use std::net::TcpListener;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use nota_cripto::{ChaveCofre, VERSAO_BLOB};
 use nota_sync::memoria::Chamada;
 use nota_sync::protocolo::ItemRemoto;
-use nota_sync::{Opcoes, Relatorio, Remoto, RemotoMemoria, Sincronizador};
+use nota_sync::protocolo::{CABECALHO_VERSAO, VERSAO_PROTOCOLO};
+use nota_sync::{Config, Opcoes, Relatorio, Remoto, RemotoHttp, RemotoMemoria, Sincronizador};
 
 struct Aparelho {
     cofre: tempfile::TempDir,
@@ -307,4 +310,72 @@ fn nota_de_versao_futura_nao_e_baixada_de_novo_a_cada_ciclo() {
         1,
         "só a primeira vez baixa"
     );
+}
+
+// ------------------------------------------------- identificação em toda requisição
+
+/// Um servidor de uma resposta só: devolve o que o cliente mandou (a parte dos cabeçalhos).
+fn requisicao_capturada(pedir: impl FnOnce(&Config) -> Result<(), String>) -> String {
+    let escuta = TcpListener::bind("127.0.0.1:0").unwrap();
+    let porta = escuta.local_addr().unwrap().port();
+    let servidor = std::thread::spawn(move || {
+        let (mut conexao, _) = escuta.accept().unwrap();
+        let mut lido = Vec::new();
+        let mut buf = [0u8; 1024];
+        while !lido.windows(4).any(|j| j == b"\r\n\r\n") {
+            let n = conexao.read(&mut buf).unwrap();
+            assert!(n > 0, "o cliente fechou antes de terminar os cabeçalhos");
+            lido.extend_from_slice(&buf[..n]);
+        }
+        let corpo = r#"{"itens":[],"seq":0,"mais":false}"#;
+        write!(
+            conexao,
+            "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{corpo}",
+            corpo.len()
+        )
+        .unwrap();
+        String::from_utf8_lossy(&lido).to_lowercase()
+    });
+    let config = Config {
+        servidor: format!("http://127.0.0.1:{porta}"),
+        token: "token-de-teste".into(),
+        aparelho: "pc".into(),
+    };
+    pedir(&config).unwrap();
+    servidor.join().unwrap()
+}
+
+#[test]
+fn toda_requisicao_diz_a_versao_do_protocolo_e_do_cliente() {
+    let pedido = requisicao_capturada(|config| {
+        RemotoHttp::novo(config)?
+            .mudancas(0)
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    });
+    assert!(pedido.starts_with("get /v1/mudancas?desde=0 "), "{pedido}");
+    assert!(
+        pedido.contains(&format!("{CABECALHO_VERSAO}: {VERSAO_PROTOCOLO}\r\n")),
+        "{pedido}"
+    );
+    assert!(pedido.contains("user-agent: nota-sync/"), "{pedido}");
+    assert!(pedido.contains("authorization: bearer token-de-teste"));
+    assert_eq!(VERSAO_PROTOCOLO, "1");
+    assert_eq!(CABECALHO_VERSAO, "x-nota-versao");
+}
+
+#[test]
+fn o_programa_entra_no_user_agent_sem_tirar_a_versao_do_cliente() {
+    let pedido = requisicao_capturada(|config| {
+        RemotoHttp::novo_com_programa(config, "rustidian/9.9.9")?
+            .mudancas(0)
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    });
+    let linha = pedido
+        .lines()
+        .find(|l| l.starts_with("user-agent:"))
+        .expect("cabeçalho user-agent");
+    assert!(linha.starts_with("user-agent: nota-sync/"), "{linha}");
+    assert!(linha.ends_with(" rustidian/9.9.9"), "{linha}");
 }
