@@ -1248,12 +1248,7 @@ impl Fundo {
         let pasta = arquivo.parent().expect("pasta do histórico");
         fs::create_dir_all(pasta)
             .map_err(|e| format!("Não foi possível criar a pasta do histórico: {e}"))?;
-        let mut banco = Banco::abrir(&arquivo).map_err(|e| {
-            format!(
-                "O histórico das notas não abriu ({e}). Outra janela do Rustidian pode estar usando este cofre; \
-                 as notas continuam normais, só sem histórico nesta janela."
-            )
-        })?;
+        let mut banco = Banco::abrir(&arquivo).map_err(|e| mensagem_de_abertura(&e))?;
         match migrar_do_legado(&self.raiz, &mut banco) {
             Ok(_) => {}
             Err(erro) => self.avisar(erro),
@@ -1346,6 +1341,21 @@ impl Fundo {
             ));
         }
         self.gravacao_pendente.get_or_insert_with(Instant::now);
+    }
+}
+
+/// O aviso quando o banco do histórico não abre. Nenhum erro de abertura apaga, recria ou
+/// sobrescreve o arquivo: o histórico fica indisponível e o resto do app segue. Um banco de formato
+/// mais novo (gravado por outra versão do programa) fica intacto, à espera de a versão certa voltar.
+fn mensagem_de_abertura(e: &nota_historico::Erro) -> String {
+    match e {
+        nota_historico::Erro::FormatoNovo { .. } => format!(
+            "O histórico das notas fica indisponível: {e}. As notas continuam normais e o arquivo do histórico não foi alterado."
+        ),
+        _ => format!(
+            "O histórico das notas não abriu ({e}). Outra janela do Rustidian pode estar usando este cofre; \
+             as notas continuam normais, só sem histórico nesta janela."
+        ),
     }
 }
 
@@ -1737,6 +1747,43 @@ mod testes {
         assert_eq!(todos.len(), 1, "um aviso só: {todos:?}");
         // A primeira segue funcionando.
         assert_eq!(versoes(&primeira, "e.md").len(), 1);
+    }
+
+    /// Um banco de formato mais novo (de outra versão do programa) deixa o histórico indisponível
+    /// com um aviso claro, e o arquivo não é apagado, recriado nem alterado, nem depois de edições.
+    #[test]
+    fn historico_de_formato_mais_novo_fica_indisponivel_e_o_arquivo_nao_muda() {
+        let d = tempfile::tempdir().unwrap();
+        let arquivo = arquivo_do_cofre(d.path());
+        std::fs::create_dir_all(arquivo.parent().unwrap()).unwrap();
+        drop(Banco::abrir(&arquivo).unwrap());
+        {
+            let db = redb::Database::open(&arquivo).unwrap();
+            let w = db.begin_write().unwrap();
+            {
+                let mut meta = w
+                    .open_table(redb::TableDefinition::<&str, &[u8]>::new("meta"))
+                    .unwrap();
+                meta.insert("formato", [99u8].as_slice()).unwrap();
+            }
+            w.commit().unwrap();
+        }
+        let antes = std::fs::read(&arquivo).unwrap();
+        let h = abrir(d.path());
+        h.abriu(Path::new("g.md"), "texto");
+        h.editou(Path::new("g.md"), "texto mais");
+        h.salvou(Path::new("g.md"));
+        assert!(h.leitor().versoes(Path::new("g.md")).is_err());
+        h.gravar(Path::new("g.md"), "outra", Origem::Editor);
+        std::thread::sleep(ms(100));
+        let avisos: Vec<String> = h.avisos.try_iter().collect();
+        assert_eq!(avisos.len(), 1, "um aviso só: {avisos:?}");
+        assert!(
+            avisos[0].contains("versão mais nova do Rustidian") && avisos[0].contains("atualize"),
+            "{avisos:?}"
+        );
+        drop(h);
+        assert_eq!(std::fs::read(&arquivo).unwrap(), antes, "o arquivo mudou");
     }
 
     #[test]

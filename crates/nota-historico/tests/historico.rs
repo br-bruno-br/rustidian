@@ -654,3 +654,65 @@ fn mudar_o_quadro_chave_no_meio_do_uso_mantem_todas_as_versoes_abrindo() {
         assert_eq!(&h.ler(&id, VersaoId(i as u64 + 1)).unwrap(), t);
     }
 }
+
+/// Grava a marca de formato do banco direto na tabela `meta`, como se outra versão tivesse feito.
+fn gravar_marca_de_formato(caminho: &std::path::Path, marca: &[u8]) {
+    let db = redb::Database::open(caminho).unwrap();
+    let w = db.begin_write().unwrap();
+    {
+        let mut meta = w
+            .open_table(redb::TableDefinition::<&str, &[u8]>::new("meta"))
+            .unwrap();
+        meta.insert("formato", marca).unwrap();
+    }
+    w.commit().unwrap();
+}
+
+#[test]
+fn formato_mais_novo_recusa_com_erro_proprio_e_nao_toca_no_arquivo() {
+    let d = tempfile::tempdir().unwrap();
+    let c = d.path().join("h.redb");
+    {
+        let mut h = Historico::abrir(&c).unwrap();
+        h.gravar(&nota("a.md"), "texto", em(1), Origem::Editor)
+            .unwrap();
+        h.persistir().unwrap();
+    }
+    gravar_marca_de_formato(&c, &[99]);
+    let antes = std::fs::read(&c).unwrap();
+    let erro = Historico::abrir(&c).err().expect("tem de recusar");
+    assert!(
+        matches!(
+            erro,
+            Erro::FormatoNovo {
+                achado: 99,
+                suportado: nota_historico::FORMATO
+            }
+        ),
+        "{erro:?}"
+    );
+    let msg = erro.to_string();
+    assert!(
+        msg.contains("versão mais nova do Rustidian (formato 99)"),
+        "{msg}"
+    );
+    assert!(msg.contains("atualize o programa"), "{msg}");
+    assert_eq!(std::fs::read(&c).unwrap(), antes, "o arquivo mudou");
+    // Duas tentativas seguidas: ainda igual.
+    assert!(matches!(
+        Historico::abrir(&c),
+        Err(Erro::FormatoNovo { .. })
+    ));
+    assert_eq!(std::fs::read(&c).unwrap(), antes);
+}
+
+#[test]
+fn formato_ilegivel_segue_como_corrompido() {
+    let d = tempfile::tempdir().unwrap();
+    let c = d.path().join("h.redb");
+    drop(Historico::abrir(&c).unwrap());
+    gravar_marca_de_formato(&c, &[0]);
+    assert!(matches!(Historico::abrir(&c), Err(Erro::Corrompido(_))));
+    gravar_marca_de_formato(&c, &[7, 7]);
+    assert!(matches!(Historico::abrir(&c), Err(Erro::Corrompido(_))));
+}
