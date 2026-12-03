@@ -69,18 +69,20 @@ pub fn data_base() -> Option<PathBuf> {
 }
 
 pub fn state_file(root: &Path, group: &str, extension: &str) -> Option<PathBuf> {
+    Some(state_file_in(&state_base()?, root, group, extension))
+}
+
+/// `state_file` over a state folder given by the caller (tests inject a temporary one).
+pub fn state_file_in(base: &Path, root: &Path, group: &str, extension: &str) -> PathBuf {
     use std::{
         collections::hash_map::DefaultHasher,
         hash::{Hash, Hasher},
     };
-    let base = state_base()?;
     let mut hash = DefaultHasher::new();
     root.hash(&mut hash);
-    Some(
-        app_directory(&base)
-            .join(group)
-            .join(format!("{:016x}.{extension}", hash.finish())),
-    )
+    app_directory(base)
+        .join(group)
+        .join(format!("{:016x}.{extension}", hash.finish()))
 }
 
 /// Keep settings and recovery when upgrading, including windows still running.

@@ -79,9 +79,14 @@ fn cli_identifies_the_app_without_a_display_and_rejects_a_missing_vault() {
     for flag in ["--version", "-V"] {
         let result = run(&[flag]);
         assert!(result.status.success(), "{:?}", result);
+        // O build: a versão e, depois do `+`, o commit da CI (12 caracteres) ou `local`.
+        let output = String::from_utf8(result.stdout).unwrap();
+        let expected = format!("Rustidian {}+", env!("CARGO_PKG_VERSION"));
+        assert!(output.starts_with(&expected), "{output:?}");
+        assert!(output.ends_with('\n'));
         assert_eq!(
-            String::from_utf8(result.stdout).unwrap(),
-            format!("Rustidian {}\n", env!("CARGO_PKG_VERSION"))
+            output.trim_end(),
+            format!("Rustidian {}", env!("RUSTIDIAN_BUILD"))
         );
     }
     for flag in ["--help", "-h"] {
