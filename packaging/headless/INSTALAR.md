@@ -89,7 +89,10 @@ mentira desta rodada), `atual -> versoes/<sha>` e `nota -> /opt/rustidian/atual/
 sudo install -d -o replay -m 0700 /var/lib/nota
 sudo -u replay mkdir -p /home/replay/cofre /home/replay/.cache/rclone
 # O servidor emite o token UMA vez; vai direto para um arquivo 0600 do replay (apagado no passo 4).
-sudo -u replay sh -c 'umask 077; nota-servidor token novo re-servidor --dados /home/replay/nota-servidor/dados > /tmp/nota-token.txt'
+# A saída tem uma linha de aviso antes do token: o grep guarda só a linha do token (nst_...),
+# senão o `nota conectar` recusa com "token vazio ou com espaço".
+sudo -u replay sh -c 'umask 077; nota-servidor token novo re-servidor --dados /home/replay/nota-servidor/dados | grep -m1 "^nst_" > /tmp/nota-token.txt'
+sudo -u replay awk '{print "linhas:", NR, "caracteres:", length($0)}' /tmp/nota-token.txt   # 1 linha, sem mostrar o token
 ```
 
 ## 4. Parear o aparelho e cifrar o token
@@ -102,6 +105,11 @@ ssh -t re-servidor 'sudo -u replay nota conectar --cofre /home/replay/cofre --es
 ```
 
 Termina com "Conectado a ... como o aparelho "re-servidor"". Frase errada não grava nada: repita.
+
+No `cmd` do Windows as aspas simples não funcionam (o HP recebe a linha inteira como nome de
+programa: "No such file or directory"). Ali, entre primeiro com `ssh re-servidor` e cole os
+comandos dos passos 4 e 5 já dentro do HP, sem o `ssh -t re-servidor '...'` em volta. A frase
+não aparece na tela ao colar (nem asteriscos); no `cmd`, cole com o botão direito e aperte Enter.
 
 **[orquestrador]** Cifra o token para este computador e apaga o arquivo em claro:
 
