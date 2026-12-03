@@ -42,7 +42,7 @@ use std::io::{self, ErrorKind, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 /// O build deste binário: `<versão>+<12 primeiros do commit>` na CI, `<versão>+local` fora dela
-/// (ver `build.rs`).
+/// (ver `build.rs`; `RUSTIDIAN_COMMIT` vale mais que `GITHUB_SHA`).
 pub const BUILD: &str = env!("RUSTIDIAN_BUILD");
 
 /// Quantas cópias ficam por cofre.

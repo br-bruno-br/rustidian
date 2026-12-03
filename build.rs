@@ -37,17 +37,23 @@ fn main() -> io::Result<()> {
     output.flush()
 }
 
-/// `RUSTIDIAN_BUILD` = `<version>+<12 first chars of GITHUB_SHA>` on CI, `<version>+local` anywhere
-/// else. The app compares it with the last build that opened a vault to copy the databases before
-/// a new version touches them (see `src/copias.rs`). No `git` here: the CI hands the commit over.
+/// `RUSTIDIAN_BUILD` = `<version>+<12 first chars of the commit>`, or `<version>+local` when no
+/// commit is given. The commit comes from `RUSTIDIAN_COMMIT` (set by the release workflow, where
+/// `GITHUB_SHA` is not the built commit), else from `GITHUB_SHA` (the CI). The app compares the build
+/// with the last one that opened a vault to copy the databases before a new version touches them
+/// (see `src/copias.rs`). No `git` here: the workflow hands the commit over.
 fn emit_build_id() {
+    println!("cargo:rerun-if-env-changed=RUSTIDIAN_COMMIT");
     println!("cargo:rerun-if-env-changed=GITHUB_SHA");
     let version = env::var("CARGO_PKG_VERSION").expect("Cargo sets the package version");
-    let suffix = match env::var("GITHUB_SHA") {
-        Ok(sha) if sha.len() >= 12 && sha.bytes().all(|byte| byte.is_ascii_hexdigit()) => {
-            sha[..12].to_ascii_lowercase()
-        }
-        _ => "local".to_owned(),
+    let commit = |name: &str| {
+        env::var(name)
+            .ok()
+            .map(|sha| sha.trim().to_ascii_lowercase())
+            .filter(|sha| sha.len() >= 12 && sha.bytes().all(|byte| byte.is_ascii_hexdigit()))
     };
+    let suffix = commit("RUSTIDIAN_COMMIT")
+        .or_else(|| commit("GITHUB_SHA"))
+        .map_or_else(|| "local".to_owned(), |sha| sha[..12].to_owned());
     println!("cargo:rustc-env=RUSTIDIAN_BUILD={version}+{suffix}");
 }
