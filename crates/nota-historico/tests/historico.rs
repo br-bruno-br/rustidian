@@ -680,7 +680,9 @@ fn formato_mais_novo_recusa_com_erro_proprio_e_nao_toca_no_arquivo() {
     }
     gravar_marca_de_formato(&c, &[99]);
     let antes = std::fs::read(&c).unwrap();
-    let erro = Historico::abrir(&c).err().expect("tem de recusar");
+    let Err(erro) = Historico::abrir(&c) else {
+        panic!("tem de recusar");
+    };
     assert!(
         matches!(
             erro,
