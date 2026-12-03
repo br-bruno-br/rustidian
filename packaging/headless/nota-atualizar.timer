@@ -1,0 +1,14 @@
+# Dispara o nota-atualizar.service 2 min depois do boot e 15 min depois de cada execucao
+# terminar (com um atraso aleatorio de ate 1 min, para nao bater no GitHub sempre no mesmo segundo).
+# Copie para /etc/systemd/system/nota-atualizar.timer e: sudo systemctl enable --now nota-atualizar.timer
+[Unit]
+Description=Confere a cada 15 min se ha um nota novo na release continua
+
+[Timer]
+OnBootSec=2min
+OnUnitInactiveSec=15min
+RandomizedDelaySec=60
+AccuracySec=30s
+
+[Install]
+WantedBy=timers.target

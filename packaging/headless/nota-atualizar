@@ -1,0 +1,263 @@
+#!/usr/bin/env bash
+# nota-atualizar: mantem o `nota` do re-servidor igual ao ultimo commit verde da main.
+#
+# Roda como root, pelo nota-atualizar.timer (a cada 15 min). A CI (.github/workflows/continuo.yml)
+# publica na release `continuo` tres arquivos: nota-linux-x86_64, SHA256SUMS e BUILD (o SHA
+# completo do commit; subido por ULTIMO). Este script:
+#
+#   1. le o BUILD; igual ao instalado, ou marcado ruim: sai sem fazer barulho;
+#   2. baixa o binario e o SHA256SUMS para uma pasta temporaria, confere o SHA-256 e faz um
+#      teste de fumaca (`nota --version`, ou `--help`); qualquer falha AQUI nao troca nada;
+#   3. instala em <OPT>/versoes/<sha>/nota, troca o symlink <OPT>/atual de forma atomica
+#      (`ln -sfn` num temporario e `mv -T`) e reinicia o servico;
+#   4. espera ate 60 s o servico ficar `active` E `nota estado` dizer que esta destravado
+#      (a frase vem da credencial nota-frase); se nao ficar, VOLTA: o symlink para a versao
+#      anterior, os dados da copia mais nova (`nota copias restaurar`, se a versao anterior o
+#      tem) e reinicia; a versao ruim vai para <OPT>/ruins e nao e tentada de novo;
+#   5. mantem as 3 versoes mais novas.
+#
+# Layout:  <OPT>/versoes/<sha>/nota   <OPT>/atual -> versoes/<sha>   <BIN> -> <OPT>/atual/nota
+# Saida: 0 sem novidade (ou sem rede) e atualizado; 1 falha (sha errado, fumaca, saude/volta).
+#
+# Variaveis (as padrao valem no HP; o teste em testes/testar-atualizador.sh troca todas):
+#   ATUALIZAR_URL        base da release        (https://github.com/br-bruno-br/rustidian/releases/download/continuo)
+#   ATUALIZAR_OPT        raiz das versoes       (/opt/rustidian)
+#   ATUALIZAR_BIN        o link que o systemd executa  (/usr/local/bin/nota)
+#   ATUALIZAR_USUARIO    dono do servico        (replay)
+#   ATUALIZAR_ESTADO     pasta de estado        (/var/lib/nota)
+#   ATUALIZAR_COFRE      o cofre                (/home/replay/cofre)
+#   ATUALIZAR_REINICIAR  comando de reinicio    (systemctl restart nota.service)
+#   ATUALIZAR_PARAR      comando de parada      (systemctl stop nota.service)
+#   ATUALIZAR_SAUDE      comando de saude; 0 = bem (padrao: is-active + `nota estado` destravado)
+#   ATUALIZAR_COMO       prefixo para rodar o nota como o dono (runuser -u USUARIO --)
+#   ATUALIZAR_ESPERA     segundos de espera pela saude (60)
+#   ATUALIZAR_PASSO      segundos entre as conferencias (2)
+#   ATUALIZAR_MANTER     quantas versoes guardar (3)
+#   ATUALIZAR_RESTAURAR  comando que restaura os dados com o nota anterior; recebe NOTA_ANTERIOR
+#                        no ambiente (padrao: `nota copias restaurar --cofre C --estado E`)
+set -euo pipefail
+
+URL="${ATUALIZAR_URL:-https://github.com/br-bruno-br/rustidian/releases/download/continuo}"
+OPT="${ATUALIZAR_OPT:-/opt/rustidian}"
+BIN="${ATUALIZAR_BIN:-/usr/local/bin/nota}"
+USUARIO="${ATUALIZAR_USUARIO:-replay}"
+ESTADO="${ATUALIZAR_ESTADO:-/var/lib/nota}"
+COFRE="${ATUALIZAR_COFRE:-/home/replay/cofre}"
+REINICIAR="${ATUALIZAR_REINICIAR:-systemctl restart nota.service}"
+PARAR="${ATUALIZAR_PARAR:-systemctl stop nota.service}"
+SAUDE="${ATUALIZAR_SAUDE:-}"
+COMO="${ATUALIZAR_COMO-runuser -u $USUARIO --}"
+ESPERA="${ATUALIZAR_ESPERA:-60}"
+PASSO="${ATUALIZAR_PASSO:-2}"
+MANTER="${ATUALIZAR_MANTER:-3}"
+RESTAURAR="${ATUALIZAR_RESTAURAR:-}"
+ARQUIVO=nota-linux-x86_64
+
+log() { printf 'nota-atualizar: %s\n' "$*"; }
+
+# Em Git Bash (teste no Windows) o symlink so existe como atalho .lnk.
+case "$(uname -s)" in MINGW* | MSYS* | CYGWIN*) export MSYS=winsymlinks:lnk ;; esac
+
+mkdir -p "$OPT/versoes"
+TMP=""
+LOCKDIR=""
+limpar() {
+  [ -n "$TMP" ] && rm -rf "$TMP"
+  [ -n "$LOCKDIR" ] && rmdir "$LOCKDIR" 2>/dev/null
+  return 0
+}
+trap limpar EXIT
+
+# --- trava: uma atualizacao por vez ---
+if command -v flock >/dev/null 2>&1; then
+  exec 9>"$OPT/.trava"
+  if ! flock -n 9; then
+    log "ja ha outra atualizacao em andamento; saindo."
+    exit 0
+  fi
+else
+  # Sem flock (so no teste em Git Bash): trava por pasta.
+  if mkdir "$OPT/.trava.d" 2>/dev/null; then
+    LOCKDIR="$OPT/.trava.d"
+  else
+    log "ja ha outra atualizacao em andamento; saindo."
+    exit 0
+  fi
+fi
+
+baixar() { # baixar <nome> <destino>
+  curl --fail --silent --show-error --location --max-time 300 --retry 2 --retry-delay 3 \
+    --output "$2" "$URL/$1"
+}
+
+# Le um arquivo de texto da release para o stdout (sem tocar o disco).
+ler_texto() { # ler_texto <nome>
+  curl --fail --silent --show-error --location --max-time 60 --retry 2 --retry-delay 3 "$URL/$1"
+}
+
+sha_valido() { [[ "$1" =~ ^[0-9a-f]{40}$ ]]; }
+
+instalado() {
+  if [ -L "$OPT/atual" ]; then
+    basename "$(readlink "$OPT/atual")"
+  fi
+}
+
+# Troca um symlink de forma atomica: cria o novo ao lado e o `mv -T` o poe no lugar (rename).
+# (No Git Bash o symlink e um atalho .lnk que o mv nao entende; la, so no teste, vai direto.)
+trocar_simbolico() { # trocar_simbolico <alvo> <link>
+  case "$(uname -s)" in
+    MINGW* | MSYS* | CYGWIN*) ln -sfn "$1" "$2" ;;
+    *)
+      ln -sfn "$1" "$2.novo"
+      mv -T "$2.novo" "$2"
+      ;;
+  esac
+}
+
+# Aponta <OPT>/atual para a versao; e o <BIN> para <OPT>/atual/nota.
+trocar_link() { # trocar_link <sha>
+  trocar_simbolico "versoes/$1" "$OPT/atual"
+  if [ "$(readlink "$BIN" 2>/dev/null || true)" != "$OPT/atual/nota" ]; then
+    mkdir -p "$(dirname "$BIN")"
+    trocar_simbolico "$OPT/atual/nota" "$BIN"
+  fi
+}
+
+saude_padrao() {
+  systemctl is-active --quiet nota.service || return 1
+  local saida
+  # shellcheck disable=SC2086
+  saida=$($COMO "$OPT/atual/nota" estado --estado "$ESTADO" --json 2>/dev/null) || return 1
+  grep -Eq '"destravado"[[:space:]]*:[[:space:]]*true' <<<"$saida"
+}
+
+saudavel() {
+  if [ -n "$SAUDE" ]; then
+    bash -c "$SAUDE" >/dev/null 2>&1
+  else
+    saude_padrao
+  fi
+}
+
+esperar_saude() {
+  local fim=$((SECONDS + ESPERA))
+  while :; do
+    saudavel && return 0
+    [ "$SECONDS" -ge "$fim" ] && return 1
+    sleep "$PASSO"
+  done
+}
+
+restaurar_dados() { # restaurar_dados <nota anterior>
+  local nota="$1"
+  # So se a versao anterior tem o comando `copias restaurar`: o texto de ajuda a menciona.
+  if ! "$nota" --ajuda 2>/dev/null | grep -q 'copias restaurar'; then
+    log "a versao anterior nao tem 'nota copias restaurar'; os dados ficam como estao."
+    return 0
+  fi
+  log "restaurando os dados da copia mais nova."
+  if [ -n "$RESTAURAR" ]; then
+    NOTA_ANTERIOR="$nota" bash -c "$RESTAURAR" || log "a restauracao dos dados falhou; confira 'nota copias' a mao."
+  else
+    # shellcheck disable=SC2086
+    $COMO "$nota" copias restaurar --cofre "$COFRE" --estado "$ESTADO" \
+      || log "a restauracao dos dados falhou; confira 'nota copias' a mao."
+  fi
+}
+
+marcar_ruim() {
+  printf '%s\n' "$1" >>"$OPT/ruins"
+}
+
+ruim() {
+  [ -f "$OPT/ruins" ] && grep -qx "$1" "$OPT/ruins"
+}
+
+podar() {
+  local atual anterior="$1" n=0 v
+  atual="$(instalado)"
+  # as mais novas primeiro
+  while IFS= read -r v; do
+    [ -n "$v" ] || continue
+    n=$((n + 1))
+    if [ "$n" -gt "$MANTER" ] && [ "$v" != "$atual" ] && [ "$v" != "$anterior" ]; then
+      rm -rf "${OPT:?}/versoes/$v"
+    fi
+  done < <(ls -1t "$OPT/versoes" 2>/dev/null || true)
+}
+
+# --- 1. o que a release diz ---
+BUILD_NOVO="$(ler_texto BUILD 2>/dev/null | tr -d '[:space:]' || true)"
+if ! sha_valido "$BUILD_NOVO"; then
+  log "nao consegui ler o BUILD da release (sem rede, ou release ainda nao publicada); tento na proxima."
+  exit 0
+fi
+ATUAL="$(instalado)"
+if [ "$BUILD_NOVO" = "$ATUAL" ]; then
+  exit 0
+fi
+if ruim "$BUILD_NOVO"; then
+  exit 0
+fi
+VISTO="${ATUAL:0:12}"
+log "versao nova ${BUILD_NOVO:0:12} (instalada: ${VISTO:-nenhuma})."
+
+# --- 2. baixa, confere, fumaca ---
+TMP="$(mktemp -d "$OPT/.baixando.XXXXXX")"
+if ! baixar "$ARQUIVO" "$TMP/$ARQUIVO" || ! baixar SHA256SUMS "$TMP/SHA256SUMS"; then
+  log "falha ao baixar a versao ${BUILD_NOVO:0:12}; tento na proxima."
+  exit 0
+fi
+# O BUILD sobe por ultimo: se mudou durante o download, o que temos pode ser mistura.
+BUILD_DEPOIS="$(ler_texto BUILD 2>/dev/null | tr -d '[:space:]' || true)"
+if [ "$BUILD_DEPOIS" != "$BUILD_NOVO" ]; then
+  log "a release mudou durante o download; tento na proxima."
+  exit 0
+fi
+if ! (cd "$TMP" && sha256sum --check --status SHA256SUMS); then
+  log "ERRO: o SHA-256 de ${BUILD_NOVO:0:12} nao confere; nada foi trocado."
+  exit 1
+fi
+chmod 0755 "$TMP/$ARQUIVO"
+if ! "$TMP/$ARQUIVO" --version >/dev/null 2>&1 && ! "$TMP/$ARQUIVO" --help >/dev/null 2>&1; then
+  log "ERRO: o binario de ${BUILD_NOVO:0:12} nao roda (nota --version e --help falharam); nada foi trocado."
+  exit 1
+fi
+
+# --- 3. instala e troca ---
+DESTINO="$OPT/versoes/$BUILD_NOVO"
+rm -rf "$DESTINO" "$DESTINO.novo"
+mkdir "$DESTINO.novo"
+mv "$TMP/$ARQUIVO" "$DESTINO.novo/nota"
+mv -T "$DESTINO.novo" "$DESTINO"
+trocar_link "$BUILD_NOVO"
+log "trocado para ${BUILD_NOVO:0:12}; reiniciando o servico."
+bash -c "$REINICIAR"
+
+# --- 4. saude, e volta se precisar ---
+if esperar_saude; then
+  log "atualizado: ${BUILD_NOVO:0:12} no ar e destravado."
+  podar "$ATUAL"
+  exit 0
+fi
+
+log "ERRO: ${BUILD_NOVO:0:12} nao ficou saudavel em ${ESPERA} s."
+marcar_ruim "$BUILD_NOVO"
+if [ -z "$ATUAL" ]; then
+  log "nao havia versao anterior para voltar; o servico fica como esta. Veja 'journalctl -u nota'."
+  exit 1
+fi
+log "voltando para ${ATUAL:0:12}."
+trocar_link "$ATUAL"
+bash -c "$PARAR" || true
+restaurar_dados "$OPT/versoes/$ATUAL/nota"
+bash -c "$REINICIAR"
+rm -rf "$DESTINO"
+if esperar_saude; then
+  log "voltou para ${ATUAL:0:12}; ${BUILD_NOVO:0:12} marcada como ruim e nao sera tentada de novo."
+else
+  log "ERRO: voltou para ${ATUAL:0:12} mas o servico continua sem saude; confira 'nota estado' e 'journalctl -u nota'."
+fi
+podar "$ATUAL"
+exit 1
