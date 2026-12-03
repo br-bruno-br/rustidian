@@ -1,0 +1,23 @@
+# Atualiza o `nota` para o ultimo commit verde da main (veja nota-atualizar e INSTALAR.md).
+# Copie para /etc/systemd/system/nota-atualizar.service. Quem dispara e o nota-atualizar.timer.
+[Unit]
+Description=Atualiza o nota (Rustidian sem tela) pela release continua do GitHub
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+# Root: troca /opt/rustidian/atual e /usr/local/bin/nota e reinicia o nota.service.
+ExecStart=/usr/local/sbin/nota-atualizar
+# Baixar (ate 5 min) + esperar a saude (60 s) + voltar e esperar de novo (60 s), com folga.
+TimeoutStartSec=15min
+# O script e a unica coisa que escreve: as versoes, os links e, na volta, os dados do nota.
+ProtectSystem=strict
+ReadWritePaths=/opt/rustidian /usr/local/bin /var/lib/nota /home/replay/cofre
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+Nice=10
