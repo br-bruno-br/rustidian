@@ -1,0 +1,138 @@
+name: Release continua do nota
+
+# Cada push em main que passou no "Rust checks" vira um binario `nota` (Linux x86_64, sem tela)
+# na release de tag `continuo` (prerelease). O notebook re-servidor baixa dali
+# (packaging/headless/nota-atualizar). Nada aqui publica um commit que nao passou nos testes:
+# o gatilho e o fim do "Rust checks" com conclusao `success`, de um push em main.
+#
+# Os arquivos da release:
+#   nota-linux-x86_64  o binario
+#   SHA256SUMS         "<hash>  nota-linux-x86_64"
+#   BUILD              o SHA completo do commit (subido POR ULTIMO: quem le o BUILD novo
+#                      encontra o binario e o SHA256SUMS ja trocados)
+on:
+  workflow_run:
+    workflows: ['Rust checks']
+    types: [completed]
+  pull_request:
+    paths:
+      - 'packaging/headless/**'
+      - '.github/workflows/continuo.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+# Uma publicacao por vez; a que chega no meio espera (so a mais nova fica na fila).
+concurrency:
+  group: continuo
+  cancel-in-progress: false
+
+jobs:
+  scripts:
+    # Confere os scripts do HP (sem systemd, contra uma "release" falsa em pasta temporaria).
+    if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Sintaxe dos scripts
+        run: |
+          for f in packaging/headless/nota-atualizar packaging/headless/nota-drive packaging/headless/testes/*.sh; do
+            bash -n "$f"
+          done
+      - name: Teste do atualizador
+        run: bash packaging/headless/testes/testar-atualizador.sh
+
+  publicar:
+    # So um push em main (nao pull request, nem fork) que passou no "Rust checks".
+    if: >-
+      github.event_name == 'workflow_run'
+      && github.event.workflow_run.conclusion == 'success'
+      && github.event.workflow_run.event == 'push'
+      && github.event.workflow_run.head_branch == 'main'
+      && github.event.workflow_run.head_repository.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      CARGO_TERM_COLOR: always
+      GH_TOKEN: ${{ github.token }}
+      SHA: ${{ github.event.workflow_run.head_sha }}
+      RUSTIDIAN_COMMIT: ${{ github.event.workflow_run.head_sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          fetch-depth: 0
+      - name: Confere que este commit ainda e o caminho da main (nada de voltar no tempo)
+        id: ordem
+        run: |
+          git fetch --no-tags origin main
+          if ! git merge-base --is-ancestor "$SHA" origin/main; then
+            echo "O commit $SHA nao esta mais na main (historia reescrita); nada a publicar."
+            echo "publicar=nao" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # Se a release ja tem um BUILD MAIS NOVO que este commit (um push seguinte terminou
+          # os testes antes), publicar este seria trocar o binario por um mais velho.
+          mkdir -p velho
+          if gh release download continuo --pattern BUILD --dir velho 2>/dev/null; then
+            ATUAL=$(tr -d '[:space:]' < velho/BUILD)
+            if [ "$ATUAL" != "$SHA" ] && git cat-file -e "$ATUAL^{commit}" 2>/dev/null \
+               && git merge-base --is-ancestor "$SHA" "$ATUAL"; then
+              echo "A release ja tem $ATUAL, que e mais novo que $SHA; nada a publicar."
+              echo "publicar=nao" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          fi
+          echo "publicar=sim" >> "$GITHUB_OUTPUT"
+      - name: Instala o Rust declarado
+        if: steps.ordem.outputs.publicar == 'sim'
+        run: rustup toolchain install 1.95.0 --profile minimal
+      - name: Restaura o cache de compilacao
+        if: steps.ordem.outputs.publicar == 'sim'
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        env:
+          RUSTUP_TOOLCHAIN: '1.95.0'
+        with:
+          cache-on-failure: true
+      - name: Compila o nota (release, sem tela)
+        if: steps.ordem.outputs.publicar == 'sim'
+        run: cargo +1.95.0 build --release --locked --no-default-features --bin nota
+      - name: Prepara os arquivos e faz o teste de fumaca
+        if: steps.ordem.outputs.publicar == 'sim'
+        run: |
+          mkdir -p saida
+          cp target/release/nota saida/nota-linux-x86_64
+          chmod 0755 saida/nota-linux-x86_64
+          saida/nota-linux-x86_64 --ajuda > /dev/null
+          (cd saida && sha256sum nota-linux-x86_64 > SHA256SUMS && sha256sum --check SHA256SUMS)
+          printf '%s\n' "$SHA" > saida/BUILD
+          ls -l saida
+      - name: Garante a tag e a release `continuo`, apontando para este commit
+        if: steps.ordem.outputs.publicar == 'sim'
+        run: |
+          gh api -X PATCH "repos/$GITHUB_REPOSITORY/git/refs/tags/continuo" -f sha="$SHA" -F force=true >/dev/null 2>&1 \
+            || gh api -X POST "repos/$GITHUB_REPOSITORY/git/refs" -f ref=refs/tags/continuo -f sha="$SHA" >/dev/null
+          if ! gh release view continuo >/dev/null 2>&1; then
+            gh release create continuo --prerelease --latest=false --verify-tag \
+              --title "Nota continuo (main)" \
+              --notes "Binario do nota (Linux x86_64, sem tela) do ultimo commit da main que passou nos testes. Troca sozinho; nao e uma versao estavel."
+          fi
+      - name: Sobe o binario e o SHA256SUMS, e so depois o BUILD
+        if: steps.ordem.outputs.publicar == 'sim'
+        run: |
+          # `--clobber` troca o asset de mesmo nome. Quem baixa no meio le o BUILD primeiro (o
+          # antigo, igual ao que ja tem) e para; o BUILD novo so aparece com o resto no lugar.
+          gh release upload continuo saida/nota-linux-x86_64 saida/SHA256SUMS --clobber
+          gh release upload continuo saida/BUILD --clobber
+          gh release edit continuo --prerelease --latest=false --notes "Binario do nota (Linux x86_64, sem tela) do commit ${SHA} (main, passou no Rust checks). Troca sozinho; nao e uma versao estavel."
+      - name: Confere o que ficou publicado
+        if: steps.ordem.outputs.publicar == 'sim'
+        run: |
+          mkdir -p conferir
+          gh release download continuo --dir conferir --clobber
+          test "$(tr -d '[:space:]' < conferir/BUILD)" = "$SHA"
+          (cd conferir && sha256sum --check SHA256SUMS)
