@@ -495,3 +495,8 @@ button:active { background: var(--pressionado); }
   background: var(--atencao-fundo);
   color: var(--atencao-texto);
 }
+
+/* Áudio embutido na leitura. */
+.audio { margin: 10px 0; }
+.audio audio { width: 100%; }
+.audio .audio-nome { display: block; margin-top: 2px; font-size: 13px; color: var(--suave); overflow-wrap: anywhere; }

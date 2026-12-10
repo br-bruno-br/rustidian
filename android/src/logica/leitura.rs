@@ -4,12 +4,14 @@
 
 use std::cell::Cell;
 use std::io;
+use std::path::Path;
 
 use nota_sync::caminhos::dobrar;
 use nota_sync::cofre as disco;
 
 use super::cofre::{Cofre, Tipo};
 use super::markdown::{self, Mundo};
+use super::midia;
 use super::nomes::{pasta_de, ultimo_componente};
 
 /// Quantas pastas e notas olhar no máximo ao montar o índice de nomes.
@@ -179,6 +181,14 @@ impl Mundo for MundoDoCofre {
             return Some(format!("data:{tipo};base64,{}", base64(&bytes)));
         }
         None
+    }
+
+    fn audio(&self, origem: &str, de: &str) -> Option<String> {
+        if !midia::eh_audio(origem) {
+            return None;
+        }
+        let rel = midia::resolver_anexo(self.cofre.raiz(), origem, Path::new(pasta_de(de)))?;
+        Some(midia::url_do_audio(&rel))
     }
 }
 
@@ -456,6 +466,33 @@ mod testes {
             m.imagem("../raiz.png", "Fotos/n.md").as_deref(),
             Some(esperado.as_str())
         );
+    }
+
+    #[test]
+    fn audio_do_cofre_vira_player_e_o_que_falta_vira_aviso() {
+        let (_t, c) = cofre();
+        fs::create_dir_all(c.raiz().join("Gravações")).unwrap();
+        fs::write(c.raiz().join("Gravações/Voz nova.webm"), b"x").unwrap();
+        fs::create_dir_all(c.raiz().join(".trash")).unwrap();
+        fs::write(c.raiz().join(".trash/velho.webm"), b"x").unwrap();
+        let m = MundoDoCofre::com_notas(&c, &[]);
+        let p = markdown::renderizar(
+            "![[Voz nova.webm]] ![[velho.webm]] ![[Voz nova.png]]",
+            "N.md",
+            &m,
+        );
+        assert!(
+            p.html
+                .contains("src=\"/cofre-audio/Grava%C3%A7%C3%B5es/Voz%20nova.webm\""),
+            "{}",
+            p.html
+        );
+        assert!(
+            p.html.contains("Áudio não encontrado: velho.webm"),
+            "{}",
+            p.html
+        );
+        assert_eq!(p.html.matches("<audio").count(), 1);
     }
 
     #[test]

@@ -18,6 +18,7 @@
 use std::collections::HashMap;
 use std::ops::Range;
 
+use super::midia;
 use pulldown_cmark::{Alignment, CodeBlockKind, Event, LinkType, Options, Parser, Tag, TagEnd};
 
 /// O que o Markdown precisa saber do cofre (separado para testar sem disco).
@@ -28,6 +29,11 @@ pub trait Mundo {
     /// A imagem como URI `data:` se for um arquivo de imagem **de dentro do cofre**; `None`
     /// para qualquer outra coisa (fora do cofre, grande demais, não é imagem).
     fn imagem(&self, origem: &str, de: &str) -> Option<String>;
+    /// A URL (`/cofre-audio/...`) do áudio se `origem` é um arquivo de áudio **do cofre**;
+    /// `None` se não existe ou não é áudio. Por padrão nada é áudio.
+    fn audio(&self, _origem: &str, _de: &str) -> Option<String> {
+        None
+    }
 }
 
 /// Para onde um toque em link leva.
@@ -348,8 +354,40 @@ impl<'a> Renderizador<'a> {
         }
     }
 
+    /// `![[x.webm]]` / `![t](x.webm)`: um player com o nome (ou o texto do apelido) embaixo.
+    fn fim_do_audio(&mut self, img: &ImagemAberta, nome: &str) {
+        let url = if esquema(&img.destino).is_some() {
+            None
+        } else {
+            let origem = decodificar_percentual(sem_ancora(img.destino.trim()));
+            self.mundo.audio(&origem, self.de)
+        };
+        match url {
+            Some(url) => {
+                let texto = if img.alt.trim().is_empty() {
+                    nome
+                } else {
+                    img.alt.trim()
+                };
+                self.saida.push_str(&format!(
+                    "<div class=\"audio\"><audio controls preload=\"metadata\" src=\"{}\"></audio><span class=\"audio-nome\">{}</span></div>",
+                    escapar(&url),
+                    escapar(texto)
+                ));
+            }
+            None => self.saida.push_str(&format!(
+                "<span class=\"imagem-fora\">{}</span>",
+                escapar(&format!("Áudio não encontrado: {nome}"))
+            )),
+        }
+    }
+
     fn fim_da_imagem(&mut self, img: &ImagemAberta) {
         let nome = nome_da_imagem(&img.destino);
+        if midia::eh_audio(&nome) {
+            self.fim_do_audio(img, &nome);
+            return;
+        }
         let dentro = if esquema(&img.destino).is_some() {
             None
         } else {
@@ -609,6 +647,7 @@ mod testes {
     struct Falso {
         notas: Vec<(&'static str, &'static str)>,
         imagens: Vec<&'static str>,
+        audios: Vec<&'static str>,
     }
 
     impl Mundo for Falso {
@@ -623,6 +662,11 @@ mod testes {
                 .contains(&origem)
                 .then(|| "data:image/png;base64,AAAA".to_string())
         }
+        fn audio(&self, origem: &str, _de: &str) -> Option<String> {
+            self.audios
+                .contains(&origem)
+                .then(|| midia::url_do_audio(std::path::Path::new(origem)))
+        }
     }
 
     fn mundo() -> Falso {
@@ -632,6 +676,7 @@ mod testes {
                 ("Pasta/Outra nota", "Pasta/Outra nota.md"),
             ],
             imagens: vec!["foto.png", "img/dentro.png"],
+            audios: vec!["voz.webm", "Gravações/Reunião 1.ogg"],
         }
     }
 
@@ -679,6 +724,7 @@ mod testes {
             "section",
             "details",
             "summary",
+            "audio",
         ];
         const ATRIBUTOS: &[&str] = &[
             "class",
@@ -691,7 +737,10 @@ mod testes {
             "value",
             "src",
             "alt",
+            "preload",
         ];
+        // Atributo sem valor (só `controls`, e só no `<audio>`).
+        const BOOLEANOS: &[&str] = &["controls"];
         let mut resto = html;
         while let Some(i) = resto.find('<') {
             let depois = &resto[i + 1..];
@@ -705,14 +754,30 @@ mod testes {
                 // name="valor" ... (o valor nunca tem aspas, vem escapado)
                 let mut a = atrs.trim();
                 while !a.is_empty() {
-                    let eq = a.find("=\"").expect("atributo sem valor entre aspas");
-                    let nome_atr = a[..eq].trim();
+                    let fim_nome = a.find(['=', ' ']).unwrap_or(a.len());
+                    let nome_atr = &a[..fim_nome];
+                    if !a[fim_nome..].starts_with('=') {
+                        assert!(
+                            BOOLEANOS.contains(&nome_atr) && nome == "audio",
+                            "atributo sem valor não permitido: {nome_atr} em <{tag}>"
+                        );
+                        a = a[fim_nome..].trim();
+                        continue;
+                    }
                     assert!(
                         ATRIBUTOS.contains(&nome_atr),
                         "atributo não permitido: {nome_atr} em <{tag}>"
                     );
-                    let valor = &a[eq + 2..];
+                    let valor = &a[fim_nome + 1..];
+                    assert!(valor.starts_with('"'), "valor sem aspas em <{tag}>");
+                    let valor = &valor[1..];
                     let f = valor.find('"').expect("valor sem fechar");
+                    if nome == "audio" && nome_atr == "src" {
+                        assert!(
+                            valor[..f].starts_with("/cofre-audio/"),
+                            "src de <audio>: {tag}"
+                        );
+                    }
                     a = valor[f + 1..].trim();
                 }
             }
@@ -1002,6 +1067,65 @@ mod testes {
         );
         assert!(!p.html.contains("<img"));
         assert!(p.html.contains("imagem: y.png"));
+    }
+
+    // ---------- 4b. Áudio ----------
+
+    #[test]
+    fn embed_de_audio_vira_player_com_a_url_do_cofre() {
+        let p = md("![[voz.webm]]");
+        assert!(
+            p.html.contains(
+                "<div class=\"audio\"><audio controls preload=\"metadata\" src=\"/cofre-audio/voz.webm\"></audio><span class=\"audio-nome\">voz.webm</span></div>"
+            ),
+            "{}",
+            p.html
+        );
+        so_marcacao_permitida(&p.html);
+    }
+
+    #[test]
+    fn audio_com_acento_espaco_e_apelido() {
+        let p = md(
+            "![[Gravações/Reunião 1.ogg|Reunião de segunda]]\n\n![Ata](voz.webm)\n\n![](Grava%C3%A7%C3%B5es/Reuni%C3%A3o%201.ogg)",
+        );
+        assert!(
+            p.html
+                .contains("src=\"/cofre-audio/Grava%C3%A7%C3%B5es/Reuni%C3%A3o%201.ogg\""),
+            "{}",
+            p.html
+        );
+        assert!(
+            p.html
+                .contains("<span class=\"audio-nome\">Reunião de segunda</span>")
+        );
+        assert!(p.html.contains("<span class=\"audio-nome\">Ata</span>"));
+        assert!(
+            p.html
+                .contains("<span class=\"audio-nome\">Reunião 1.ogg</span>")
+        );
+        assert_eq!(p.html.matches("<audio").count(), 3);
+        so_marcacao_permitida(&p.html);
+    }
+
+    #[test]
+    fn audio_ausente_ou_de_fora_vira_aviso() {
+        let p = md("![[sumiu.webm]] ![x](https://x.com/a.mp3) ![[img/dentro.png]]");
+        assert!(!p.html.contains("<audio"), "{}", p.html);
+        assert!(p.html.contains("Áudio não encontrado: sumiu.webm"));
+        assert!(p.html.contains("Áudio não encontrado: a.mp3"));
+        assert_eq!(p.html.matches("<img").count(), 1);
+        so_marcacao_permitida(&p.html);
+    }
+
+    #[test]
+    fn audio_digitado_a_mao_continua_bloqueado() {
+        let p = md(
+            "<audio controls src=\"https://evil.com/a.mp3\"></audio>\n\nTexto <audio src=\"//evil/a.mp3\" onerror=\"x\"></audio>\n",
+        );
+        assert!(!p.html.contains("<audio"), "{}", p.html);
+        assert!(p.html.contains("&lt;audio"));
+        so_marcacao_permitida(&p.html);
     }
 
     // ---------- 5. Tarefas ----------

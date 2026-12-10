@@ -9,6 +9,7 @@ pub mod conexao;
 pub mod leitura;
 pub mod local;
 pub mod markdown;
+pub mod midia;
 pub mod nomes;
 pub mod ordem;
 pub mod portao;

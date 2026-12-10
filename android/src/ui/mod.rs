@@ -17,6 +17,44 @@ pub mod sincronizar;
 /// O CSS do app inteiro (claro e escuro pelo tema do sistema).
 pub const CSS: &str = include_str!("../estilo.css");
 
+/// Liga `/cofre-audio/...` ao cofre: a WebView pede o áudio embutido nas notas e o Rust
+/// responde com `Range` (ver `logica::midia`). Só existe onde há renderer.
+#[cfg(any(feature = "desktop", feature = "mobile"))]
+fn servir_audio_do_cofre(raiz: std::path::PathBuf) {
+    #[cfg(feature = "desktop")]
+    use dioxus::desktop::use_asset_handler;
+    #[cfg(all(feature = "mobile", not(feature = "desktop")))]
+    use dioxus::mobile::use_asset_handler;
+
+    use crate::logica::midia;
+
+    use_asset_handler(midia::PREFIXO_URL, move |pedido, responder| {
+        let raiz = raiz.clone();
+        let caminho = pedido
+            .uri()
+            .path()
+            .trim_start_matches('/')
+            .strip_prefix(midia::PREFIXO_URL)
+            .map(|r| r.trim_start_matches('/').to_string())
+            .unwrap_or_default();
+        let faixa = pedido
+            .headers()
+            .get("range")
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_string);
+        // Disco fora da thread da interface (o `responder` pode ser usado de outra thread).
+        std::thread::spawn(move || {
+            let r = midia::servir(&raiz, &caminho, faixa.as_deref());
+            let mut b = dioxus::desktop::wry::http::Response::builder().status(r.status);
+            for (nome, valor) in &r.cabecalhos {
+                b = b.header(*nome, valor.as_str());
+            }
+            let resposta = b.body(r.corpo).unwrap_or_default();
+            responder.respond(resposta);
+        });
+    });
+}
+
 /// O componente raiz do app: abre o cofre ou mostra por que não conseguiu.
 #[component]
 pub fn App() -> Element {
@@ -45,6 +83,8 @@ pub fn Raiz(servicos: Servicos, inicial: Option<Rota>) -> Element {
     let nav = use_context_provider(|| Navegacao::nova(inicial.clone().unwrap_or_else(Rota::raiz)));
     let edicao = use_context_provider(Edicao::nova);
     let vista = use_context_provider(VistaSync::nova);
+    #[cfg(any(feature = "desktop", feature = "mobile"))]
+    servir_audio_do_cofre(servicos.cofre.raiz().to_path_buf());
 
     // Escuta a WebView: Voltar do Android, app indo para segundo plano ou voltando à tela e o
     // tique (salvamento automático e olhar o que a sincronização fez).
