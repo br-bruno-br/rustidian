@@ -48,8 +48,8 @@ estado da frente: cada fatia tem dono, critério de pronto e situação.
 
 | # | Fatia | Onde | Depende de | Situação |
 |---|---|---|---|---|
-| A0 | Protótipo descartável (fora do repo): decodificar `.webm` e `.ogg` Opus, codificar Ogg Opus 24 kbps mono, capturar 10 s e tocar, tudo em Rust puro no Windows com o 1.95. Escolher as crates. | `C:\dev\_trabalho\audio-prova` | — | pendente |
-| A1 | Android: **tocar**. `![[x.webm/ogg/m4a/mp3/wav/flac/3gp]]` vira `<audio controls>` servido por um asset handler `cofre-audio` (Range 206, preso ao cofre, só extensões de áudio). | `android/` | — | pendente |
+| A0 | Protótipo descartável (fora do repo): decodificar `.webm` e `.ogg` Opus, codificar Ogg Opus 24 kbps mono, capturar 10 s e tocar, tudo em Rust puro no Windows com o 1.95. Escolher as crates. | `C:\dev\_trabalho\audio-prova` | — | pausado em 10/12 (protótipo em andamento) |
+| A1 | Android: **tocar**. `![[x.webm/ogg/m4a/mp3/wav/flac/3gp]]` vira `<audio controls>` servido por um asset handler `cofre-audio` (Range 206, preso ao cofre, só extensões de áudio). | `android/` | — | pausado em 10/12 (branch `audio-a1`, falta corrigir o modo mobile) |
 | A2 | Android: **gravar**. Permissão `microphone`; botão Gravar na nota; tela com cronômetro e Parar; JS `MediaRecorder` webm/opus 24 kbps em pedaços de 1 s; Rust grava em `.gravando-*.tmp` pelo portão do Cofre; ao parar, renomeia para `Gravação AAAA-MM-DD HHhMM.webm` e insere `![[...]]` no cursor. Ao ficar oculto, para e salva. | `android/` | A1 | pendente |
 | P1 | PC: **tocar**. `is_audio`; índice de anexos de áudio; player (tocar/pausar, posição, tempo) no editor e na prévia; thread de áudio com `mpsc` + `request_repaint`. Saída de áudio atrás de um trait, para testar sem dispositivo. | `src/` | A0 | pendente |
 | P2 | PC: **gravar**. Comando "Gravar áudio" na paleta e botão no cabeçalho do editor; `cpal` → 48 kHz mono → Opus → `.gravando.tmp` → `Gravação AAAA-MM-DD HHhMM.ogg` (sem sobrescrever) → embed no cursor; indicador com cronômetro e Parar; aviso perto de 45 MiB. | `src/` | A0, P1 | pendente |
