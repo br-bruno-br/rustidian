@@ -1,6 +1,6 @@
 use eframe::egui::{self, FontId, RichText, TextEdit};
 use rustidian::{metadata, tab::Tab};
-use serde_yaml_ng::Value;
+use serde_yaml_ng::{Mapping, Value};
 use std::path::PathBuf;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -45,6 +45,16 @@ struct Field {
     items: Vec<String>,
     new_item: String,
     checked: bool,
+    editing: Editing,
+}
+
+/// O que está em edição na propriedade: enquanto isso, um link aparece como texto.
+#[derive(Default)]
+struct Editing {
+    /// O valor (0) ou o item da lista com o foco.
+    item: Option<usize>,
+    /// O botão de editar pede o foco para o campo no quadro seguinte.
+    focus: bool,
 }
 impl Field {
     fn new(name: String, value: &Value) -> Self {
@@ -92,6 +102,7 @@ impl Field {
             },
             new_item: String::new(),
             checked: value.as_bool().unwrap_or(false),
+            editing: Editing::default(),
         }
     }
     fn value(&self) -> Result<Value, String> {
@@ -110,12 +121,153 @@ impl Field {
     }
 }
 
+/// O alvo, quando o valor é exatamente um `[[link]]` (com apelido ou `#Título`).
+fn link_target(value: &str) -> Option<String> {
+    if !value.starts_with("[[") {
+        return None;
+    }
+    let mut spans = rustidian::vault::wiki_spans(value).into_iter();
+    let (span, target) = spans.next()?;
+    (span == (0..value.len())).then_some(target)
+}
+
+fn link_label(target: &str) -> &str {
+    target
+        .split_once('|')
+        .map(|(_, alias)| alias)
+        .filter(|alias| !alias.is_empty())
+        .unwrap_or(target)
+}
+
+/// O link clicável e, ao lado, o botão de editar; o booleano diz que o botão foi clicado.
+fn link_value(ui: &mut egui::Ui, target: &str) -> (egui::Response, bool) {
+    let size = crate::theme::document_size(ui, 18.0);
+    let link = ui.link(RichText::new(link_label(target)).size(size));
+    ui.spacing_mut().button_padding = egui::vec2(2.0, 0.0);
+    let tip = rustidian::i18n::t("Edit property link");
+    let image = crate::theme::icon_image(crate::theme::Icon::Edit, ui.visuals().weak_text_color())
+        .fit_to_exact_size(egui::vec2(14.0, 14.0));
+    let edit = ui
+        .add(egui::Button::image(image).frame_when_inactive(false))
+        .on_hover_text(tip);
+    let enabled = ui.is_enabled();
+    edit.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, tip));
+    (link, edit.clicked())
+}
+
+/// O valor de texto ou número: o link ou o campo. Devolve também o alvo do link clicado.
+fn text_value(
+    ui: &mut egui::Ui,
+    text: &mut String,
+    salt: (&PathBuf, &str),
+    editing: &mut Editing,
+    kind: Kind,
+    width: f32,
+) -> (egui::Response, Option<String>) {
+    if kind == Kind::Text
+        && editing.item.is_none()
+        && let Some(target) = link_target(text)
+    {
+        let (response, edit) = link_value(ui, &target);
+        if edit {
+            editing.item = Some(0);
+            editing.focus = true;
+        }
+        let follow = crate::theme::link_clicked(&response).then_some(target);
+        return (response, follow);
+    }
+    let response = ui.add(
+        TextEdit::singleline(text)
+            .id_salt(salt)
+            .font(FontId::proportional(crate::theme::document_size(ui, 18.0)))
+            .frame(egui::Frame::NONE)
+            .desired_width(width)
+            .margin(egui::Margin::symmetric(4, 0))
+            .hint_text(if kind == Kind::Number {
+                "Número"
+            } else {
+                "Vazio"
+            }),
+    );
+    if std::mem::take(&mut editing.focus) {
+        response.request_focus();
+    }
+    editing.item = ui
+        .memory(|memory| memory.has_focus(response.id))
+        .then_some(0);
+    (response, None)
+}
+
+/// Um item da lista (o último campo do `salt` é a posição): o link ou o campo de texto.
+/// Devolve também o alvo do link clicado.
+fn list_item(
+    ui: &mut egui::Ui,
+    value: &mut String,
+    salt: (&PathBuf, &str, usize),
+    editing: &mut Editing,
+    tags: bool,
+    max_width: f32,
+) -> (egui::Response, Option<String>) {
+    let index = salt.2;
+    if editing.item != Some(index)
+        && let Some(target) = link_target(value)
+    {
+        let (response, edit) = link_value(ui, &target);
+        if edit {
+            editing.item = Some(index);
+            editing.focus = true;
+        }
+        let follow = crate::theme::link_clicked(&response).then_some(target);
+        return (response, follow);
+    }
+    let font = FontId::proportional(crate::theme::document_size(ui, 18.0));
+    let color = ui.visuals().text_color();
+    let width = ui
+        .fonts_mut(|fonts| {
+            fonts
+                .layout_no_wrap(value.clone(), font.clone(), color)
+                .size()
+                .x
+                + 4.0
+        })
+        .clamp(24.0, max_width.max(24.0));
+    let mut input = TextEdit::singleline(value)
+        .id_salt(salt)
+        .font(font)
+        .frame(egui::Frame::NONE)
+        .margin(egui::Margin::symmetric(2, 0))
+        .desired_width(width);
+    if tags {
+        input = input.text_color(crate::theme::accent(ui));
+    }
+    let text = ui.add(input);
+    if editing.item == Some(index) && std::mem::take(&mut editing.focus) {
+        text.request_focus();
+    }
+    // Com o foco pedido para outro item, este não o retoma.
+    if !editing.focus && ui.memory(|memory| memory.has_focus(text.id)) {
+        editing.item = Some(index);
+    } else if editing.item == Some(index) {
+        editing.item = None;
+    }
+    (text, None)
+}
+
+fn fields_of(values: &Mapping) -> Vec<Field> {
+    values
+        .iter()
+        .filter_map(|(name, value)| name.as_str().map(|name| Field::new(name.into(), value)))
+        .collect()
+}
+
 #[derive(Default)]
 pub struct Properties {
     path: PathBuf,
     header: String,
     fields: Vec<Field>,
     error: Option<String>,
+    /// Link clicado neste quadro; o app o segue como um link do corpo da nota.
+    pub follow: Option<String>,
 }
 
 impl Properties {
@@ -145,13 +297,7 @@ impl Properties {
             self.path = tab.document.path.clone();
             self.header = header.into();
             self.error = None;
-            self.fields = parsed
-                .values
-                .iter()
-                .filter_map(|(name, value)| {
-                    name.as_str().map(|name| Field::new(name.into(), value))
-                })
-                .collect();
+            self.fields = fields_of(&parsed.values);
         }
         let open_id = ui.scope_id().with(("properties-open", &tab.document.path));
         let mut open = ui
@@ -263,29 +409,25 @@ impl Properties {
                     match field.kind {
                         Kind::Text | Kind::Number => {
                             // The same fixed, centred cell as the name, so both share one line.
-                            let input = ui
+                            let (input, clicked) = ui
                                 .allocate_ui_with_layout(
                                     egui::vec2(value_width, 33.5),
                                     egui::Layout::left_to_right(egui::Align::Center),
                                     |ui| {
-                                        ui.add(
-                                            TextEdit::singleline(&mut field.text)
-                                                .id_salt((&tab.document.path, &field.name))
-                                                .font(FontId::proportional(
-                                                    crate::theme::document_size(ui, 18.0),
-                                                ))
-                                                .frame(egui::Frame::NONE)
-                                                .desired_width(value_width)
-                                                .margin(egui::Margin::symmetric(4, 0))
-                                                .hint_text(if field.kind == Kind::Number {
-                                                    "Número"
-                                                } else {
-                                                    "Vazio"
-                                                }),
+                                        text_value(
+                                            ui,
+                                            &mut field.text,
+                                            (&tab.document.path, field.name.as_str()),
+                                            &mut field.editing,
+                                            field.kind,
+                                            value_width,
                                         )
                                     },
                                 )
                                 .inner;
+                            if clicked.is_some() {
+                                self.follow = clicked;
+                            }
                             crate::ui_probe::record(
                                 ui.ctx(),
                                 format!("property:{}:value", field.name),
@@ -313,10 +455,19 @@ impl Properties {
                                     field
                                         .items
                                         .iter()
-                                        .map(|value| {
+                                        .enumerate()
+                                        .map(|(index, value)| {
+                                            let link = (field.editing.item != Some(index))
+                                                .then(|| link_target(value))
+                                                .flatten();
+                                            // O link mostra o apelido e leva o botão de editar.
+                                            let (shown, button) = match &link {
+                                                Some(target) => (link_label(target), 22.0),
+                                                None => (value.as_str(), 0.0),
+                                            };
                                             fonts
                                                 .layout_no_wrap(
-                                                    value.clone(),
+                                                    shown.to_owned(),
                                                     font.clone(),
                                                     egui::Color32::WHITE,
                                                 )
@@ -324,6 +475,7 @@ impl Properties {
                                                 .x
                                                 .max(20.0)
                                                 + 42.0
+                                                + button
                                         })
                                         .sum()
                                 });
@@ -352,40 +504,21 @@ impl Properties {
                                             ui.with_layout(
                                                 egui::Layout::left_to_right(egui::Align::Center),
                                                 |ui| {
-                                                    let width = ui
-                                                        .fonts_mut(|fonts| {
-                                                            fonts
-                                                                .layout_no_wrap(
-                                                                    value.clone(),
-                                                                    FontId::proportional(
-                                                                        crate::theme::document_size(
-                                                                            ui, 18.0,
-                                                                        ),
-                                                                    ),
-                                                                    ui.visuals().text_color(),
-                                                                )
-                                                                .size()
-                                                                .x
-                                                                + 4.0
-                                                        })
-                                                        .clamp(24.0, value_width.max(24.0));
-                                                    let mut input = TextEdit::singleline(value)
-                                                        .id_salt((
+                                                    let (text, clicked) = list_item(
+                                                        ui,
+                                                        value,
+                                                        (
                                                             &tab.document.path,
-                                                            &field.name,
+                                                            field.name.as_str(),
                                                             index,
-                                                        ))
-                                                        .font(FontId::proportional(
-                                                            crate::theme::document_size(ui, 18.0),
-                                                        ))
-                                                        .frame(egui::Frame::NONE)
-                                                        .margin(egui::Margin::symmetric(2, 0))
-                                                        .desired_width(width);
-                                                    if tags {
-                                                        input = input
-                                                            .text_color(crate::theme::accent(ui));
+                                                        ),
+                                                        &mut field.editing,
+                                                        tags,
+                                                        value_width,
+                                                    );
+                                                    if clicked.is_some() {
+                                                        self.follow = clicked;
                                                     }
-                                                    let text = ui.add(input);
                                                     edited |= text.changed();
                                                     ui.spacing_mut().button_padding =
                                                         egui::vec2(2.0, 0.0);
@@ -425,6 +558,7 @@ impl Properties {
                                 }
                                 if let Some(index) = remove {
                                     field.items.remove(index);
+                                    field.editing = Editing::default();
                                     edited = true;
                                 }
                                 let entry = ui.add(
@@ -508,7 +642,11 @@ impl Properties {
                         self.header = tab.document.text[parsed.range].into();
                     }
                 }
-                Err(error) => self.error = Some(error),
+                Err(error) => {
+                    self.error = Some(error);
+                    // Nada foi gravado: o painel volta a mostrar o que está no arquivo.
+                    self.fields = fields_of(&parsed.values);
+                }
             }
         }
         if let Some(error) = &self.error {

@@ -303,6 +303,9 @@ pub fn t(english: &str) -> &str {
             "Tecla desconhecida; use uma letra, um dígito, F1 a F24 ou Espaço"
         }
         "Use Ctrl, Alt or Win together with the key" => "Use Ctrl, Alt ou Win junto com a tecla",
+        // UPSTREAM-27 F-E
+        "Edit this property in Source mode" => "Edite esta propriedade no modo Fonte",
+        "Edit property link" => "Editar o link",
         other => other,
     }
 }

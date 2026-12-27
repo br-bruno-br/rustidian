@@ -5436,7 +5436,7 @@ impl NotesApp {
         for action in std::mem::take(&mut self.editor.embed_actions) {
             self.apply_preview_action(ui.ctx(), Some(action));
         }
-        if let Some(target) = follow {
+        if let Some(target) = self.properties.follow.take().or(follow) {
             self.follow_link(&target);
         }
     }
