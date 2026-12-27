@@ -485,20 +485,11 @@ fn clicar_na_tela(session: &mut Session, pos: egui::Pos2) {
     session.settle();
 }
 
-/// Dois cliques no mesmo quadro, depois de o clique anterior já ter passado.
+/// Duplo clique num ponto do desenho, depois de o clique anterior já ter passado.
 fn duplo_clique(session: &mut Session, ponto: [f32; 2]) {
+    session.settle();
     let pos = na_tela(session, ponto);
-    mover(session, pos);
-    session.settle();
-    for pressed in [true, false, true, false] {
-        session.harness.event(egui::Event::PointerButton {
-            pos,
-            button: egui::PointerButton::Primary,
-            pressed,
-            modifiers: egui::Modifiers::NONE,
-        });
-    }
-    session.settle();
+    super::canvas::double_click(session, pos);
 }
 
 /// Os pontos da seta, em coordenadas do desenho.

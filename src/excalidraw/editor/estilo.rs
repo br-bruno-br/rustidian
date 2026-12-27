@@ -93,8 +93,12 @@ impl Edicao {
             .show(ui.ctx(), |ui| {
                 egui::Frame::popup(ui.style()).show(ui, |ui| {
                     ui.set_max_width(230.0);
+                    // A `Area` limita a altura à do quadro anterior: sem isto o painel não
+                    // cresceria quando a seleção passa a pedir mais controles.
+                    let alto = (area.height() - 32.0).max(80.0);
+                    ui.set_max_height(alto);
                     egui::ScrollArea::vertical()
-                        .max_height((area.height() - 32.0).max(80.0))
+                        .max_height(alto)
                         .show(ui, |ui| pedido = estilos(ui, &atual));
                 });
             });

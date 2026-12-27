@@ -24,7 +24,7 @@ macro_rules! amostra {
 }
 
 /// A biblioteca de formas do cofre.
-#[cfg(feature = "desktop")]
+#[cfg_attr(not(feature = "desktop"), allow(dead_code))]
 mod biblioteca;
 /// A busca de texto dentro do desenho.
 #[cfg(feature = "desktop")]
