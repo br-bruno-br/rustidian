@@ -85,6 +85,10 @@ def vault(medidas, lado, dados):
 def backlink(medidas, lado, dados):
     for amostra in dados["samples"]:
         medidas.anotar("backlinks 2000: indexar", "ms", lado, amostra["index_us"] / 1000)
+        # A primeira consulta monta o índice inteiro; as outras só o leem (a mediana a esconde).
+        medidas.anotar(
+            "backlinks 2000: primeira consulta", "ms", lado, amostra["queries"][0]["elapsed_us"] / 1000
+        )
         for consulta in amostra["queries"]:
             medidas.anotar("backlinks 2000: consulta", "us", lado, consulta["elapsed_us"])
 

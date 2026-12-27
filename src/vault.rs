@@ -1815,6 +1815,12 @@ fn reference_spans(text: &str) -> Vec<(std::ops::Range<usize>, String)> {
         .collect()
 }
 
+/// A Markdown link or image is written inline (`](`), by a label that some `[label]:` defines, or
+/// between `<` and `>`.
+fn may_hold_markdown_links(text: &str) -> bool {
+    text.contains("](") || text.contains("]:") || text.contains('<')
+}
+
 /// Every link of `text`, wiki and Markdown, in order, outside code, math and front matter; and
 /// the ranges of the `[label]: destination` definitions that Markdown links by label use.
 fn reference_parse(text: &str) -> (Vec<Reference>, Vec<std::ops::Range<usize>>) {
@@ -1829,40 +1835,45 @@ fn reference_parse(text: &str) -> (Vec<Reference>, Vec<std::ops::Range<usize>>) 
         })
         .collect();
     let wiki_count = links.len();
-    let body = crate::metadata::frontmatter(text)
-        .ok()
-        .flatten()
-        .map_or(0, |properties| properties.range.end);
-    let parser = Parser::new_ext(
-        &text[body..],
-        Options::ENABLE_TABLES | Options::ENABLE_TASKLISTS | Options::ENABLE_FOOTNOTES,
-    );
-    let definitions = parser
-        .reference_definitions()
-        .iter()
-        .map(|(_, definition)| body + definition.span.start..body + definition.span.end)
-        .collect();
-    for (event, range) in parser.into_offset_iter() {
-        let (dest_url, kind) = match event {
-            Event::Start(Tag::Link { dest_url, .. }) => (dest_url, LinkKind::Markdown),
-            Event::Start(Tag::Image { dest_url, .. }) => (dest_url, LinkKind::Image),
-            _ => continue,
-        };
-        let range = body + range.start..body + range.end;
-        if maths
+    let mut definitions = Vec::new();
+    // Without what writes a Markdown link there is no second parse to pay for: in a vault of
+    // wikilinks, building the backlinks was mostly this.
+    if may_hold_markdown_links(text) {
+        let body = crate::metadata::frontmatter(text)
+            .ok()
+            .flatten()
+            .map_or(0, |properties| properties.range.end);
+        let parser = Parser::new_ext(
+            &text[body..],
+            Options::ENABLE_TABLES | Options::ENABLE_TASKLISTS | Options::ENABLE_FOOTNOTES,
+        );
+        definitions = parser
+            .reference_definitions()
             .iter()
-            .any(|math| math.range.start < range.end && math.range.end > range.start)
-            || links[..wiki_count]
+            .map(|(_, definition)| body + definition.span.start..body + definition.span.end)
+            .collect();
+        for (event, range) in parser.into_offset_iter() {
+            let (dest_url, kind) = match event {
+                Event::Start(Tag::Link { dest_url, .. }) => (dest_url, LinkKind::Markdown),
+                Event::Start(Tag::Image { dest_url, .. }) => (dest_url, LinkKind::Image),
+                _ => continue,
+            };
+            let range = body + range.start..body + range.end;
+            if maths
                 .iter()
-                .any(|wiki| wiki.range.start < range.end && wiki.range.end > range.start)
-        {
-            continue;
+                .any(|math| math.range.start < range.end && math.range.end > range.start)
+                || links[..wiki_count]
+                    .iter()
+                    .any(|wiki| wiki.range.start < range.end && wiki.range.end > range.start)
+            {
+                continue;
+            }
+            links.push(Reference {
+                range,
+                target: dest_url.into_string(),
+                kind,
+            });
         }
-        links.push(Reference {
-            range,
-            target: dest_url.into_string(),
-            kind,
-        });
     }
     links.sort_by_key(|link| (link.range.start, link.range.end));
     (links, definitions)
@@ -2058,6 +2069,39 @@ mod guest_tests {
 #[cfg(test)]
 mod markdown_link_tests {
     use super::*;
+
+    #[test]
+    fn a_text_the_shortcut_skips_has_no_markdown_link_to_find() {
+        use pulldown_cmark::{Event, Options, Parser, Tag};
+        const PIECES: [&str; 26] = [
+            "[", "]", "(", ")", ":", "!", "<", ">", "a", "b.md", " ", "    ", "\t", "\n", "\n\n",
+            "- ", "> ", "`", "\\", "^", "http:", "@", "|", "#", "\"", "[[",
+        ];
+        let mut rng = fastrand::Rng::with_seed(27);
+        let mut skipped = 0;
+        for _ in 0..200_000 {
+            let text: String = (0..rng.usize(..14))
+                .map(|_| PIECES[rng.usize(..PIECES.len())])
+                .collect();
+            if may_hold_markdown_links(&text) {
+                continue;
+            }
+            skipped += 1;
+            let parser = Parser::new_ext(
+                &text,
+                Options::ENABLE_TABLES | Options::ENABLE_TASKLISTS | Options::ENABLE_FOOTNOTES,
+            );
+            assert_eq!(parser.reference_definitions().iter().count(), 0, "{text:?}");
+            assert!(
+                !parser.into_iter().any(|event| matches!(
+                    event,
+                    Event::Start(Tag::Link { .. } | Tag::Image { .. })
+                )),
+                "{text:?}"
+            );
+        }
+        assert!(skipped > 10_000, "{skipped}");
+    }
 
     fn kinds(text: &str) -> Vec<(&str, bool)> {
         reference_parse(text)
