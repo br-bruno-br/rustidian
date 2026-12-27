@@ -328,6 +328,37 @@ pub fn t(english: &str) -> &str {
         "dataview: source" => "`FROM` aceita só \"pasta\" ou [[nota]], unidas por `OR`",
         "dataview: no columns" => "`WITHOUT ID` precisa de pelo menos uma coluna",
         "dataview: too many columns" => "colunas demais; o máximo é",
+        // UPSTREAM-27 F-G
+        "Weekly notes are turned off" => {
+            "As notas semanais estão desligadas neste cofre (plugin Periodic Notes, weekly)."
+        }
+        "Monthly notes are turned off" => {
+            "As notas mensais estão desligadas neste cofre (plugin Periodic Notes, monthly)."
+        }
+        "Quarterly notes are turned off" => {
+            "As notas trimestrais estão desligadas neste cofre (plugin Periodic Notes, quarterly)."
+        }
+        "Yearly notes are turned off" => {
+            "As notas anuais estão desligadas neste cofre (plugin Periodic Notes, yearly)."
+        }
+        "Items copied" => "Copiado",
+        "Items cut" => "Recortado",
+        "Items pasted" => "Colado",
+        "The items are already in this folder" => "Os itens já estão nesta pasta.",
+        "The copied items are no longer in the vault" => {
+            "Os itens copiados não estão mais no cofre."
+        }
+        "A folder cannot be pasted into itself" => {
+            "Uma pasta não pode ser colada dentro dela mesma."
+        }
+        "Some items were not pasted" => "Alguns itens não foram colados",
+        "Choose visible files or folders inside this vault" => {
+            "Escolha arquivos ou pastas visíveis dentro deste cofre."
+        }
+        "Links are not copied; nothing was pasted" => {
+            "Há um atalho ou link no caminho; nada foi colado."
+        }
+        "The copy failed" => "Não foi possível copiar",
         other => other,
     }
 }

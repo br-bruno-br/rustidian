@@ -4,7 +4,7 @@ use eframe::egui::{self, Color32, FontId, RichText, Stroke};
 use rustidian::vault::Vault;
 use std::{
     collections::BTreeMap,
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
 };
 
 pub enum FileAction {
@@ -33,6 +33,299 @@ pub enum FileAction {
         source: PathBuf,
         folder: PathBuf,
     },
+    /// Copiar ou recortar para a área interna do explorador.
+    Clip {
+        paths: Vec<PathBuf>,
+        cut: bool,
+    },
+    /// Colar numa pasta ("" é a raiz); `None` (Ctrl+V) tira o destino da seleção.
+    Paste(Option<PathBuf>),
+}
+
+/// Os arquivos e pastas copiados ou recortados no explorador. Vale só no cofre de `root`.
+#[derive(Clone)]
+pub struct Clipboard {
+    pub root: PathBuf,
+    pub paths: Vec<PathBuf>,
+    pub cut: bool,
+}
+
+fn clipboard_id() -> egui::Id {
+    egui::Id::unique("explorer-clipboard")
+}
+
+pub fn clipboard(ctx: &egui::Context) -> Option<Clipboard> {
+    ctx.data(|data| data.get_temp::<Clipboard>(clipboard_id()))
+}
+
+pub fn set_clipboard(ctx: &egui::Context, clipboard: Clipboard) {
+    ctx.data_mut(|data| data.insert_temp(clipboard_id(), clipboard));
+}
+
+pub fn clear_clipboard(ctx: &egui::Context) {
+    ctx.data_mut(|data| data.remove::<Clipboard>(clipboard_id()));
+}
+
+/// O que foi copiado segue a nota ou a pasta renomeada ou movida.
+pub fn relocate_clipboard(ctx: &egui::Context, source: &Path, destination: &Path) {
+    let Some(mut held) = clipboard(ctx) else {
+        return;
+    };
+    for path in &mut held.paths {
+        *path = rustidian::paths::moved_path(path, source, destination, true);
+    }
+    set_clipboard(ctx, held);
+}
+
+fn row_focus_id() -> egui::Id {
+    note_list_id().with("row-focus")
+}
+
+/// Marca que uma linha da árvore tem o foco neste quadro (clique em pasta, Ctrl+clique).
+fn note_row_focus(ui: &egui::Ui, response: &egui::Response) {
+    if response.has_focus() {
+        let pass = ui.ctx().cumulative_pass_nr();
+        ui.ctx()
+            .data_mut(|data| data.insert_temp(row_focus_id(), pass));
+    }
+}
+
+/// Ctrl+C, Ctrl+X e Ctrl+V do explorador, que o sistema entrega como `Copy`, `Cut` e `Paste`.
+/// Só com o foco no explorador e o último clique dentro de `pane`: quem clicou na Leitura ou no
+/// quadro (que não tomam o foco) não perde o seu Ctrl+C.
+pub fn clipboard_keys(ui: &egui::Ui, pane: egui::Rect, list_focused: bool) -> Option<FileAction> {
+    let ctx = ui.ctx();
+    let inside_id = note_list_id().with("pressed-inside");
+    // Um clique num menu aberto não diz onde a pessoa está trabalhando.
+    let popup = egui::Popup::is_any_open(ctx);
+    let pressed = ui.input(|input| {
+        input
+            .pointer
+            .any_pressed()
+            .then(|| input.pointer.interact_pos())
+            .flatten()
+    });
+    if let Some(position) = pressed.filter(|_| !popup) {
+        ctx.data_mut(|data| data.insert_temp(inside_id, pane.contains(position)));
+    }
+    let inside = ctx
+        .data(|data| data.get_temp::<bool>(inside_id))
+        .unwrap_or(true);
+    let pass = ctx.cumulative_pass_nr();
+    let row_focused = ctx.data(|data| data.get_temp::<u64>(row_focus_id())) == Some(pass);
+    if popup || !inside || !(list_focused || row_focused) || ctx.text_edit_focused() {
+        return None;
+    }
+    // Texto marcado num rótulo (a Leitura) continua sendo o que o Ctrl+C copia.
+    let text_selected = ctx
+        .plugin_opt::<egui::text_selection::LabelSelectionState>()
+        .is_some_and(|plugin| plugin.lock().has_selection());
+    let selected = selection::roots(ctx);
+    let held = clipboard(ctx).is_some();
+    let mut found = None;
+    ui.input_mut(|input| {
+        input.events.retain(|event| {
+            let action = match event {
+                egui::Event::Copy | egui::Event::Cut if !text_selected && !selected.is_empty() => {
+                    Some(FileAction::Clip {
+                        paths: selected.clone(),
+                        cut: matches!(event, egui::Event::Cut),
+                    })
+                }
+                egui::Event::Paste(_) if held => Some(FileAction::Paste(None)),
+                _ => None,
+            };
+            if found.is_none() && action.is_some() {
+                found = action;
+                false
+            } else {
+                true
+            }
+        });
+    });
+    found
+}
+
+/// Recortar e Copiar de `paths`, e Colar em `folder`.
+fn clipboard_menu(
+    ui: &mut egui::Ui,
+    paths: &[PathBuf],
+    folder: &Path,
+    action: &mut Option<FileAction>,
+) {
+    for (label, cut) in [("Cut", true), ("Copy", false)] {
+        if theme::menu_item(ui, theme::Icon::Copy, label).clicked() {
+            *action = Some(FileAction::Clip {
+                paths: paths.to_vec(),
+                cut,
+            });
+            ui.close();
+        }
+    }
+    paste_menu(ui, folder, action);
+}
+
+pub(crate) fn paste_menu(ui: &mut egui::Ui, folder: &Path, action: &mut Option<FileAction>) {
+    let held = clipboard(ui.ctx()).is_some();
+    let paste = ui
+        .add_enabled_ui(held, |ui| theme::menu_item(ui, theme::Icon::Files, "Paste"))
+        .inner;
+    if paste.clicked() {
+        *action = Some(FileAction::Paste(Some(folder.to_owned())));
+        ui.close();
+    }
+}
+
+/// Só nomes comuns: nem caminho absoluto, nem `..`.
+fn is_plain(path: &Path) -> bool {
+    path.components()
+        .all(|part| matches!(part, Component::Normal(_)))
+}
+
+/// Um arquivo ou pasta do cofre em `root` que ainda existe.
+pub fn exists_in_vault(root: &Path, path: &Path) -> bool {
+    !path.as_os_str().is_empty()
+        && is_plain(path)
+        && std::fs::symlink_metadata(root.join(path)).is_ok()
+}
+
+/// Onde o Ctrl+V cola: a pasta selecionada sozinha, ou a pasta do primeiro arquivo
+/// selecionado; sem seleção, a raiz.
+pub fn paste_target(folders: &[PathBuf], selected: &[PathBuf]) -> PathBuf {
+    let mut visible = selected.iter().filter(|path| is_plain(path));
+    let Some(first) = visible.next() else {
+        return PathBuf::new();
+    };
+    if visible.next().is_none() && folders.contains(first) {
+        first.clone()
+    } else {
+        first.parent().map(Path::to_owned).unwrap_or_default()
+    }
+}
+
+/// O nome da tentativa `counter`: o original, depois "nome 1.ext", "nome 2.ext"…
+fn numbered(source: &Path, directory: bool, counter: u32) -> PathBuf {
+    let name = source.file_name().unwrap_or_default();
+    if counter == 0 {
+        return PathBuf::from(name);
+    }
+    match (source.file_stem(), source.extension()) {
+        // O ponto no nome de uma pasta faz parte do nome, não é extensão.
+        (Some(stem), Some(extension)) if !directory => PathBuf::from(format!(
+            "{} {counter}.{}",
+            stem.to_string_lossy(),
+            extension.to_string_lossy()
+        )),
+        _ => PathBuf::from(format!("{} {counter}", name.to_string_lossy())),
+    }
+}
+
+fn is_link(path: &Path) -> std::io::Result<bool> {
+    Ok(std::fs::symlink_metadata(path)?.file_type().is_symlink())
+}
+
+fn link_refused() -> std::io::Error {
+    std::io::Error::other(rustidian::i18n::t(
+        "Links are not copied; nothing was pasted",
+    ))
+}
+
+fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
+    for entry in std::fs::read_dir(from)? {
+        let entry = entry?;
+        let kind = entry.file_type()?;
+        let target = to.join(entry.file_name());
+        if kind.is_symlink() {
+            return Err(link_refused());
+        }
+        if kind.is_dir() {
+            std::fs::create_dir(&target)?;
+            copy_tree(&entry.path(), &target)?;
+        } else {
+            std::fs::copy(entry.path(), &target)?;
+        }
+    }
+    Ok(())
+}
+
+/// Copia o arquivo ou a pasta `source` para dentro de `folder` (caminhos relativos a `root`) sem
+/// nunca sobrescrever. A cópia é montada num nome escondido e só então publicada: uma falha no
+/// meio não deixa nada pela metade. Devolve o caminho relativo da cópia.
+pub fn copy_into(root: &Path, source: &Path, folder: &Path) -> Result<PathBuf, String> {
+    let ignored = rustidian::vault::is_ignored_path;
+    if source.as_os_str().is_empty()
+        || !is_plain(source)
+        || !is_plain(folder)
+        || ignored(source)
+        || ignored(folder)
+    {
+        return Err(
+            rustidian::i18n::t("Choose visible files or folders inside this vault").to_owned(),
+        );
+    }
+    if folder.starts_with(source) {
+        return Err(rustidian::i18n::t("A folder cannot be pasted into itself").to_owned());
+    }
+    publish_copy(root, source, folder)
+        .map_err(|error| format!("{}: {error}", rustidian::i18n::t("The copy failed")))
+}
+
+fn publish_copy(root: &Path, source: &Path, folder: &Path) -> std::io::Result<PathBuf> {
+    for path in [source, folder] {
+        let mut walk = root.to_owned();
+        for part in path.components() {
+            walk.push(part);
+            if is_link(&walk)? {
+                return Err(link_refused());
+            }
+        }
+    }
+    let from = root.join(source);
+    let into = root.join(folder);
+    let metadata = std::fs::symlink_metadata(&from)?;
+    let mut builder = tempfile::Builder::new();
+    builder.prefix(".rustidian-copy-");
+    if metadata.is_dir() {
+        let staging = builder.tempdir_in(&into)?;
+        copy_tree(&from, staging.path())?;
+        let _gate = rustidian::sync::gate::global().hold();
+        for counter in 0..u32::MAX {
+            let relative = folder.join(numbered(source, true, counter));
+            let target = root.join(&relative);
+            if std::fs::symlink_metadata(&target).is_ok() {
+                continue;
+            }
+            match std::fs::rename(staging.path(), &target) {
+                Ok(()) => {
+                    let _ = staging.keep();
+                    return Ok(relative);
+                }
+                // Outro programa ficou com o nome entre a conferência e a troca.
+                Err(_) if std::fs::symlink_metadata(&target).is_ok() => {}
+                Err(error) => return Err(error),
+            }
+        }
+    } else {
+        let mut staged = builder.tempfile_in(&into)?;
+        std::io::copy(&mut std::fs::File::open(&from)?, staged.as_file_mut())?;
+        staged.as_file().set_permissions(metadata.permissions())?;
+        let _gate = rustidian::sync::gate::global().hold();
+        for counter in 0..u32::MAX {
+            let relative = folder.join(numbered(source, false, counter));
+            let target = root.join(&relative);
+            if std::fs::symlink_metadata(&target).is_ok() {
+                continue;
+            }
+            match staged.persist_noclobber(&target) {
+                Ok(_) => return Ok(relative),
+                Err(error) if error.error.kind() == std::io::ErrorKind::AlreadyExists => {
+                    staged = error.file;
+                }
+                Err(error) => return Err(error.error),
+            }
+        }
+    }
+    Err(std::io::Error::from(std::io::ErrorKind::AlreadyExists))
 }
 
 pub(crate) fn copy_menu(ui: &mut egui::Ui, path: &Path, action: &mut Option<FileAction>) {
@@ -705,6 +998,7 @@ impl Tree {
                 ui.ctx().request_repaint();
             }
             start_drag(&header.header_response, entry, name);
+            note_row_focus(ui, &header.header_response);
             if let (Some(source), Some(slot)) = (&dragging, highlight) {
                 let block = header
                     .body_response
@@ -736,12 +1030,14 @@ impl Tree {
             ui.visuals_mut().widgets.active.bg_stroke = pressed_stroke;
             header.header_response.context_menu(|ui| {
                 theme::menu_style(ui);
+                let path = PathBuf::from(id.trim_start_matches('/'));
                 if selection::menu(ui, &mut open) {
+                    clipboard_menu(ui, &selection::roots(ui.ctx()), &path, &mut open);
                     return;
                 }
-                let path = PathBuf::from(id.trim_start_matches('/'));
                 creation_menu(ui, &path, &mut open);
                 copy_menu(ui, &path, &mut open);
+                clipboard_menu(ui, std::slice::from_ref(&path), &path, &mut open);
                 reveal_menu(ui, &path, &mut open);
                 ui.separator();
                 let response = ui.button("Renomear ou mover…");
@@ -823,11 +1119,14 @@ impl Tree {
             let selection_click = selection::row(ui, &response, path);
             let drag_title = rustidian::vault::file_title(path);
             start_drag(&response, path, &drag_title);
+            note_row_focus(ui, &response);
             crate::ui_probe::record(ui.ctx(), format!("file:{}", path.display()), response.rect);
             let response = response.on_hover_text(path.display().to_string());
             response.context_menu(|ui| {
                 theme::menu_style(ui);
+                let folder = path.parent().unwrap_or_else(|| Path::new(""));
                 if selection::menu(ui, &mut open) {
+                    clipboard_menu(ui, &selection::roots(ui.ctx()), folder, &mut open);
                     return;
                 }
                 if theme::menu_item(ui, theme::Icon::NewTab, "Open in new tab").clicked() {
@@ -844,6 +1143,7 @@ impl Tree {
                     open = Some(FileAction::Move(path.clone()));
                     ui.close();
                 }
+                clipboard_menu(ui, std::slice::from_ref(path), folder, &mut open);
                 let bookmark = theme::menu_item(ui, theme::Icon::Bookmark, "Bookmark…");
                 crate::ui_probe::record(
                     ui.ctx(),
@@ -883,8 +1183,85 @@ impl Tree {
 
 #[cfg(test)]
 mod tests {
+    use super::{copy_into, paste_target};
     use eframe::egui;
-    use std::path::Path;
+    use std::{
+        fs,
+        path::{Path, PathBuf},
+    };
+
+    #[test]
+    fn colar_copia_numera_em_vez_de_sobrescrever() {
+        let base = tempfile::tempdir().unwrap();
+        let root = base.path();
+        fs::create_dir(root.join("Destino")).unwrap();
+        fs::write(root.join("Plano.md"), "novo").unwrap();
+        fs::write(root.join("Destino/Plano.md"), "antigo").unwrap();
+        let source = Path::new("Plano.md");
+        for (folder, expected) in [
+            ("Destino", "Destino/Plano 1.md"),
+            ("Destino", "Destino/Plano 2.md"),
+            ("", "Plano 1.md"),
+        ] {
+            let copy = copy_into(root, source, Path::new(folder)).unwrap();
+            assert_eq!(copy, Path::new(expected));
+            assert_eq!(fs::read_to_string(root.join(copy)).unwrap(), "novo");
+        }
+        assert_eq!(
+            fs::read_to_string(root.join("Destino/Plano.md")).unwrap(),
+            "antigo"
+        );
+        // Nada do nome escondido sobra.
+        assert_eq!(fs::read_dir(root.join("Destino")).unwrap().count(), 3);
+    }
+
+    #[test]
+    fn colar_pasta_copia_tudo_e_recusa_dentro_dela_mesma() {
+        let base = tempfile::tempdir().unwrap();
+        let root = base.path();
+        fs::create_dir_all(root.join("v1.0/Sub")).unwrap();
+        fs::write(root.join("v1.0/Sub/Nota.md"), "conteúdo").unwrap();
+        let source = Path::new("v1.0");
+        for inside in ["v1.0", "v1.0/Sub"] {
+            let error = copy_into(root, source, Path::new(inside)).unwrap_err();
+            assert!(error.contains("dentro dela mesma"), "{error}");
+        }
+        assert_eq!(fs::read_dir(root.join("v1.0")).unwrap().count(), 1);
+        // O ponto do nome da pasta não é extensão.
+        let copy = copy_into(root, source, Path::new("")).unwrap();
+        assert_eq!(copy, Path::new("v1.0 1"));
+        assert_eq!(
+            fs::read_to_string(root.join("v1.0 1/Sub/Nota.md")).unwrap(),
+            "conteúdo"
+        );
+        assert_eq!(fs::read_dir(root).unwrap().count(), 2);
+    }
+
+    #[test]
+    fn colar_recusa_caminho_fora_do_cofre() {
+        let base = tempfile::tempdir().unwrap();
+        fs::write(base.path().join("Nota.md"), "x").unwrap();
+        let note = Path::new("Nota.md");
+        assert!(copy_into(base.path(), note, Path::new("..")).is_err());
+        assert!(copy_into(base.path(), Path::new("../Nota.md"), Path::new("")).is_err());
+        assert!(copy_into(base.path(), note, base.path()).is_err());
+    }
+
+    #[test]
+    fn o_destino_do_ctrl_v_vem_da_selecao() {
+        let folders = [PathBuf::from("A"), PathBuf::from("A/B")];
+        let target = |selected: &[&str]| {
+            paste_target(
+                &folders,
+                &selected.iter().map(PathBuf::from).collect::<Vec<_>>(),
+            )
+        };
+        assert_eq!(target(&[]), Path::new(""));
+        assert_eq!(target(&["A/B"]), Path::new("A/B"));
+        assert_eq!(target(&["A/B/Nota.md"]), Path::new("A/B"));
+        assert_eq!(target(&["Nota.md"]), Path::new(""));
+        assert_eq!(target(&["A/B", "A/Nota.md"]), Path::new("A"));
+    }
 
     #[test]
     fn a_reveal_lapses_after_a_second_and_cancelling_drops_it() {

@@ -69,6 +69,55 @@ impl Default for Unique {
     }
 }
 
+/// Período de uma nota periódica (plugin Periodic Notes do Obsidian).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Period {
+    Weekly,
+    Monthly,
+    Quarterly,
+    Yearly,
+}
+
+impl Period {
+    /// O formato que o plugin usa quando o campo fica vazio.
+    pub const fn default_format(self) -> &'static str {
+        match self {
+            Self::Weekly => "gggg-[W]ww",
+            Self::Monthly => "YYYY-MM",
+            Self::Quarterly => "YYYY-[Q]Q",
+            Self::Yearly => "YYYY",
+        }
+    }
+
+    fn turned_off(self) -> &'static str {
+        match self {
+            Self::Weekly => "Weekly notes are turned off",
+            Self::Monthly => "Monthly notes are turned off",
+            Self::Quarterly => "Quarterly notes are turned off",
+            Self::Yearly => "Yearly notes are turned off",
+        }
+    }
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct PeriodicSetting {
+    enabled: bool,
+    format: String,
+    folder: String,
+    template: String,
+}
+
+/// `.obsidian/plugins/periodic-notes/data.json`; o que não interessa aqui é ignorado.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct PeriodicNotes {
+    weekly: Option<PeriodicSetting>,
+    monthly: Option<PeriodicSetting>,
+    quarterly: Option<PeriodicSetting>,
+    yearly: Option<PeriodicSetting>,
+}
+
 fn relative(value: &str, empty: bool) -> Result<PathBuf> {
     let path = Path::new(value.trim());
     if (!empty && path.as_os_str().is_empty())
@@ -147,6 +196,17 @@ impl Config {
     }
 
     pub fn expand(&self, source: &str, title: &str, now: DateTime<FixedOffset>) -> String {
+        self.expand_weeks(source, title, now, false)
+    }
+
+    /// `monday_weeks`: semanas de segunda a domingo (ISO), como nas notas periódicas.
+    fn expand_weeks(
+        &self,
+        source: &str,
+        title: &str,
+        now: DateTime<FixedOffset>,
+        monday_weeks: bool,
+    ) -> String {
         static VARIABLES: OnceLock<regex::Regex> = OnceLock::new();
         VARIABLES
             .get_or_init(|| regex::Regex::new(r"\{\{(title|date|time)(?::([^}]*))?\}\}").unwrap())
@@ -169,10 +229,11 @@ impl Config {
                 } else {
                     "HH:mm"
                 };
-                moment_format(
+                format_weeks(
                     now,
                     captures.get(2).map_or(default.as_str(), |m| m.as_str()),
                     fallback,
+                    monday_weeks,
                 )
             })
             .into_owned()
@@ -191,6 +252,47 @@ impl Config {
         if !self.daily.template.trim().is_empty() {
             let template = crate::paths::markdown_name(&relative(&self.daily.template, false)?);
             document.text = self.render_template(vault, &template, &document.title(), now)?;
+        }
+        vault.save(&mut document)?;
+        Ok(path)
+    }
+
+    /// Abre ou cria a nota do período que contém `now`, conforme o `data.json` do Periodic
+    /// Notes, lido na hora. A nota que já existe não é regravada. Período desligado ou ausente
+    /// devolve o aviso, sem criar nada.
+    pub fn create_periodic(
+        &self,
+        vault: &mut Vault,
+        period: Period,
+        now: DateTime<FixedOffset>,
+    ) -> Result<PathBuf> {
+        let settings: PeriodicNotes =
+            crate::paths::read_obsidian(&vault.root, "plugins/periodic-notes/data.json")?;
+        let setting = match period {
+            Period::Weekly => settings.weekly,
+            Period::Monthly => settings.monthly,
+            Period::Quarterly => settings.quarterly,
+            Period::Yearly => settings.yearly,
+        }
+        .filter(|setting| setting.enabled)
+        .ok_or_else(|| crate::i18n::t(period.turned_off()).to_owned())?;
+        let format = match setting.format.trim() {
+            "" => period.default_format(),
+            format => format,
+        };
+        let name = format_weeks(now, format, period.default_format(), true);
+        let path = relative(&setting.folder, true)?.join(relative(&name, false)?);
+        let path = crate::paths::markdown_name(&path);
+        let absolute = vault.safe_path(&path, false)?;
+        if absolute.exists() {
+            vault.open_document(&path)?;
+            return Ok(path);
+        }
+        let mut document = Document::new(path.clone());
+        if !setting.template.trim().is_empty() {
+            let template = crate::paths::markdown_name(&relative(&setting.template, false)?);
+            let source = vault.open_document(&template)?.text;
+            document.text = self.expand_weeks(&source, &document.title(), now, true);
         }
         vault.save(&mut document)?;
         Ok(path)
@@ -404,6 +506,17 @@ fn noon(date: NaiveDate) -> Option<DateTime<FixedOffset>> {
 /// Moment-style English tokens, including literal brackets and escaped letters.
 /// This is used only for explicit commands, never for rendering or indexing.
 pub fn moment_format(now: DateTime<FixedOffset>, pattern: &str, fallback: &str) -> String {
+    format_weeks(now, pattern, fallback, false)
+}
+
+/// `monday_weeks` troca a semana "local" (`gggg`, `ww`, `w`, `e`) da semana que começa no domingo
+/// pela semana ISO, de segunda a domingo (o locale pt-BR do Obsidian).
+fn format_weeks(
+    now: DateTime<FixedOffset>,
+    pattern: &str,
+    fallback: &str,
+    monday_weeks: bool,
+) -> String {
     const TOKENS: &[(&str, &str)] = &[
         ("YYYYYY", "extended-year"),
         ("YYYY", "%Y"),
@@ -425,7 +538,7 @@ pub fn moment_format(now: DateTime<FixedOffset>, pattern: &str, fallback: &str) 
         ("dd", "weekday-short"),
         ("do", "ordinal-weekday"),
         ("d", "%w"),
-        ("e", "%w"),
+        ("e", "local-weekday"),
         ("HH", "%H"),
         ("H", "%-H"),
         ("hh", "%I"),
@@ -492,12 +605,19 @@ pub fn moment_format(now: DateTime<FixedOffset>, pattern: &str, fallback: &str) 
         NaiveDate::from_ymd_opt(year, 1, 1)
             .map(|first| first - Duration::days(first.weekday().num_days_from_sunday().into()))
     };
-    let week_year = if week_start(now.year() + 1).is_some_and(|first| date >= first) {
-        now.year() + 1
+    let (week_year, week) = if monday_weeks {
+        let iso = now.iso_week();
+        (iso.year(), iso.week())
     } else {
-        now.year()
+        let week_year = if week_start(now.year() + 1).is_some_and(|first| date >= first) {
+            now.year() + 1
+        } else {
+            now.year()
+        };
+        let week =
+            week_start(week_year).map_or(1, |first| (date - first).num_days() as u32 / 7 + 1);
+        (week_year, week)
     };
-    let week = week_start(week_year).map_or(1, |first| (date - first).num_days() as u32 / 7 + 1);
     while !remaining.is_empty() {
         if remaining.starts_with('[')
             && let Some(end) = remaining.find(']')
@@ -542,6 +662,8 @@ pub fn moment_format(now: DateTime<FixedOffset>, pattern: &str, fallback: &str) 
                 }
                 "iso-week" => now.iso_week().week().to_string(),
                 "ordinal-iso-week" => ordinal(now.iso_week().week()),
+                "local-weekday" if monday_weeks => now.weekday().num_days_from_monday().to_string(),
+                "local-weekday" => now.weekday().num_days_from_sunday().to_string(),
                 "week-year" => week_year.to_string(),
                 "short-week-year" => format!("{:02}", week_year.rem_euclid(100)),
                 "week" => week.to_string(),
@@ -596,6 +718,121 @@ mod tests {
 
     fn day(year: i32, month: u32, day: u32) -> Option<NaiveDate> {
         NaiveDate::from_ymd_opt(year, month, day)
+    }
+
+    fn at(date: &str) -> DateTime<FixedOffset> {
+        DateTime::parse_from_rfc3339(&format!("{date}T10:00:00-03:00")).unwrap()
+    }
+
+    /// Cofre com este `data.json` do Periodic Notes e um modelo em `Modelos/Periodo.md`.
+    fn periodic_vault(data: &str) -> (tempfile::TempDir, Vault) {
+        let base = tempfile::tempdir().unwrap();
+        fs::create_dir_all(base.path().join(".obsidian/plugins/periodic-notes")).unwrap();
+        fs::write(
+            base.path()
+                .join(".obsidian/plugins/periodic-notes/data.json"),
+            data,
+        )
+        .unwrap();
+        fs::create_dir_all(base.path().join("Modelos")).unwrap();
+        fs::write(
+            base.path().join("Modelos/Periodo.md"),
+            "{{title}} {{date:gggg-[W]ww}}",
+        )
+        .unwrap();
+        let vault = Vault::open(base.path()).unwrap();
+        (base, vault)
+    }
+
+    const PERIODS: [Period; 4] = [
+        Period::Weekly,
+        Period::Monthly,
+        Period::Quarterly,
+        Period::Yearly,
+    ];
+
+    #[test]
+    fn periodicas_usam_os_formatos_padrao_e_a_semana_iso() {
+        let (_base, mut vault) = periodic_vault(
+            r#"{"weekly":{"enabled":true},"monthly":{"enabled":true,"format":""},
+                "quarterly":{"enabled":true},"yearly":{"enabled":true}}"#,
+        );
+        // 31/12/2024 é terça: já é a semana 1 de 2025, mas ainda dezembro de 2024.
+        let names = ["2025-W01.md", "2024-12.md", "2024-Q4.md", "2024.md"];
+        for (period, name) in PERIODS.into_iter().zip(names) {
+            let path = Config::default()
+                .create_periodic(&mut vault, period, at("2024-12-31"))
+                .unwrap();
+            assert_eq!(path, Path::new(name));
+            assert_eq!(fs::read_to_string(vault.root.join(path)).unwrap(), "");
+        }
+    }
+
+    #[test]
+    fn a_semana_periodica_comeca_na_segunda() {
+        let (_base, mut vault) = periodic_vault(r#"{"weekly":{"enabled":true}}"#);
+        let mut week = |date: &str| -> PathBuf {
+            Config::default()
+                .create_periodic(&mut vault, Period::Weekly, at(date))
+                .unwrap()
+        };
+        // Domingo ainda é da semana que começou na segunda anterior.
+        assert_eq!(week("2025-01-05"), Path::new("2025-W01.md"));
+        assert_eq!(week("2025-01-06"), Path::new("2025-W02.md"));
+        // O `moment_format` comum continua com a semana que começa no domingo.
+        assert_eq!(
+            moment_format(at("2025-01-05"), "gggg-[W]ww", ""),
+            "2025-W02"
+        );
+    }
+
+    #[test]
+    fn periodica_usa_pasta_modelo_e_nao_regrava_a_existente() {
+        let (_base, mut vault) = periodic_vault(
+            r#"{"weekly":{"enabled":true,"folder":"Diario/Semanas","template":"Modelos/Periodo"}}"#,
+        );
+        let path = Config::default()
+            .create_periodic(&mut vault, Period::Weekly, at("2024-12-31"))
+            .unwrap();
+        assert_eq!(path, Path::new("Diario/Semanas/2025-W01.md"));
+        let absolute = vault.root.join(&path);
+        assert_eq!(
+            fs::read_to_string(&absolute).unwrap(),
+            "2025-W01 2025-W01",
+            "o modelo vê a mesma semana que o nome"
+        );
+        fs::write(&absolute, "minhas anotações\r\n").unwrap();
+        let again = Config::default()
+            .create_periodic(&mut vault, Period::Weekly, at("2025-01-02"))
+            .unwrap();
+        assert_eq!(again, path);
+        assert_eq!(
+            fs::read(&absolute).unwrap(),
+            "minhas anotações\r\n".as_bytes()
+        );
+    }
+
+    #[test]
+    fn periodica_desligada_ou_ausente_avisa_e_nao_cria() {
+        let (_base, mut vault) =
+            periodic_vault(r#"{"weekly":{"enabled":false},"monthly":{"format":"YYYY-MM"}}"#);
+        let notes = vault.notes.len();
+        for period in PERIODS {
+            let error = Config::default()
+                .create_periodic(&mut vault, period, at("2024-12-31"))
+                .unwrap_err();
+            assert!(error.contains("desligadas"), "{period:?}: {error}");
+        }
+        assert_eq!(vault.notes.len(), notes);
+        // Sem o plugin, o mesmo aviso.
+        let base = tempfile::tempdir().unwrap();
+        let mut vault = Vault::open(base.path()).unwrap();
+        assert!(
+            Config::default()
+                .create_periodic(&mut vault, Period::Yearly, at("2024-12-31"))
+                .is_err()
+        );
+        assert!(vault.notes.is_empty());
     }
 
     #[test]
