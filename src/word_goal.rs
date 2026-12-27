@@ -410,12 +410,7 @@ mod tests {
     /// Os visuais de cada tema e paleta, como o app os monta, com o fundo da barra de status.
     fn temas() -> Vec<(String, egui::Visuals, Color32)> {
         let mut temas = Vec::new();
-        for paleta in [
-            crate::theme::palette::Palette::Teal,
-            crate::theme::palette::Palette::LoveSpace,
-            crate::theme::palette::Palette::ElpisGold,
-            crate::theme::palette::Palette::Signature,
-        ] {
+        for paleta in crate::theme::palette::Palette::ALL {
             let ctx = egui::Context::default();
             crate::theme::palette::select(&ctx, paleta);
             crate::theme::apply_appearance(&ctx, crate::theme::Appearance::Dark);

@@ -2206,7 +2206,7 @@ fn renomear_pasta_com_subpastas_com_o_vigia_ligado() {
 // ---------------------------------------------------------------------------------------------
 
 #[test]
-fn as_quatro_paletas_aplicam_cores_gravam_a_escolha_e_valem_para_o_app_inteiro() {
+fn as_paletas_aplicam_cores_gravam_a_escolha_e_valem_para_o_app_inteiro() {
     use crate::theme::palette::{self, Palette};
     let mut session = Session::open();
     session.open_note("Second");
@@ -2230,6 +2230,15 @@ fn as_quatro_paletas_aplicam_cores_gravam_a_escolha_e_valem_para_o_app_inteiro()
             (31, 31, 40),
             (252, 245, 242),
         ),
+        (Palette::Kanagawa, "kanagawa", (22, 30, 46), (246, 241, 230)),
+        (
+            Palette::MidnightIce,
+            "midnight-ice",
+            (13, 18, 33),
+            (243, 248, 253),
+        ),
+        (Palette::Forest, "forest", (20, 29, 23), (245, 248, 240)),
+        (Palette::Natal, "natal", (15, 31, 26), (251, 248, 241)),
     ];
     for (selected, name, dark_rgb, light_rgb) in expected {
         for (dark, rgb) in [(true, dark_rgb), (false, light_rgb)] {

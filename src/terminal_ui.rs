@@ -1279,12 +1279,12 @@ mod tests {
             let visuals = ctx.style_of(theme).visuals.clone();
             let colors = Colors::new(&visuals);
             let dark = theme == egui::Theme::Dark;
-            let panels = [
-                visuals.panel_fill,
-                Palette::LoveSpace.side(dark),
-                Palette::ElpisGold.side(dark),
-                Palette::Signature.side(dark),
-            ];
+            let panels = std::iter::once(visuals.panel_fill).chain(
+                Palette::ALL
+                    .into_iter()
+                    .filter(|palette| *palette != Palette::Teal)
+                    .map(|palette| palette.side(dark)),
+            );
             for panel in panels {
                 for (index, color) in colors.ansi.iter().enumerate() {
                     let ratio = contrast(*color, panel);

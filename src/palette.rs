@@ -7,18 +7,38 @@ pub enum Palette {
     LoveSpace,
     ElpisGold,
     Signature,
+    Kanagawa,
+    MidnightIce,
+    Forest,
+    Natal,
     #[default]
     #[serde(other)]
     Teal,
 }
 
 impl Palette {
+    /// Todas, na ordem dos cartões das Configurações.
+    pub const ALL: [Self; 8] = [
+        Self::Teal,
+        Self::LoveSpace,
+        Self::ElpisGold,
+        Self::Signature,
+        Self::Kanagawa,
+        Self::MidnightIce,
+        Self::Forest,
+        Self::Natal,
+    ];
+
     pub fn name(self) -> &'static str {
         match self {
             Self::Teal => "Original teal",
             Self::LoveSpace => "Love Space",
             Self::ElpisGold => "Elpis Gold",
             Self::Signature => "Signature",
+            Self::Kanagawa => "Kanagawa",
+            Self::MidnightIce => "Midnight Ice",
+            Self::Forest => "Forest",
+            Self::Natal => "Natal",
         }
     }
 
@@ -32,6 +52,16 @@ impl Palette {
             (Self::ElpisGold, false) => [126, 76, 0],
             (Self::Signature, true) => [250, 118, 107],
             (Self::Signature, false) => [177, 15, 75],
+            // Areia da estampa sobre anil; azul-da-prússia sobre papel.
+            (Self::Kanagawa, true) => [214, 188, 138],
+            (Self::Kanagawa, false) => [30, 72, 122],
+            (Self::MidnightIce, true) => [142, 208, 246],
+            (Self::MidnightIce, false) => [62, 66, 150],
+            (Self::Forest, true) => [146, 202, 128],
+            (Self::Forest, false) => [45, 104, 58],
+            // Dourado sobre pinheiro; vermelho de azevinho sobre marfim.
+            (Self::Natal, true) => [226, 185, 96],
+            (Self::Natal, false) => [163, 30, 44],
         };
         Color32::from_rgb(rgb[0], rgb[1], rgb[2])
     }
@@ -46,6 +76,14 @@ impl Palette {
             (Self::ElpisGold, false) => [251, 248, 239],
             (Self::Signature, true) => [31, 31, 40],
             (Self::Signature, false) => [252, 245, 242],
+            (Self::Kanagawa, true) => [22, 30, 46],
+            (Self::Kanagawa, false) => [246, 241, 230],
+            (Self::MidnightIce, true) => [13, 18, 33],
+            (Self::MidnightIce, false) => [243, 248, 253],
+            (Self::Forest, true) => [20, 29, 23],
+            (Self::Forest, false) => [245, 248, 240],
+            (Self::Natal, true) => [15, 31, 26],
+            (Self::Natal, false) => [251, 248, 241],
         };
         Color32::from_rgb(rgb[0], rgb[1], rgb[2])
     }
@@ -60,9 +98,10 @@ impl Palette {
         )
     }
 
+    /// As paletas sem logo próprio usam o logo padrão.
     pub fn logo(self) -> (&'static str, &'static [u8]) {
         match self {
-            Self::Teal => (
+            Self::Teal | Self::Kanagawa | Self::MidnightIce | Self::Forest | Self::Natal => (
                 "bytes://rustidian/original.png",
                 include_bytes!("../docs/brand/rustidian.png"),
             ),
@@ -245,95 +284,105 @@ pub fn picker(ui: &mut egui::Ui, selected: &mut Palette, dark: bool) -> bool {
         .id_salt("theme-cards")
         .show(ui, |ui| {
             let width = ((ui.available_width() - 24.0) / 4.0).clamp(116.0, 210.0);
-            ui.horizontal(|ui| {
-                for palette in [
-                    Palette::Teal,
-                    Palette::LoveSpace,
-                    Palette::ElpisGold,
-                    Palette::Signature,
-                ] {
-                    let (rect, response) =
-                        ui.allocate_exact_size(egui::vec2(width, 154.0), egui::Sense::click());
-                    let active = *selected == palette;
-                    let accent = palette.accent(dark);
-                    let background = palette.background(dark);
-                    ui.painter().rect_filled(rect, 7, background);
-                    ui.painter().rect_stroke(
-                        rect,
-                        7,
-                        Stroke::new(
-                            if active { 2.0 } else { 1.0 },
-                            if active || response.hovered() {
-                                accent
-                            } else {
-                                ui.visuals().widgets.noninteractive.bg_stroke.color
-                            },
-                        ),
-                        egui::StrokeKind::Inside,
-                    );
-                    let (uri, bytes) = palette.logo();
-                    egui::Image::from_bytes(uri, bytes).paint_at(
-                        ui,
-                        egui::Rect::from_center_size(
-                            egui::pos2(rect.center().x, rect.top() + 32.0),
-                            egui::vec2(44.0, 44.0),
-                        ),
-                    );
-                    let foreground = if dark {
-                        Color32::from_rgb(233, 229, 220)
-                    } else {
-                        Color32::from_rgb(34, 42, 43)
-                    };
-                    ui.painter().text(
-                        egui::pos2(rect.center().x, rect.top() + 65.0),
-                        egui::Align2::CENTER_TOP,
-                        rustidian::i18n::t(palette.name()),
-                        FontId::proportional(13.0),
-                        foreground,
-                    );
-                    let swatches = match palette {
-                        Palette::Signature => [
-                            Color32::from_rgb(207, 18, 89),
-                            Color32::from_rgb(250, 118, 107),
-                            Color32::from_rgb(255, 216, 115),
-                            palette.side(dark),
-                        ],
-                        _ => [
-                            accent,
-                            accent.gamma_multiply(0.7),
-                            foreground,
-                            palette.side(dark),
-                        ],
-                    };
-                    let gap = 4.0;
-                    let swatch_width = (width - 24.0 - 3.0 * gap) / 4.0;
-                    for (index, color) in swatches.into_iter().enumerate() {
-                        let swatch = egui::Rect::from_min_size(
-                            rect.min + egui::vec2(12.0 + index as f32 * (swatch_width + gap), 91.0),
-                            egui::vec2(swatch_width, 18.0),
+            for row in Palette::ALL.chunks(4) {
+                ui.horizontal(|ui| {
+                    for &palette in row {
+                        let (rect, response) =
+                            ui.allocate_exact_size(egui::vec2(width, 154.0), egui::Sense::click());
+                        let active = *selected == palette;
+                        let accent = palette.accent(dark);
+                        let background = palette.background(dark);
+                        ui.painter().rect_filled(rect, 7, background);
+                        ui.painter().rect_stroke(
+                            rect,
+                            7,
+                            Stroke::new(
+                                if active { 2.0 } else { 1.0 },
+                                if active || response.hovered() {
+                                    accent
+                                } else {
+                                    ui.visuals().widgets.noninteractive.bg_stroke.color
+                                },
+                            ),
+                            egui::StrokeKind::Inside,
                         );
-                        ui.painter().rect_filled(swatch, 3, color);
+                        let (uri, bytes) = palette.logo();
+                        egui::Image::from_bytes(uri, bytes).paint_at(
+                            ui,
+                            egui::Rect::from_center_size(
+                                egui::pos2(rect.center().x, rect.top() + 32.0),
+                                egui::vec2(44.0, 44.0),
+                            ),
+                        );
+                        let foreground = if dark {
+                            Color32::from_rgb(233, 229, 220)
+                        } else {
+                            Color32::from_rgb(34, 42, 43)
+                        };
+                        ui.painter().text(
+                            egui::pos2(rect.center().x, rect.top() + 65.0),
+                            egui::Align2::CENTER_TOP,
+                            rustidian::i18n::t(palette.name()),
+                            FontId::proportional(13.0),
+                            foreground,
+                        );
+                        let swatches = match palette {
+                            Palette::Signature => [
+                                Color32::from_rgb(207, 18, 89),
+                                Color32::from_rgb(250, 118, 107),
+                                Color32::from_rgb(255, 216, 115),
+                                palette.side(dark),
+                            ],
+                            Palette::Natal => [
+                                Color32::from_rgb(163, 30, 44),
+                                Color32::from_rgb(45, 104, 58),
+                                Color32::from_rgb(226, 185, 96),
+                                palette.side(dark),
+                            ],
+                            Palette::Kanagawa => [
+                                Color32::from_rgb(30, 72, 122),
+                                Color32::from_rgb(110, 158, 190),
+                                Color32::from_rgb(214, 188, 138),
+                                palette.side(dark),
+                            ],
+                            _ => [
+                                accent,
+                                accent.gamma_multiply(0.7),
+                                foreground,
+                                palette.side(dark),
+                            ],
+                        };
+                        let gap = 4.0;
+                        let swatch_width = (width - 24.0 - 3.0 * gap) / 4.0;
+                        for (index, color) in swatches.into_iter().enumerate() {
+                            let swatch = egui::Rect::from_min_size(
+                                rect.min
+                                    + egui::vec2(12.0 + index as f32 * (swatch_width + gap), 91.0),
+                                egui::vec2(swatch_width, 18.0),
+                            );
+                            ui.painter().rect_filled(swatch, 3, color);
+                        }
+                        ui.painter().text(
+                            egui::pos2(rect.center().x, rect.top() + 128.0),
+                            egui::Align2::CENTER_CENTER,
+                            if active { "Selecionada" } else { "Usar paleta" },
+                            FontId::proportional(12.0),
+                            accent,
+                        );
+                        crate::ui_probe::record(
+                            ui.ctx(),
+                            format!("settings-palette:{}", palette.name()),
+                            rect,
+                        );
+                        if response.clicked()
+                            || response.has_focus()
+                                && ui.input(|input| input.key_pressed(egui::Key::Enter))
+                        {
+                            *selected = palette;
+                        }
                     }
-                    ui.painter().text(
-                        egui::pos2(rect.center().x, rect.top() + 128.0),
-                        egui::Align2::CENTER_CENTER,
-                        if active { "Selecionada" } else { "Usar paleta" },
-                        FontId::proportional(12.0),
-                        accent,
-                    );
-                    crate::ui_probe::record(
-                        ui.ctx(),
-                        format!("settings-palette:{}", palette.name()),
-                        rect,
-                    );
-                    if response.clicked()
-                        || response.has_focus()
-                            && ui.input(|input| input.key_pressed(egui::Key::Enter))
-                    {
-                        *selected = palette;
-                    }
-                }
-            });
+                });
+            }
         });
     ui.add_space(crate::theme::space::M);
     before != *selected
@@ -383,12 +432,7 @@ mod tests {
     /// o fundo da paleta (A17: o Elpis Gold parecia fraco). Texto pequeno pede 4,5:1.
     #[test]
     fn o_texto_do_cartao_da_paleta_tem_contraste_de_texto_em_todas_as_paletas() {
-        for paleta in [
-            Palette::Teal,
-            Palette::LoveSpace,
-            Palette::ElpisGold,
-            Palette::Signature,
-        ] {
+        for paleta in Palette::ALL {
             for escuro in [false, true] {
                 let razao =
                     crate::theme::contraste(paleta.accent(escuro), paleta.background(escuro));
@@ -398,6 +442,17 @@ mod tests {
                     paleta.name(),
                     if escuro { "escuro" } else { "claro" }
                 );
+            }
+        }
+    }
+
+    /// O texto do botão principal (`theme::on_accent`) sobre o destaque.
+    #[test]
+    fn o_texto_sobre_o_destaque_tem_contraste_em_todas_as_paletas() {
+        for paleta in Palette::ALL {
+            for (escuro, texto) in [(false, Color32::WHITE), (true, crate::theme::DARK_BG)] {
+                let razao = crate::theme::contraste(texto, paleta.accent(escuro));
+                assert!(razao >= 4.5, "{}: {razao:.2}:1", paleta.name());
             }
         }
     }

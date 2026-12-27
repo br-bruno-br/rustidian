@@ -394,6 +394,9 @@ pub fn t(english: &str) -> &str {
         "Only the whole drawing can be shown" => "Só o desenho inteiro pode ser mostrado",
         "Image not found" => "Imagem não encontrada",
         "Web image not loaded" => "Imagem da web não carregada",
+        // README paletas
+        "Midnight Ice" => "Gelo da meia-noite",
+        "Forest" => "Floresta",
         other => other,
     }
 }
