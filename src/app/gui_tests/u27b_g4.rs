@@ -127,18 +127,25 @@ fn arrastar_a_caixa_grava_so_ao_soltar_e_so_o_que_mudou() {
     assert_eq!(antes.elementos.len(), depois.elementos.len());
     for (a, d) in antes.elementos.iter().zip(&depois.elementos) {
         assert_eq!(a.id, d.id);
-        if a.id != CAIXA && a.id != TEXTO_NA_CAIXA {
+        if ![CAIXA, TEXTO_NA_CAIXA, SETA].contains(&a.id.as_str()) {
             assert_eq!(a.bruto, d.bruto, "{}", a.id);
             continue;
         }
+        // A seta presa na caixa acompanha: nela mudam também o tamanho e os pontos.
+        let mut muda = vec!["x", "y", "version", "versionNonce", "updated"];
+        if a.id == SETA {
+            muda.extend(["width", "height", "points"]);
+        }
         for (chave, valor) in &a.bruto {
-            if !["x", "y", "version", "versionNonce", "updated"].contains(&chave.as_str()) {
+            if !muda.contains(&chave.as_str()) {
                 assert_eq!(Some(valor), d.bruto.get(chave), "{}: {chave}", a.id);
             }
         }
     }
     assert!((numero(&depois, CAIXA, "x") - 100.0).abs() < 0.5);
     assert!((numero(&depois, CAIXA, "y") - 100.0).abs() < 0.5);
+    assert!((numero(&depois, SETA, "x") - 324.0).abs() < 0.5);
+    assert!((numero(&depois, SETA, "y") - 130.3).abs() < 0.5);
     assert_eq!(antes.textos_md, depois.textos_md);
 }
 
