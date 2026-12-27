@@ -17,10 +17,6 @@ mod code_ui;
 mod dataview_ui;
 #[cfg(not(test))]
 #[allow(dead_code, unused_imports)]
-#[path = "../src/video_card.rs"]
-mod video_card;
-#[cfg(not(test))]
-#[allow(dead_code, unused_imports)]
 #[path = "../src/diagrams.rs"]
 mod diagrams;
 #[cfg(not(test))]
@@ -87,6 +83,10 @@ mod theme;
 #[allow(dead_code, unused_imports)]
 #[path = "../src/ui_probe.rs"]
 mod ui_probe;
+#[cfg(not(test))]
+#[allow(dead_code, unused_imports)]
+#[path = "../src/video_card.rs"]
+mod video_card;
 
 #[cfg(not(test))]
 fn main() {
