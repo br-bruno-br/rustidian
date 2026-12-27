@@ -242,7 +242,8 @@ impl Note {
         }
     }
     pub fn folded_text(&self) -> &str {
-        self.folded.get_or_init(|| self.text.to_lowercase())
+        self.folded
+            .get_or_init(|| crate::fold::lowercase(&self.text))
     }
     pub fn title(&self) -> String {
         file_title(&self.path)
@@ -532,7 +533,8 @@ impl Vault {
             }
         }
         report.gone = previous.map_or(0, |photo| photo.len());
-        notes.sort_by_key(|(note, _)| note.path.to_string_lossy().to_lowercase());
+        // One key per note: `sort_by_key` would lower-case both paths at every comparison.
+        notes.sort_by_cached_key(|(note, _)| note.path.to_string_lossy().to_lowercase());
         let (notes, stamps): (Vec<Note>, Vec<Option<Stamp>>) = notes.into_iter().unzip();
         self.notes = notes;
         self.attachments = attachments;

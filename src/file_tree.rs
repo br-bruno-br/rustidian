@@ -846,24 +846,21 @@ impl Tree {
     /// The files in the order the explorer draws them. Reversed, a note still comes before its
     /// board: the pairs flip, not the rows inside a pair.
     fn ordered(&self, reverse: bool) -> Vec<&PathBuf> {
-        let mut groups: Vec<Vec<&PathBuf>> = Vec::new();
-        for path in &self.files {
-            let previous = groups
-                .last()
-                .and_then(|group| group.last())
-                .map(|p| p.as_path());
-            if is_paired_board(path, previous) {
-                if let Some(group) = groups.last_mut() {
-                    group.push(path);
-                }
-            } else {
-                groups.push(vec![path]);
+        if !reverse {
+            return self.files.iter().collect();
+        }
+        // This runs at every frame, so the groups are cut from the list instead of collected.
+        let mut ordered = Vec::with_capacity(self.files.len());
+        let mut end = self.files.len();
+        while end > 0 {
+            let mut start = end - 1;
+            while start > 0 && is_paired_board(&self.files[start], Some(&self.files[start - 1])) {
+                start -= 1;
             }
+            ordered.extend(&self.files[start..end]);
+            end = start;
         }
-        if reverse {
-            groups.reverse();
-        }
-        groups.into_iter().flatten().collect()
+        ordered
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -901,7 +898,7 @@ impl Tree {
             let id = format!("{prefix}/{name}");
             let entry = Path::new(id.trim_start_matches('/'));
             let persistent = ui.make_persistent_id(&id);
-            let selection_len = selection::record(ui.ctx(), [entry.to_owned()]);
+            let selection_len = selection::record(ui.ctx(), [entry]);
             let (selection_changed, collapse) = ui.ctx().data_mut(|data| {
                 let key = persistent.with("collapse");
                 let collapse = data
@@ -1077,7 +1074,7 @@ impl Tree {
             );
         }
         let files = self.ordered(reverse);
-        selection::record(ui.ctx(), files.iter().map(|path| (*path).clone()));
+        selection::record(ui.ctx(), files.iter().map(|path| path.as_path()));
         let row_height = 31.0 + ui.spacing().item_spacing.y;
         let top = ui.cursor().top();
         let first = (((ui.clip_rect().top() - top) / row_height).floor().max(0.0) as usize)
@@ -1245,6 +1242,30 @@ mod tests {
         assert!(copy_into(base.path(), note, Path::new("..")).is_err());
         assert!(copy_into(base.path(), Path::new("../Nota.md"), Path::new("")).is_err());
         assert!(copy_into(base.path(), note, base.path()).is_err());
+    }
+
+    #[test]
+    fn a_ordem_invertida_mantem_o_quadro_logo_depois_da_nota() {
+        let tree = super::Tree {
+            files: ["a.md", "a.canvas", "b.md", "c.canvas", "d.md", "d.canvas"]
+                .map(PathBuf::from)
+                .to_vec(),
+            ..Default::default()
+        };
+        let names = |reverse| {
+            tree.ordered(reverse)
+                .into_iter()
+                .map(|path| path.to_str().unwrap())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            names(false),
+            ["a.md", "a.canvas", "b.md", "c.canvas", "d.md", "d.canvas"]
+        );
+        assert_eq!(
+            names(true),
+            ["d.md", "d.canvas", "c.canvas", "b.md", "a.md", "a.canvas"]
+        );
     }
 
     #[test]

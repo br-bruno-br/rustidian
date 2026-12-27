@@ -97,7 +97,8 @@ impl Query {
                     .matches(note, &note.text, note.folded_text())
             }
             std::borrow::Cow::Owned(texto) => {
-                self.expression.matches(note, &texto, &texto.to_lowercase())
+                self.expression
+                    .matches(note, &texto, &crate::fold::lowercase(&texto))
             }
         }
     }
@@ -157,19 +158,15 @@ impl Term {
         match self {
             Self::Text(value) => {
                 folded.contains(value)
-                    || crate::paths::slashed(&note.path)
-                        .to_lowercase()
-                        .contains(value)
+                    || crate::fold::path_contains(&note.path, value)
                     || note
                         .aliases
                         .iter()
-                        .any(|alias| alias.to_lowercase().contains(value))
+                        .any(|alias| crate::fold::contains(alias, value))
             }
             Self::Content(value) => folded.contains(value),
-            Self::Path(value) => crate::paths::slashed(&note.path)
-                .to_lowercase()
-                .contains(value),
-            Self::File(value) => note.title().to_lowercase().contains(value),
+            Self::Path(value) => crate::fold::path_contains(&note.path, value),
+            Self::File(value) => crate::fold::contains(&note.title(), value),
             Self::Tag(value) => note.tags.iter().any(|tag| {
                 let tag = tag.to_lowercase();
                 tag == *value || tag.starts_with(&format!("{value}/"))

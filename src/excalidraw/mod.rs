@@ -155,19 +155,13 @@ pub fn modo_texto(texto: &str) -> ModoTexto {
 
 /// O nome termina em `.excalidraw.md` (o plugin) ou `.excalidraw` (o formato antigo, JSON puro).
 pub(crate) fn nome_de_desenho(caminho: &Path) -> bool {
-    caminho.file_name().is_some_and(|nome| {
-        let nome = nome.to_string_lossy().to_ascii_lowercase();
-        nome.ends_with(".excalidraw.md") || nome.ends_with(".excalidraw")
-    })
+    crate::fold::name_ends_with(caminho, ".excalidraw.md")
+        || crate::fold::name_ends_with(caminho, ".excalidraw")
 }
 
 /// O desenho antigo, só JSON, sem frontmatter nem seções (termina em `.excalidraw`, não `.md`).
 pub(crate) fn nome_de_desenho_puro(caminho: &Path) -> bool {
-    caminho.file_name().is_some_and(|nome| {
-        nome.to_string_lossy()
-            .to_ascii_lowercase()
-            .ends_with(".excalidraw")
-    })
+    crate::fold::name_ends_with(caminho, ".excalidraw")
 }
 
 /// A faixa de bytes do corpo do frontmatter (entre a linha `---` de abertura, que tem de ser a

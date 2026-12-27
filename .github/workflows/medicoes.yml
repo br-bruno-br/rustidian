@@ -59,6 +59,7 @@ jobs:
             --nosso target/release --original ../original/target/release \
             --cargas "$RUNNER_TEMP/cargas" --saida saida --rodadas 5
           cat saida/medicoes.md >> "$GITHUB_STEP_SUMMARY"
+          size -A target/release/rustidian ../original/target/release/rustidian > saida/secoes.txt || true
       - name: Upload the results
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
@@ -92,30 +93,73 @@ jobs:
         with:
           cache-on-failure: true
           shared-key: medicoes-perfil
-      - name: Build the editor benchmark with line tables
-        run: cargo +1.95.0 build --release --locked --example editor_benchmark
-      - name: Profile idle and typing frames
+      - name: Build the benchmarks with line tables
+        run: cargo +1.95.0 build --release --locked --example vault_benchmark --example backlink_benchmark --example explorer_benchmark
+      - name: Profile the vault, backlink and explorer benchmarks
         run: |
+          sudo apt-get install -y --no-install-recommends strace
           python3 -I scripts/medicoes/gerar.py "$RUNNER_TEMP/cargas"
           mkdir -p saida
           perfil() {
             nome=$1; shift
-            perf record -q -F 1999 -e cpu-clock --call-graph=fp -o "$RUNNER_TEMP/$nome.data" \
-              target/release/examples/editor_benchmark "$@" > /dev/null
+            perf record -q -F 3999 -e cpu-clock --call-graph=fp -o "$RUNNER_TEMP/$nome.data" "$@" > /dev/null
             perf report -i "$RUNNER_TEMP/$nome.data" --no-children --percent-limit 1 2>/dev/null > "saida/$nome-proprio.txt" || true
             perf report -i "$RUNNER_TEMP/$nome.data" --children --percent-limit 4 -g none 2>/dev/null > "saida/$nome-total.txt" || true
-            perf report -i "$RUNNER_TEMP/$nome.data" --no-children --percent-limit 3 -g caller,flat,function --max-stack 40 2>/dev/null > "saida/$nome-pilhas.txt" || true
-            echo "===== $nome (tempo proprio) ====="; head -80 "saida/$nome-proprio.txt"
-            echo "===== $nome (tempo total) ====="; head -80 "saida/$nome-total.txt"
+            echo "===== $nome (tempo proprio) ====="; head -60 "saida/$nome-proprio.txt"
           }
-          perfil parado-500 --idle 600
-          perfil digitando-500 --edits 200
-          perfil parado-grande --note "$RUNNER_TEMP/cargas/grande.md" --idle 200
-          perfil digitando-grande --note "$RUNNER_TEMP/cargas/grande.md" --edits 60
+          perfil cofre target/release/examples/vault_benchmark "$RUNNER_TEMP/cargas/cofre"
+          perfil backlinks target/release/examples/backlink_benchmark
+          perfil explorador target/release/examples/explorer_benchmark
+          strace -f -c -o saida/backlinks-syscalls.txt target/release/examples/backlink_benchmark > /dev/null
+          cat saida/backlinks-syscalls.txt
       - name: Upload the profiles
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: perfil
+          path: saida
+          if-no-files-found: error
+
+  tamanho:
+    if: ${{ contains(github.event.head_commit.message, '[tamanho]') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {nome: atual, lto: thin, unidades: '16', nivel: '3'}
+          - {nome: fat1, lto: fat, unidades: '1', nivel: '3'}
+          - {nome: fat1s, lto: fat, unidades: '1', nivel: s}
+    env:
+      CARGO_PROFILE_RELEASE_LTO: ${{ matrix.lto }}
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: ${{ matrix.unidades }}
+      CARGO_PROFILE_RELEASE_OPT_LEVEL: ${{ matrix.nivel }}
+      CARGO_PROFILE_RELEASE_STRIP: 'false'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libx11-dev libxcursor-dev libxi-dev libxrandr-dev libxinerama-dev libxkbcommon-dev libwayland-dev libegl1-mesa-dev
+      - name: Install declared Rust toolchain
+        run: rustup toolchain install 1.95.0 --profile minimal
+      - name: Build and measure
+        run: |
+          mkdir -p saida
+          inicio=$(date +%s)
+          cargo +1.95.0 build --release --locked --bin rustidian
+          fim=$(date +%s)
+          {
+            echo "compilacao: $((fim - inicio)) s"
+            echo "com simbolos: $(stat -c %s target/release/rustidian) bytes"
+            strip -o "$RUNNER_TEMP/limpo" target/release/rustidian
+            echo "sem simbolos: $(stat -c %s "$RUNNER_TEMP/limpo") bytes"
+            python3 -I scripts/medicoes/tamanho.py target/release/rustidian
+          } | tee "saida/tamanho-${{ matrix.nome }}.txt"
+      - name: Upload the sizes
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: tamanho-${{ matrix.nome }}
           path: saida
           if-no-files-found: error
