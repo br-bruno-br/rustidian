@@ -364,6 +364,9 @@ pub struct Vault {
     incoming: std::sync::OnceLock<HashMap<PathBuf, Vec<usize>>>,
     /// Goes up with every change to `notes`, `folders` or `attachments`. See `revision()`.
     revision: u64,
+    /// U27B G1: `Some` enquanto outra linha renomeia e reescreve os links. Nada novo é criado e
+    /// as notas da lista (`None` dentro = todas, o plano ainda não chegou) não são gravadas.
+    hold: Option<Option<Vec<PathBuf>>>,
 }
 
 impl Vault {
@@ -413,6 +416,7 @@ impl Vault {
             attachments: Vec::new(),
             folders: Vec::new(),
             revision: new_revision(),
+            hold: None,
             guests: std::collections::BTreeSet::new(),
             oversized: std::collections::BTreeSet::new(),
             paths: HashMap::new(),
@@ -711,6 +715,29 @@ impl Vault {
         self.create_untitled_in(Path::new(""))
     }
 
+    /// U27B G1: o cofre da tela não grava por cima do renomear que corre numa cópia dele.
+    /// Chamar depois de clonar para a thread; `locked` são as notas que o plano vai reescrever.
+    pub fn hold_writes(&mut self, locked: Option<Vec<PathBuf>>) {
+        self.hold = Some(locked);
+    }
+
+    pub fn release_writes(&mut self) {
+        self.hold = None;
+    }
+
+    pub(crate) fn check_hold(&self, path: &Path, creating: bool) -> Result<()> {
+        let held = self.hold.as_ref().is_some_and(|locked| {
+            creating
+                || locked
+                    .as_ref()
+                    .is_none_or(|locked| locked.iter().any(|note| note == path))
+        });
+        if held {
+            return Err(crate::i18n::t("Wait: links are still being updated.").into());
+        }
+        Ok(())
+    }
+
     pub fn create_untitled_in(&mut self, folder: &Path) -> Result<Document> {
         let absolute = if folder.as_os_str().is_empty() {
             self.root.clone()
@@ -757,6 +784,7 @@ impl Vault {
         if document.is_image() {
             return Err("Imagens não podem ser editadas como Markdown.".into());
         }
+        self.check_hold(&document.path, document.original.is_none())?;
         if document.original.is_some() {
             let pending = self.prepare_save(document)?;
             pending.write()?;
@@ -1005,6 +1033,7 @@ impl Vault {
     }
 
     pub fn duplicate_file(&mut self, from: &Path) -> Result<PathBuf> {
+        self.check_hold(from, true)?;
         if is_ignored_path(from) || !(is_text_document(from) || crate::assets::is_image(from)) {
             return Err(
                 "Escolha uma nota visível ou uma imagem compatível dentro deste cofre.".into(),
@@ -1080,6 +1109,7 @@ impl Vault {
 
     /// Save a new image without replacing an existing vault entry.
     pub fn import_attachment(&mut self, name: &Path, bytes: &[u8]) -> Result<PathBuf> {
+        self.check_hold(name, true)?;
         if name.components().count() != 1
             || !matches!(name.components().next(), Some(Component::Normal(_)))
             || is_ignored_path(name)

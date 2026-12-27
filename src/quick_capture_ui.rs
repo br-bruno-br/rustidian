@@ -180,6 +180,13 @@ impl Capture {
     }
 
     /// Desenha a janelinha, se estiver aberta. `destination` diz onde o texto vai parar.
+    /// Devolve à janela o texto que não pôde ser gravado.
+    pub fn keep(&mut self, text: String) {
+        if let Some(window) = &mut self.window {
+            window.text = text;
+        }
+    }
+
     pub fn show(&mut self, ctx: &egui::Context, destination: &str) -> Option<Outcome> {
         let window = self.window.as_mut()?;
         let id = ViewportId::from_hash_of("quick-capture");

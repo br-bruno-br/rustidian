@@ -282,9 +282,21 @@ fn nota_criada_com_o_nome_antigo_durante_o_renomear_continua_sendo_ela() {
     let home = session.path("Home.md");
     esperar_disco(|| std::fs::read_to_string(&home).is_ok_and(|text| text.contains("[[Outra]]")));
 
-    // O arquivo "Second.md" já não existe: o usuário cria uma nota nova com esse nome.
-    assert!(session.app_mut().create_quick_note("Second", true));
+    // O arquivo "Second.md" já não existe: criar uma nota com esse nome no meio do renomear é
+    // recusado (nada é criado durante o renomear); no fim, funciona.
+    assert!(
+        session.app().renaming(),
+        "o renomear ainda não foi recebido"
+    );
+    assert!(!session.app_mut().create_quick_note("Second", true));
+    assert_eq!(
+        session.app().error.as_deref(),
+        Some("Aguarde: os links ainda estão sendo atualizados.")
+    );
+    assert!(!session.path("Second.md").exists(), "nada foi criado");
     terminar(&mut session);
+    assert!(session.app_mut().create_quick_note("Second", true));
+    session.settle();
 
     let app = session.app();
     let indice: Vec<_> = app
@@ -631,6 +643,16 @@ fn o_corte_no_meio_respeita_o_limite_com_emoji_e_limites_minimos() {
             let total = nome.chars().count();
             if total <= max {
                 assert_eq!(curto, nome);
+            } else if nome.contains('\u{200d}') {
+                // Um emoji composto não é partido: pode sobrar lugar, e o limite é o teto.
+                assert!(curto.chars().count() <= max.max(1), "{max} {curto:?}");
+                let (comeco, fim) = curto.split_once('…').expect("cortado");
+                assert!(
+                    !comeco.ends_with('\u{200d}') && !fim.starts_with('\u{200d}'),
+                    "{curto:?}"
+                );
+                let depois = nome.chars().nth(comeco.chars().count());
+                assert_ne!(depois, Some('\u{200d}'), "{curto:?}");
             } else {
                 assert_eq!(
                     curto.chars().count(),

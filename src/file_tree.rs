@@ -762,7 +762,25 @@ fn fim_que_fica(chars: &[char]) -> usize {
     chars.len() - numero
 }
 
-/// U27B G1: o nome com no máximo `max` caracteres: começo + "…" + fim.
+/// Se `chars[i]` faz parte do caractere anterior: acento combinante (nomes em NFD), seletor de
+/// variação, ou a emenda de um emoji composto (o U+200D e o que vem depois dele).
+fn gruda_no_anterior(chars: &[char], i: usize) -> bool {
+    i > 0
+        && i < chars.len()
+        && (matches!(
+            chars[i],
+            '\u{300}'..='\u{36f}'
+                | '\u{1ab0}'..='\u{1aff}'
+                | '\u{1dc0}'..='\u{1dff}'
+                | '\u{20d0}'..='\u{20ff}'
+                | '\u{fe20}'..='\u{fe2f}'
+                | '\u{fe00}'..='\u{fe0f}'
+                | '\u{200d}'
+        ) || chars[i - 1] == '\u{200d}')
+}
+
+/// U27B G1: o nome com no máximo `max` caracteres: começo + "…" + fim. Nunca corta entre uma
+/// letra e o que gruda nela; nesse caso o resultado pode ficar menor que `max`.
 pub fn cortar_no_meio(nome: &str, max: usize) -> Cow<'_, str> {
     let chars: Vec<char> = nome.chars().collect();
     if chars.len() <= max {
@@ -777,9 +795,24 @@ pub fn cortar_no_meio(nome: &str, max: usize) -> Cow<'_, str> {
         .max(1)
         .max(fim_que_fica(&chars))
         .min(ficam.saturating_sub(1).max(1));
-    let mut curto: String = chars[..ficam - fim].iter().collect();
+    // O fim recua até o começo do caractere; se não couber, avança.
+    let mut inicio = chars.len() - fim;
+    while gruda_no_anterior(&chars, inicio) {
+        inicio -= 1;
+    }
+    if chars.len() - inicio > fim && chars.len() - inicio >= ficam {
+        inicio = chars.len() - fim;
+        while gruda_no_anterior(&chars, inicio) {
+            inicio += 1;
+        }
+    }
+    let mut comeco = ficam - (chars.len() - inicio);
+    while gruda_no_anterior(&chars, comeco) {
+        comeco -= 1;
+    }
+    let mut curto: String = chars[..comeco].iter().collect();
     curto.push('…');
-    curto.extend(&chars[chars.len() - fim..]);
+    curto.extend(&chars[inicio..]);
     Cow::Owned(curto)
 }
 

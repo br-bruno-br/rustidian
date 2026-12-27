@@ -45,6 +45,19 @@ pub(super) struct Job {
     progress: Option<(usize, usize)>,
 }
 
+impl Job {
+    /// A nota `path` está neste renomear.
+    pub(super) fn locks(&self, path: &Path) -> bool {
+        self.source
+            .as_ref()
+            .is_some_and(|source| path.starts_with(source))
+            || self
+                .locked
+                .as_ref()
+                .is_none_or(|locked| locked.iter().any(|note| note == path))
+    }
+}
+
 fn work(mut vault: Vault, task: Task, report: &dyn Fn(Message)) -> Result<Finished, String> {
     let updates = match task {
         Task::Rename {
@@ -108,15 +121,7 @@ impl NotesApp {
 
     /// A nota `path` está no renomear em andamento: sua aba fica só para leitura.
     pub(super) fn rename_locked(&self, path: &Path) -> bool {
-        self.rename_job.as_ref().is_some_and(|job| {
-            job.source
-                .as_ref()
-                .is_some_and(|source| path.starts_with(source))
-                || job
-                    .locked
-                    .as_ref()
-                    .is_none_or(|locked| locked.iter().any(|note| note == path))
-        })
+        self.rename_job.as_ref().is_some_and(|job| job.locks(path))
     }
 
     /// Recusa, com aviso, um renomear, mover ou apagar pedido durante outro renomear.
@@ -126,6 +131,15 @@ impl NotesApp {
         }
         self.error = Some(rustidian::i18n::t("Wait: links are still being updated.").into());
         true
+    }
+
+    /// Recusa, com aviso, mexer sem digitação no texto da aba ativa enquanto ela é reescrita.
+    pub(super) fn refuse_locked_tab(&mut self) -> bool {
+        let locked = self
+            .tabs
+            .get(self.active)
+            .is_some_and(|tab| self.rename_locked(&tab.document.path));
+        locked && self.refuse_while_renaming()
     }
 
     /// O texto da barra de status enquanto o renomear roda.
@@ -183,6 +197,10 @@ impl NotesApp {
     /// Guarda o trabalho e espera um instante: num cofre pequeno ele acaba no mesmo quadro.
     fn begin_rename_job(&mut self, job: Job) -> bool {
         self.discard_running_index();
+        // A cópia da thread já foi tirada: a trava vale só para o cofre da tela.
+        if let Some(vault) = &mut self.vault {
+            vault.hold_writes(job.locked.clone());
+        }
         self.rename_job = Some(job);
         self.ctx.request_repaint();
         if self.rename_wait.is_zero() {
@@ -227,7 +245,13 @@ impl NotesApp {
                 ))),
             };
             match message {
-                Message::Planned(affected) => job.locked = Some(affected),
+                Message::Planned(affected) => {
+                    if let Some(vault) = self.vault.as_mut().filter(|vault| vault.root == job.root)
+                    {
+                        vault.hold_writes(Some(affected.clone()));
+                    }
+                    job.locked = Some(affected);
+                }
                 Message::Progress(done, total) => job.progress = Some((done, total)),
                 Message::Done(result) => {
                     let job = self.rename_job.take()?;
@@ -238,6 +262,10 @@ impl NotesApp {
     }
 
     fn finish_rename(&mut self, job: Job, result: Result<Finished, String>) -> bool {
+        // Antes de tudo: repontar os quadros e abas abaixo já grava no cofre.
+        if let Some(vault) = &mut self.vault {
+            vault.release_writes();
+        }
         self.watch_again(job.released);
         self.discard_running_index();
         self.ctx.request_repaint();

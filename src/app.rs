@@ -1527,6 +1527,10 @@ impl NotesApp {
         let Some(tab) = self.tabs.get(self.active) else {
             return;
         };
+        if self.rename_locked(&tab.document.path) {
+            self.refuse_while_renaming();
+            return;
+        }
         match acao {
             escritor_ui::Acao::IrPara { nota, texto } => {
                 if tab.document.path != nota {
@@ -2444,6 +2448,14 @@ impl NotesApp {
     }
 
     fn ask(&mut self, dialog: Dialog) {
+        // Estes mudam o texto da aba: não abrem sobre uma que o renomear está reescrevendo.
+        if matches!(
+            dialog,
+            Dialog::AddProperty | Dialog::InsertTable | Dialog::InsertTemplate
+        ) && self.refuse_locked_tab()
+        {
+            return;
+        }
         self.recent_only = false;
         self.dialog_skip_trash = false;
         self.template_source = (dialog == Dialog::InsertTemplate)
@@ -4653,6 +4665,9 @@ impl NotesApp {
     /// Replace an unlinked mention with a wikilink to the active note: in its open tab when the
     /// note is open (undo and autosave cover it), else straight on disk.
     fn link_unlinked_mention(&mut self, mention: rustidian::vault::LinkedMention) {
+        if self.refuse_while_renaming() {
+            return;
+        }
         self.unlinked_cache = None;
         let Some(target) = self
             .tabs
@@ -4711,6 +4726,15 @@ impl NotesApp {
         if !crate::canvas_ui::is_canvas_tab(tab) {
             return;
         }
+        if self
+            .rename_job
+            .as_ref()
+            .is_some_and(|job| job.locks(&tab.document.path))
+        {
+            self.error =
+                Some(rustidian::i18n::t("Wait: links are still being updated.").to_owned());
+            return;
+        }
         let notes = crate::canvas_notes::Notes::new(
             self.vault.as_ref(),
             before,
@@ -4765,6 +4789,9 @@ impl NotesApp {
     /// automático. Nota fechada: lê, marca e salva pelo cofre. `expected` é o texto que a vista
     /// mostrava; se a tarefa mudou desde então, nada é marcado.
     fn toggle_dated_task(&mut self, path: &Path, ordinal: usize, expected: &str) {
+        if self.refuse_while_renaming() {
+            return;
+        }
         let changed = "A tarefa mudou. A lista foi atualizada com o texto atual.";
         let still_there = |text: &str| {
             rustidian::tasks::find(path, text, ordinal)
@@ -5581,12 +5608,15 @@ impl NotesApp {
         let (tab, after) = after.split_first_mut().expect("active tab was checked");
         if crate::canvas_ui::is_canvas_tab(tab) {
             self.pending_anchor = None;
+            let job = self.rename_job.as_ref();
+            let locked = |path: &Path| job.is_some_and(|job| job.locks(path));
             let mut notes = crate::canvas_notes::Notes::new(
                 self.vault.as_ref(),
                 before,
                 after,
                 &mut self.card_tabs,
-            );
+            )
+            .with_read_only(&locked);
             let outcome = self.canvases.show(ui, tab, &mut notes);
             if let Some(error) = outcome.error {
                 self.error = Some(error);
@@ -5905,6 +5935,9 @@ impl NotesApp {
         ctx: &egui::Context,
         request: crate::editor_ui::BlockCompletion,
     ) -> Result<(), String> {
+        if self.refuse_while_renaming() {
+            return Ok(());
+        }
         self.settle_saves();
         let source_index = self
             .tabs
@@ -7536,6 +7569,54 @@ impl NotesApp {
                 tab.replace(document);
             }
         }
+        self.follow_startup_note(source, destination);
+    }
+
+    /// U27B G1: a preferência "nota de abertura" acompanha a nota (ou a pasta) renomeada ou
+    /// movida. Sem extensão continua sem extensão.
+    fn follow_startup_note(&mut self, source: &Path, destination: &Path) {
+        let Some(name) = self
+            .editor_preferences
+            .startup_note
+            .as_deref()
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+        else {
+            return;
+        };
+        let typed = PathBuf::from(name.trim_start_matches(['/', '\\']));
+        let markdown = rustidian::paths::markdown_name(&typed);
+        let moved = if markdown == source || (typed == source && typed.extension().is_some()) {
+            // A própria nota (ou anexo).
+            let mut moved = destination.to_owned();
+            if typed.extension().is_none() && moved.extension().is_some_and(|ext| ext == "md") {
+                moved.set_extension("");
+            }
+            moved
+        } else if let Ok(suffix) = typed.strip_prefix(source)
+            && !suffix.as_os_str().is_empty()
+        {
+            // Dentro da pasta renomeada.
+            destination.join(suffix)
+        } else if typed.components().count() == 1
+            && source.file_name().is_some_and(|file| {
+                let file = file.to_string_lossy().to_lowercase();
+                [&typed, &markdown]
+                    .iter()
+                    .any(|path| path.to_string_lossy().to_lowercase() == file)
+            })
+            && self
+                .vault
+                .as_ref()
+                .is_some_and(|vault| vault.resolve_destination(Path::new(""), name).is_none())
+        {
+            // Escrita só pelo nome, sem a pasta, e o nome antigo não leva mais a nada.
+            destination.to_owned()
+        } else {
+            return;
+        };
+        self.editor_preferences.startup_note = Some(rustidian::paths::slashed(&moved));
+        self.persist_session();
     }
 
     /// Windows keeps a directory handle open on every watched folder, and a folder with one
@@ -7600,6 +7681,11 @@ impl NotesApp {
                 self.follow_link_from(&from, &target)
             }
             Some(crate::page_preview::Action::Edit { before, mut after }) => {
+                if self.rename_locked(&before.path) {
+                    self.refuse_while_renaming();
+                    self.page_preview.close();
+                    return;
+                }
                 let indices: Vec<_> = self
                     .tabs
                     .iter()
@@ -8092,6 +8178,10 @@ impl NotesApp {
                 }
             };
         }
+        // O diálogo pode ter sido aberto antes de o renomear começar.
+        if matches!(dialog, Dialog::InsertTable | Dialog::AddProperty) && self.refuse_locked_tab() {
+            return false;
+        }
         if dialog == Dialog::InsertTable {
             let Some((columns, rows)) = rustidian::tables::parse_size(&input) else {
                 self.error = Some("Digite colunas x linhas, por exemplo 3x4.".into());
@@ -8380,6 +8470,9 @@ impl NotesApp {
             .into_iter()
             .find(|color| command == color.command())
         {
+            if self.refuse_locked_tab() {
+                return;
+            }
             if let Some(tab) = self.tabs.get(self.active).filter(|tab| {
                 !tab.document.is_blank()
                     && !tab.document.is_image()
@@ -8400,6 +8493,9 @@ impl NotesApp {
                 (command == "Highlight selection").then_some(rustidian::highlight::Color::Yellow)
             });
         if let Some(color) = highlight {
+            if self.refuse_locked_tab() {
+                return;
+            }
             if let Some(tab) = self.tabs.get(self.active).filter(|tab| {
                 !tab.document.is_image() && !matches!(tab.view, View::Read | View::Graph)
             }) {
@@ -8795,6 +8891,9 @@ impl NotesApp {
             || rustidian::vault::is_ignored_path(&path)
         {
             self.error = Some("Escolha um caminho de nota visível dentro deste cofre.".into());
+            return false;
+        }
+        if self.refuse_while_renaming() {
             return false;
         }
         let new_tab = new_tab || self.tabs.get(self.active).is_some_and(|tab| tab.pinned);

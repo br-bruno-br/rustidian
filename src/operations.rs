@@ -195,6 +195,7 @@ impl Projection {
 impl Vault {
     #[cfg(target_os = "linux")]
     pub fn duplicate_folder(&mut self, from: &Path) -> Result<PathBuf> {
+        self.check_hold(from, true)?;
         if from.as_os_str().is_empty() || !self.folders.iter().any(|path| path == from) {
             return Err("Escolha uma pasta existente dentro deste cofre.".into());
         }
@@ -516,6 +517,7 @@ impl Vault {
     }
 
     pub fn create_folder(&mut self, relative: &Path) -> Result<()> {
+        self.check_hold(relative, true)?;
         let absolute = self.folder_path(relative)?;
         std::fs::create_dir(&absolute)
             .map_err(|error| format!("Não foi possível criar a pasta: {error}"))?;
