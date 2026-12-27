@@ -1,0 +1,45 @@
+name: Verif G2
+
+# Verificador: a abertura do cofre com e sem a foto do indice, nos dois lados.
+on:
+  push:
+    branches: ['u27b-g2-verif']
+
+permissions:
+  contents: read
+
+env:
+  ORIGINAL_COMMIT: b13bc9d
+
+jobs:
+  abrir:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libx11-dev libxcursor-dev libxi-dev libxrandr-dev libxinerama-dev libxkbcommon-dev libwayland-dev libegl1-mesa-dev jq
+      - name: Install declared Rust toolchain
+        run: rustup toolchain install 1.95.0 --profile minimal
+      - name: Build both (the original only as a binary)
+        run: |
+          git clone -q --filter=blob:none https://github.com/MasihMoafi/rustidian ../original
+          git -C ../original checkout -q "$ORIGINAL_COMMIT"
+          cargo +1.95.0 build --release --locked --example vault_benchmark --example backlink_benchmark
+          (cd ../original && cargo +1.95.0 build --release --example vault_benchmark && cargo +1.95.0 build --release --example backlink_benchmark)
+          python3 -I scripts/medicoes/gerar.py "$RUNNER_TEMP/cargas"
+      - name: Open the vault from a clean home, then again
+        run: |
+          for rodada in 1 2 3 4 5 6 7; do
+            for lado in nosso original; do
+              bin=target/release/examples; [ $lado = original ] && bin=../original/target/release/examples
+              casa=$(mktemp -d)
+              saida=$(HOME=$casa XDG_STATE_HOME=$casa/state XDG_DATA_HOME=$casa/data XDG_CONFIG_HOME=$casa/config XDG_CACHE_HOME=$casa/cache $bin/vault_benchmark "$RUNNER_TEMP/cargas/cofre")
+              echo "VAULT $lado rodada=$rodada index_us=$(echo "$saida" | jq -c '[.[].index_us]')"
+              back=$(HOME=$casa XDG_STATE_HOME=$casa/state XDG_DATA_HOME=$casa/data XDG_CONFIG_HOME=$casa/config XDG_CACHE_HOME=$casa/cache $bin/backlink_benchmark)
+              echo "BACKLINK $lado rodada=$rodada index_us=$(echo "$back" | jq -c '[.samples[].index_us]')"
+              echo "ARQUIVOS $lado: $(find "$casa" -type f -printf '%P %s bytes; ')"
+            done
+          done
