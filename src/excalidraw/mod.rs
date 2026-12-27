@@ -69,13 +69,10 @@ pub fn resolver_desenho(vault: &Vault, de: &Path, alvo: &str) -> Option<PathBuf>
 /// O texto sem o miolo do bloco `## Drawing` (o comprimido é lixo para a busca). O que não é
 /// desenho, ou não deu para partir, volta como veio.
 pub fn texto_sem_desenho<'a>(caminho: &Path, texto: &'a str) -> Cow<'a, str> {
-    // A busca pergunta isto de cada nota: quase nenhuma tem o nome ou um frontmatter, e isso se
-    // decide sem desmontar o caminho.
-    let fim = caminho.as_os_str().as_encoded_bytes();
-    let pode_ser = crate::fold::ends_with(fim, ".excalidraw.md")
-        || crate::fold::ends_with(fim, ".excalidraw")
-        || faixa_do_frontmatter(texto).is_some();
-    if !pode_ser || !e_nota_de_desenho(caminho, texto) || nome_de_desenho_puro(caminho) {
+    if !pode_ser_desenho(caminho, texto)
+        || !e_nota_de_desenho(caminho, texto)
+        || nome_de_desenho_puro(caminho)
+    {
         return Cow::Borrowed(texto);
     }
     match Envelope::ler(texto) {
@@ -86,6 +83,15 @@ pub fn texto_sem_desenho<'a>(caminho: &Path, texto: &'a str) -> Cow<'a, str> {
         )),
         Err(_) => Cow::Borrowed(texto),
     }
+}
+
+/// Falso só quando não há como ser desenho: nem o nome, nem um frontmatter. A busca pergunta isto
+/// de cada nota, sem desmontar o caminho. O texto pode vir em minúsculas: o `---` não muda.
+pub(crate) fn pode_ser_desenho(caminho: &Path, texto: &str) -> bool {
+    let fim = caminho.as_os_str().as_encoded_bytes();
+    crate::fold::ends_with(fim, ".excalidraw.md")
+        || crate::fold::ends_with(fim, ".excalidraw")
+        || faixa_do_frontmatter(texto).is_some()
 }
 
 /// Tudo o que pode dar errado ao ler um desenho. Nunca vira `panic`: a tela mostra a mensagem e

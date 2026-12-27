@@ -91,11 +91,14 @@ impl Query {
     }
     pub fn matches(&self, note: &Note) -> bool {
         // O bloco do desenho (`.excalidraw.md`) não entra na busca; o resto da nota entra.
+        // A nota comum se decide pelo texto em minúsculas, que a busca vai ler de todo jeito:
+        // o original nem é tocado.
+        let folded = note.folded_text();
+        if !crate::excalidraw::pode_ser_desenho(&note.path, folded) {
+            return self.expression.matches(note, &note.text, folded);
+        }
         match crate::excalidraw::texto_sem_desenho(&note.path, &note.text) {
-            std::borrow::Cow::Borrowed(_) => {
-                self.expression
-                    .matches(note, &note.text, note.folded_text())
-            }
+            std::borrow::Cow::Borrowed(_) => self.expression.matches(note, &note.text, folded),
             std::borrow::Cow::Owned(texto) => {
                 self.expression
                     .matches(note, &texto, &crate::fold::lowercase(&texto))
