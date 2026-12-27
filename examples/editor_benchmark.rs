@@ -111,16 +111,25 @@ fn main() {
             .enumerate()
             .all(|(index, argument)| matches!(
                 argument.as_str(),
-                "--diverse" | "--folded" | "--note" | "--edits"
+                "--diverse" | "--folded" | "--note" | "--edits" | "--idle"
             ) || index > 0
-                && matches!(arguments[index - 1].as_str(), "--note" | "--edits")),
-        "Use --diverse, --folded, --note PATH and/or --edits N"
+                && matches!(
+                    arguments[index - 1].as_str(),
+                    "--note" | "--edits" | "--idle"
+                )),
+        "Use --diverse, --folded, --note PATH, --edits N and/or --idle N"
     );
+    // `--idle N` (profiling only) runs N idle frames after the warmups and types nothing.
+    let idle: usize = arguments
+        .iter()
+        .position(|argument| argument == "--idle")
+        .map_or(0, |index| arguments[index + 1].parse().unwrap());
     // `--edits N` types N characters (default 25) so a sampler sees enough frames.
     let edits: usize = arguments
         .iter()
         .position(|argument| argument == "--edits")
         .map_or(25, |index| arguments[index + 1].parse().unwrap());
+    let edits = if idle > 0 { 0 } else { edits };
     let diverse = arguments.iter().any(|argument| argument == "--diverse");
     let folded = arguments.iter().any(|argument| argument == "--folded");
     let mut conditions = Vec::new();
@@ -185,14 +194,14 @@ fn main() {
         let mut cold = None;
         let mut stable = Vec::new();
         let mut edited = Vec::new();
-        for frame in 0..26 + edits {
+        for frame in 0..26 + edits + idle {
             let input = egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,
                     egui::vec2(1440.0, 960.0),
                 )),
                 time: Some(frame as f64 / 60.0),
-                events: if frame >= 26 {
+                events: if frame >= 26 && edits > 0 {
                     vec![egui::Event::Text("x".into())]
                 } else {
                     Vec::new()

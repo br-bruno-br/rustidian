@@ -1,0 +1,125 @@
+name: Medicoes
+
+# Benchmarks do nosso e do original (MasihMoafi/rustidian, só compilado e executado) no mesmo
+# runner, em rodadas intercaladas. O job `perfil` só roda com "[perfil]" na mensagem do commit.
+on:
+  workflow_dispatch:
+  push:
+    branches: ['u27b-g2', 'readme-*']
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  ORIGINAL_COMMIT: b13bc9d
+
+jobs:
+  medir:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libx11-dev libxcursor-dev libxi-dev libxrandr-dev libxinerama-dev libxkbcommon-dev libwayland-dev libegl1-mesa-dev time
+      - name: Install declared Rust toolchain
+        run: rustup toolchain install 1.95.0 --profile minimal
+      - name: Fetch the original (measured only as a compiled binary)
+        run: |
+          git clone -q --filter=blob:none https://github.com/MasihMoafi/rustidian ../original
+          git -C ../original checkout -q "$ORIGINAL_COMMIT"
+          git -C ../original log -1 --format=%H
+      - name: Restore the Rust build cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        env:
+          RUSTUP_TOOLCHAIN: '1.95.0'
+        with:
+          cache-on-failure: true
+          shared-key: medicoes
+          workspaces: |
+            . -> target
+            ../original -> target
+      - name: Build ours
+        # The binary is built on its own: built with the examples, the dev-dependencies add
+        # features (wgpu among them) that the shipped one does not have.
+        run: |
+          cargo +1.95.0 build --release --locked --examples
+          cargo +1.95.0 build --release --locked --bin rustidian
+      - name: Build the original (a benchmark that does not compile shows as "-")
+        working-directory: ../original
+        run: |
+          for alvo in "--example editor_benchmark" "--example vault_benchmark" \
+                      "--example backlink_benchmark" "--example explorer_benchmark" \
+                      "--bin rustidian"; do
+            cargo +1.95.0 build --release $alvo || echo "::warning::original: $alvo nao compilou"
+          done
+      - name: Generate the workloads
+        run: python3 -I scripts/medicoes/gerar.py "$RUNNER_TEMP/cargas"
+      - name: Measure (5 interleaved rounds)
+        run: |
+          python3 -I scripts/medicoes/medir.py \
+            --nosso target/release --original ../original/target/release \
+            --cargas "$RUNNER_TEMP/cargas" --saida saida --rodadas 5
+          cat saida/medicoes.md >> "$GITHUB_STEP_SUMMARY"
+          size -A target/release/rustidian ../original/target/release/rustidian > saida/secoes.txt || true
+      - name: Upload the results
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: medicoes
+          path: saida
+          if-no-files-found: error
+
+  perfil:
+    if: ${{ contains(github.event.head_commit.message, '[perfil]') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      CARGO_PROFILE_RELEASE_DEBUG: line-tables-only
+      CARGO_PROFILE_RELEASE_STRIP: 'false'
+      RUSTFLAGS: -C force-frame-pointers=yes
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libx11-dev libxcursor-dev libxi-dev libxrandr-dev libxinerama-dev libxkbcommon-dev libwayland-dev libegl1-mesa-dev
+          sudo apt-get install -y linux-tools-common "linux-tools-$(uname -r)" || sudo apt-get install -y linux-tools-azure
+          sudo sysctl -w kernel.perf_event_paranoid=-1 kernel.kptr_restrict=0
+      - name: Install declared Rust toolchain
+        run: rustup toolchain install 1.95.0 --profile minimal
+      - name: Restore the Rust build cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        env:
+          RUSTUP_TOOLCHAIN: '1.95.0'
+        with:
+          cache-on-failure: true
+          shared-key: medicoes-perfil
+      - name: Build the benchmarks with line tables
+        run: cargo +1.95.0 build --release --locked --example vault_benchmark --example backlink_benchmark --example explorer_benchmark
+      - name: Profile the vault, backlink and explorer benchmarks
+        run: |
+          sudo apt-get install -y --no-install-recommends strace
+          python3 -I scripts/medicoes/gerar.py "$RUNNER_TEMP/cargas"
+          mkdir -p saida
+          perfil() {
+            nome=$1; shift
+            perf record -q -F 3999 -e cpu-clock --call-graph=fp -o "$RUNNER_TEMP/$nome.data" "$@" > /dev/null
+            perf report -i "$RUNNER_TEMP/$nome.data" --no-children --percent-limit 1 2>/dev/null > "saida/$nome-proprio.txt" || true
+            perf report -i "$RUNNER_TEMP/$nome.data" --children --percent-limit 4 -g none 2>/dev/null > "saida/$nome-total.txt" || true
+            echo "===== $nome (tempo proprio) ====="; head -60 "saida/$nome-proprio.txt"
+          }
+          perfil cofre target/release/examples/vault_benchmark "$RUNNER_TEMP/cargas/cofre"
+          perfil backlinks target/release/examples/backlink_benchmark
+          perfil explorador target/release/examples/explorer_benchmark
+          strace -f -c -o saida/backlinks-syscalls.txt target/release/examples/backlink_benchmark > /dev/null
+          cat saida/backlinks-syscalls.txt
+      - name: Upload the profiles
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: perfil
+          path: saida
+          if-no-files-found: error

@@ -36,12 +36,13 @@ enum NoteRead {
 fn read_note_limited(path: &Path) -> std::io::Result<NoteRead> {
     use std::io::Read;
     let file = fs::File::open(path)?;
-    if let Ok(metadata) = file.metadata()
-        && metadata.len() > MAX_NOTE_BYTES
-    {
-        return Ok(NoteRead::TooLarge(metadata.len()));
+    let size = file.metadata().map_or(0, |metadata| metadata.len());
+    if size > MAX_NOTE_BYTES {
+        return Ok(NoteRead::TooLarge(size));
     }
-    let mut text = String::new();
+    // With room for the whole file, one read takes it and one finds its end; a buffer that
+    // starts empty needs four.
+    let mut text = String::with_capacity(size as usize + 33);
     file.take(MAX_NOTE_BYTES + 1).read_to_string(&mut text)?;
     // The file grew while it was being read.
     Ok(if text.len() as u64 > MAX_NOTE_BYTES {
@@ -49,6 +50,78 @@ fn read_note_limited(path: &Path) -> std::io::Result<NoteRead> {
     } else {
         NoteRead::Text(text)
     })
+}
+
+/// Below this many notes to read, opening a vault does not start threads.
+const PARALLEL_READS: usize = 128;
+
+/// A note the walk found and the index photo did not hold, read and analysed.
+enum Loaded {
+    Note(Note),
+    TooLarge(PathBuf, u64),
+    Failed(String),
+}
+
+fn load_note(root: &Path, path: &Path) -> Loaded {
+    let relative: PathBuf = path.strip_prefix(root).unwrap().into();
+    match read_note_limited(path) {
+        Ok(NoteRead::Text(text)) => Loaded::Note(Note::new(relative, text)),
+        Ok(NoteRead::TooLarge(bytes)) => Loaded::TooLarge(relative, bytes),
+        Err(error) => Loaded::Failed(format!("{}: {error}", path.display())),
+    }
+}
+
+/// Reads the notes at `paths`, returned in the same order; `None` when cancelled. Opening a vault
+/// without a photo of it is mostly this, so many notes are read by several threads. `cancelled`
+/// is only asked on the calling thread.
+fn load_notes(
+    root: &Path,
+    paths: &[PathBuf],
+    cancelled: &impl Fn() -> bool,
+) -> Option<Vec<Loaded>> {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
+    let threads = if paths.len() < PARALLEL_READS {
+        1
+    } else {
+        std::thread::available_parallelism().map_or(1, |count| count.get().min(8))
+    };
+    let next = AtomicUsize::new(0);
+    let stop = AtomicBool::new(false);
+    let work = |ask: &dyn Fn()| {
+        let mut done = Vec::new();
+        loop {
+            ask();
+            if stop.load(Relaxed) {
+                break;
+            }
+            let index = next.fetch_add(1, Relaxed);
+            let Some(path) = paths.get(index) else {
+                break;
+            };
+            done.push((index, load_note(root, path)));
+        }
+        done
+    };
+    let mut done = std::thread::scope(|scope| {
+        let helpers: Vec<_> = (1..threads).map(|_| scope.spawn(|| work(&|| {}))).collect();
+        let mut done = work(&|| {
+            if cancelled() {
+                stop.store(true, Relaxed);
+            }
+        });
+        for helper in helpers {
+            match helper.join() {
+                Ok(more) => done.extend(more),
+                Err(panic) => std::panic::resume_unwind(panic),
+            }
+        }
+        done
+    });
+    if stop.load(Relaxed) {
+        return None;
+    }
+    done.sort_unstable_by_key(|(index, _)| *index);
+    Some(done.into_iter().map(|(_, loaded)| loaded).collect())
 }
 
 /// The single warning for notes left out for their size, or `None` when there are none.
@@ -242,7 +315,8 @@ impl Note {
         }
     }
     pub fn folded_text(&self) -> &str {
-        self.folded.get_or_init(|| self.text.to_lowercase())
+        self.folded
+            .get_or_init(|| crate::fold::lowercase(&self.text))
     }
     pub fn title(&self) -> String {
         file_title(&self.path)
@@ -467,6 +541,14 @@ impl Vault {
             found: previous.is_some(),
             ..PhotoReport::default()
         };
+        // In walk order: each entry is settled at once or, for a note to read, after the walk.
+        enum Walked {
+            Reused(Note, Option<Stamp>),
+            Unread(Option<Stamp>),
+            Warning(String),
+        }
+        let mut walked = Vec::new();
+        let mut unread: Vec<PathBuf> = Vec::new();
         let mut notes: Vec<(Note, Option<Stamp>)> = Vec::new();
         let mut attachments = Vec::new();
         let mut folders = Vec::new();
@@ -486,7 +568,7 @@ impl Vault {
             let entry = match entry {
                 Ok(entry) => entry,
                 Err(error) => {
-                    warnings.push(error.to_string());
+                    walked.push(Walked::Warning(error.to_string()));
                     continue;
                 }
             };
@@ -520,23 +602,38 @@ impl Vault {
                 && old.stamp == stamp
             {
                 report.reused += 1;
-                notes.push((
+                walked.push(Walked::Reused(
                     Note::from_photo(relative, old.text, old.aliases, old.tags),
                     Some(stamp),
                 ));
                 continue;
             }
-            match read_note_limited(entry.path()) {
-                Ok(NoteRead::Text(text)) => {
-                    report.read += 1;
-                    notes.push((Note::new(relative, text), stamp));
-                }
-                Ok(NoteRead::TooLarge(bytes)) => oversized.push((relative, bytes)),
-                Err(error) => warnings.push(format!("{}: {error}", entry.path().display())),
+            unread.push(entry.into_path());
+            walked.push(Walked::Unread(stamp));
+        }
+        let Some(loaded) = load_notes(&self.root, &unread, &cancelled) else {
+            return Err("Abertura cancelada.".into());
+        };
+        let mut loaded = loaded.into_iter();
+        for entry in walked {
+            match entry {
+                Walked::Reused(note, stamp) => notes.push((note, stamp)),
+                Walked::Warning(warning) => warnings.push(warning),
+                // One result per unread entry, in the same order.
+                Walked::Unread(stamp) => match loaded.next() {
+                    Some(Loaded::Note(note)) => {
+                        report.read += 1;
+                        notes.push((note, stamp));
+                    }
+                    Some(Loaded::TooLarge(relative, bytes)) => oversized.push((relative, bytes)),
+                    Some(Loaded::Failed(warning)) => warnings.push(warning),
+                    None => {}
+                },
             }
         }
         report.gone = previous.map_or(0, |photo| photo.len());
-        notes.sort_by_key(|(note, _)| note.path.to_string_lossy().to_lowercase());
+        // One key per note: `sort_by_key` would lower-case both paths at every comparison.
+        notes.sort_by_cached_key(|(note, _)| note.path.to_string_lossy().to_lowercase());
         let (notes, stamps): (Vec<Note>, Vec<Option<Stamp>>) = notes.into_iter().unzip();
         self.notes = notes;
         self.attachments = attachments;
@@ -1748,6 +1845,12 @@ fn reference_spans(text: &str) -> Vec<(std::ops::Range<usize>, String)> {
         .collect()
 }
 
+/// A Markdown link or image is written inline (`](`), by a label that some `[label]:` defines, or
+/// between `<` and `>`.
+fn may_hold_markdown_links(text: &str) -> bool {
+    text.contains("](") || text.contains("]:") || text.contains('<')
+}
+
 /// Every link of `text`, wiki and Markdown, in order, outside code, math and front matter; and
 /// the ranges of the `[label]: destination` definitions that Markdown links by label use.
 fn reference_parse(text: &str) -> (Vec<Reference>, Vec<std::ops::Range<usize>>) {
@@ -1762,40 +1865,45 @@ fn reference_parse(text: &str) -> (Vec<Reference>, Vec<std::ops::Range<usize>>) 
         })
         .collect();
     let wiki_count = links.len();
-    let body = crate::metadata::frontmatter(text)
-        .ok()
-        .flatten()
-        .map_or(0, |properties| properties.range.end);
-    let parser = Parser::new_ext(
-        &text[body..],
-        Options::ENABLE_TABLES | Options::ENABLE_TASKLISTS | Options::ENABLE_FOOTNOTES,
-    );
-    let definitions = parser
-        .reference_definitions()
-        .iter()
-        .map(|(_, definition)| body + definition.span.start..body + definition.span.end)
-        .collect();
-    for (event, range) in parser.into_offset_iter() {
-        let (dest_url, kind) = match event {
-            Event::Start(Tag::Link { dest_url, .. }) => (dest_url, LinkKind::Markdown),
-            Event::Start(Tag::Image { dest_url, .. }) => (dest_url, LinkKind::Image),
-            _ => continue,
-        };
-        let range = body + range.start..body + range.end;
-        if maths
+    let mut definitions = Vec::new();
+    // Without what writes a Markdown link there is no second parse to pay for: in a vault of
+    // wikilinks, building the backlinks was mostly this.
+    if may_hold_markdown_links(text) {
+        let body = crate::metadata::frontmatter(text)
+            .ok()
+            .flatten()
+            .map_or(0, |properties| properties.range.end);
+        let parser = Parser::new_ext(
+            &text[body..],
+            Options::ENABLE_TABLES | Options::ENABLE_TASKLISTS | Options::ENABLE_FOOTNOTES,
+        );
+        definitions = parser
+            .reference_definitions()
             .iter()
-            .any(|math| math.range.start < range.end && math.range.end > range.start)
-            || links[..wiki_count]
+            .map(|(_, definition)| body + definition.span.start..body + definition.span.end)
+            .collect();
+        for (event, range) in parser.into_offset_iter() {
+            let (dest_url, kind) = match event {
+                Event::Start(Tag::Link { dest_url, .. }) => (dest_url, LinkKind::Markdown),
+                Event::Start(Tag::Image { dest_url, .. }) => (dest_url, LinkKind::Image),
+                _ => continue,
+            };
+            let range = body + range.start..body + range.end;
+            if maths
                 .iter()
-                .any(|wiki| wiki.range.start < range.end && wiki.range.end > range.start)
-        {
-            continue;
+                .any(|math| math.range.start < range.end && math.range.end > range.start)
+                || links[..wiki_count]
+                    .iter()
+                    .any(|wiki| wiki.range.start < range.end && wiki.range.end > range.start)
+            {
+                continue;
+            }
+            links.push(Reference {
+                range,
+                target: dest_url.into_string(),
+                kind,
+            });
         }
-        links.push(Reference {
-            range,
-            target: dest_url.into_string(),
-            kind,
-        });
     }
     links.sort_by_key(|link| (link.range.start, link.range.end));
     (links, definitions)
@@ -1825,11 +1933,19 @@ pub fn wiki_spans_outside(
     text: &str,
     maths: &[crate::math::Span],
 ) -> Vec<(std::ops::Range<usize>, String)> {
-    let mut links = Vec::new();
     if !text.contains("[[") {
-        return links;
+        return Vec::new();
     }
-    let code = code_ranges(text);
+    wiki_spans_in(text, &code_ranges(text), maths)
+}
+
+/// `wiki_spans_outside` for a caller that already knows where `text`'s code is.
+pub(crate) fn wiki_spans_in(
+    text: &str,
+    code: &[std::ops::Range<usize>],
+    maths: &[crate::math::Span],
+) -> Vec<(std::ops::Range<usize>, String)> {
+    let mut links = Vec::new();
     // Where the code around `at` ends, if `at` is in code.
     let code_end = |at: usize| {
         code.get(code.partition_point(|range| range.end <= at))
@@ -1837,10 +1953,22 @@ pub fn wiki_spans_outside(
             .map(|range| range.end)
     };
     for line in text.lines() {
+        // A link starts and ends on one line: most lines have none.
+        if !line.contains("[[") {
+            continue;
+        }
         let offset = line.as_ptr() as usize - text.as_ptr() as usize;
         let bytes = line.as_bytes();
         let mut cursor = 0;
         while cursor < bytes.len() {
+            // Only `[` and `\` start anything: go straight to the next one.
+            let Some(found) = bytes[cursor..]
+                .iter()
+                .position(|&byte| byte == b'[' || byte == b'\\')
+            else {
+                break;
+            };
+            cursor += found;
             if let Some(end) = code_end(offset + cursor) {
                 cursor = end - offset;
                 continue;
@@ -1893,6 +2021,48 @@ pub fn wiki_links(text: &str) -> Vec<String> {
 }
 
 #[cfg(test)]
+mod parallel_open_tests {
+    use super::{IndexPhoto, PARALLEL_READS, Vault};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[test]
+    fn a_vault_read_by_several_threads_is_the_same_vault() {
+        let folder = tempfile::tempdir().unwrap();
+        let count = PARALLEL_READS * 3;
+        for i in 0..count {
+            std::fs::write(
+                folder.path().join(format!("Note {i:04}.md")),
+                format!("# Note {i:04}\n\n#tag{i}\n"),
+            )
+            .unwrap();
+        }
+        std::fs::write(folder.path().join("Broken.md"), [0xff, 0xfe, 0xfd]).unwrap();
+        let vault = Vault::open_with_photo(folder.path(), IndexPhoto::Off).unwrap();
+        assert_eq!(vault.photo.read, count);
+        assert_eq!(vault.notes.len(), count);
+        for (i, note) in vault.notes.iter().enumerate() {
+            assert_eq!(note.path.to_str().unwrap(), format!("Note {i:04}.md"));
+            assert_eq!(note.text, format!("# Note {i:04}\n\n#tag{i}\n"));
+            assert_eq!(note.tags, [format!("tag{i}")]);
+        }
+        assert_eq!(vault.warnings.len(), 1);
+        assert!(vault.warnings[0].contains("Broken.md"));
+
+        // A cancellation asked in the middle of the reading still cancels.
+        for after in [0, count / 2, count + 10] {
+            let asked = AtomicUsize::new(0);
+            let opened = Vault::open_cancellable(folder.path(), || {
+                asked.fetch_add(1, Ordering::Relaxed) >= after
+            });
+            // Past the walk and the notes the calling thread reads, nobody may ask again.
+            if asked.load(Ordering::Relaxed) > after {
+                assert_eq!(opened.err().as_deref(), Some("Abertura cancelada."));
+            }
+        }
+    }
+}
+
+#[cfg(test)]
 mod guest_tests {
     use super::*;
 
@@ -1929,6 +2099,39 @@ mod guest_tests {
 #[cfg(test)]
 mod markdown_link_tests {
     use super::*;
+
+    #[test]
+    fn a_text_the_shortcut_skips_has_no_markdown_link_to_find() {
+        use pulldown_cmark::{Event, Options, Parser, Tag};
+        const PIECES: [&str; 26] = [
+            "[", "]", "(", ")", ":", "!", "<", ">", "a", "b.md", " ", "    ", "\t", "\n", "\n\n",
+            "- ", "> ", "`", "\\", "^", "http:", "@", "|", "#", "\"", "[[",
+        ];
+        let mut rng = fastrand::Rng::with_seed(27);
+        let mut skipped = 0;
+        for _ in 0..200_000 {
+            let text: String = (0..rng.usize(..14))
+                .map(|_| PIECES[rng.usize(..PIECES.len())])
+                .collect();
+            if may_hold_markdown_links(&text) {
+                continue;
+            }
+            skipped += 1;
+            let parser = Parser::new_ext(
+                &text,
+                Options::ENABLE_TABLES | Options::ENABLE_TASKLISTS | Options::ENABLE_FOOTNOTES,
+            );
+            assert_eq!(parser.reference_definitions().iter().count(), 0, "{text:?}");
+            assert!(
+                !parser.into_iter().any(|event| matches!(
+                    event,
+                    Event::Start(Tag::Link { .. } | Tag::Image { .. })
+                )),
+                "{text:?}"
+            );
+        }
+        assert!(skipped > 10_000, "{skipped}");
+    }
 
     fn kinds(text: &str) -> Vec<(&str, bool)> {
         reference_parse(text)

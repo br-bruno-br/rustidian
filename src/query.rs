@@ -91,13 +91,17 @@ impl Query {
     }
     pub fn matches(&self, note: &Note) -> bool {
         // O bloco do desenho (`.excalidraw.md`) não entra na busca; o resto da nota entra.
+        // A nota comum se decide pelo texto em minúsculas, que a busca vai ler de todo jeito:
+        // o original nem é tocado.
+        let folded = note.folded_text();
+        if !crate::excalidraw::pode_ser_desenho(&note.path, folded) {
+            return self.expression.matches(note, &note.text, folded);
+        }
         match crate::excalidraw::texto_sem_desenho(&note.path, &note.text) {
-            std::borrow::Cow::Borrowed(_) => {
-                self.expression
-                    .matches(note, &note.text, note.folded_text())
-            }
+            std::borrow::Cow::Borrowed(_) => self.expression.matches(note, &note.text, folded),
             std::borrow::Cow::Owned(texto) => {
-                self.expression.matches(note, &texto, &texto.to_lowercase())
+                self.expression
+                    .matches(note, &texto, &crate::fold::lowercase(&texto))
             }
         }
     }
@@ -157,19 +161,15 @@ impl Term {
         match self {
             Self::Text(value) => {
                 folded.contains(value)
-                    || crate::paths::slashed(&note.path)
-                        .to_lowercase()
-                        .contains(value)
+                    || crate::fold::path_contains(&note.path, value)
                     || note
                         .aliases
                         .iter()
-                        .any(|alias| alias.to_lowercase().contains(value))
+                        .any(|alias| crate::fold::contains(alias, value))
             }
             Self::Content(value) => folded.contains(value),
-            Self::Path(value) => crate::paths::slashed(&note.path)
-                .to_lowercase()
-                .contains(value),
-            Self::File(value) => note.title().to_lowercase().contains(value),
+            Self::Path(value) => crate::fold::path_contains(&note.path, value),
+            Self::File(value) => crate::fold::contains(&note.title(), value),
             Self::Tag(value) => note.tags.iter().any(|tag| {
                 let tag = tag.to_lowercase();
                 tag == *value || tag.starts_with(&format!("{value}/"))

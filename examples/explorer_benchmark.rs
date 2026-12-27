@@ -74,8 +74,16 @@ fn main() {
             let started = Instant::now();
             let meshes = ctx.tessellate(output.shapes, output.pixels_per_point);
             std::hint::black_box(&meshes);
+            let tessellate_us = started.elapsed().as_micros();
             if frame >= 5 {
-                samples.push(serde_json::json!({"ui_us": ui_us, "tessellate_us": started.elapsed().as_micros(), "meshes": meshes.len()}));
+                let vertices: usize = meshes
+                    .iter()
+                    .map(|clipped| match &clipped.primitive {
+                        egui::epaint::Primitive::Mesh(mesh) => mesh.vertices.len(),
+                        egui::epaint::Primitive::Callback(_) => 0,
+                    })
+                    .sum();
+                samples.push(serde_json::json!({"ui_us": ui_us, "tessellate_us": tessellate_us, "meshes": meshes.len(), "vertices": vertices}));
             }
         }
         conditions.push(serde_json::json!({"notes_in_bulk": count, "samples": samples}));
