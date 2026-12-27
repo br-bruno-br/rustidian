@@ -42,7 +42,11 @@ jobs:
             . -> target
             ../original -> target
       - name: Build ours
-        run: cargo +1.95.0 build --release --locked --examples --bin rustidian
+        # The binary is built on its own: built with the examples, the dev-dependencies add
+        # features (wgpu among them) that the shipped one does not have.
+        run: |
+          cargo +1.95.0 build --release --locked --examples
+          cargo +1.95.0 build --release --locked --bin rustidian
       - name: Build the original (a benchmark that does not compile shows as "-")
         working-directory: ../original
         run: |
