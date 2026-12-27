@@ -1408,3 +1408,214 @@ mod tests {
         }
     }
 }
+
+/// Verificação independente do PLANO-U27 (D3, D4 e D5).
+#[cfg(test)]
+mod u27_verif {
+    use super::*;
+    use std::fs;
+
+    fn cofre(files: &[(&str, &str)]) -> (tempfile::TempDir, Vault) {
+        let root = tempfile::tempdir().unwrap();
+        for (name, text) in files {
+            let path = root.path().join(name);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        }
+        let vault = Vault::open(root.path()).unwrap();
+        (root, vault)
+    }
+
+    fn renomear(vault: &mut Vault, from: &str, to: &str) -> (usize, usize) {
+        let plan = vault.plan_rename(Path::new(from), Path::new(to)).unwrap();
+        let updates = vault.begin_rename(plan).unwrap();
+        let counts = updates.counts();
+        let outcome = vault.finish_link_updates(updates);
+        assert!(outcome.warnings.is_empty(), "{:?}", outcome.warnings);
+        counts
+    }
+
+    fn mover(vault: &mut Vault, sources: &[&str], folder: &str) {
+        let sources: Vec<PathBuf> = sources.iter().map(PathBuf::from).collect();
+        let moved = vault
+            .begin_move_entries(&sources, Path::new(folder), true)
+            .unwrap()
+            .unwrap();
+        let outcome = vault.finish_link_updates(moved.updates);
+        assert!(outcome.warnings.is_empty(), "{:?}", outcome.warnings);
+    }
+
+    fn ler(root: &tempfile::TempDir, name: &str) -> String {
+        fs::read_to_string(root.path().join(name)).unwrap()
+    }
+
+    #[test]
+    fn d3_crases_duplas_cerca_de_quatro_e_cerca_em_lista_numerada() {
+        let code = "``a ` [[Velha]] `` e ``[a](Velha.md)``\n\n````\n```\n[[Velha]]\n```\n````\n\n1. item\n\n   ```md\n   [[Velha]] [a](Velha.md)\n   ```\n\n2. > ~~~\n   > [[Velha]]\n   > ~~~\n\n";
+        let (root, mut vault) = cofre(&[
+            ("Velha.md", "x\n"),
+            ("Ref.md", &format!("{code}[[Velha]] [b](Velha.md)\n")),
+        ]);
+        assert_eq!(renomear(&mut vault, "Velha.md", "Nova.md"), (2, 1));
+        assert_eq!(
+            ler(&root, "Ref.md"),
+            format!("{code}[[Nova]] [b](Nova.md)\n")
+        );
+    }
+
+    #[test]
+    fn d3_codigo_recuado_em_crlf_na_citacao_e_na_lista() {
+        let code =
+            "texto\r\n\r\n>     [[Velha]]\r\n\r\n- item\r\n\r\n\t\t[[Velha]]\r\n\r\nfim\r\n\r\n";
+        let (root, mut vault) = cofre(&[
+            ("Velha.md", "x\n"),
+            ("Ref.md", &format!("{code}[[Velha]]\r\n")),
+        ]);
+        assert_eq!(renomear(&mut vault, "Velha.md", "Nova.md"), (1, 1));
+        assert_eq!(ler(&root, "Ref.md"), format!("{code}[[Nova]]\r\n"));
+    }
+
+    #[test]
+    fn d3_crase_solta_em_comentario_html_nao_esconde_o_link_seguinte() {
+        let (root, mut vault) = cofre(&[
+            ("Velha.md", "x\n"),
+            (
+                "Ref.md",
+                "<!-- ` -->\n[[Velha]] `x`\n\na <!-- ` --> [[Velha]] `y`\n",
+            ),
+        ]);
+        assert_eq!(renomear(&mut vault, "Velha.md", "Nova.md"), (2, 1));
+        assert_eq!(
+            ler(&root, "Ref.md"),
+            "<!-- ` -->\n[[Nova]] `x`\n\na <!-- ` --> [[Nova]] `y`\n"
+        );
+    }
+
+    #[test]
+    fn d3_cerca_dentro_do_cabecalho_nao_vale_para_o_corpo() {
+        let header = "---\nmodelo: |\n  ```\n---\n";
+        let (root, mut vault) = cofre(&[
+            ("Velha.md", "x\n"),
+            ("Ref.md", &format!("{header}[a](Velha.md) [[Velha]]\n")),
+        ]);
+        renomear(&mut vault, "Velha.md", "Nova.md");
+        assert_eq!(
+            ler(&root, "Ref.md"),
+            format!("{header}[a](Nova.md) [[Nova]]\n")
+        );
+    }
+
+    #[test]
+    fn d4_tabela_incorporacao_referencia_e_destino_entre_angulos() {
+        let (root, mut vault) = cofre(&[
+            ("A/Plano.md", "# Meta\n"),
+            ("B/Rascunho.md", "r\n"),
+            (
+                "C/n.md",
+                "| a |\n|---|\n| [[Plano\\|apelido]] |\n\n![[Plano#Meta]] [x](<Plano.md#Meta>) [r]\n\n[r]: Plano.md \"título\"\n",
+            ),
+        ]);
+        assert_eq!(renomear(&mut vault, "B/Rascunho.md", "B/Plano.md"), (4, 1));
+        assert_eq!(
+            ler(&root, "C/n.md"),
+            "| a |\n|---|\n| [[A/Plano\\|apelido]] |\n\n![[A/Plano#Meta]] [x](<../A/Plano.md#Meta>) [r]\n\n[r]: ../A/Plano.md \"título\"\n"
+        );
+    }
+
+    #[test]
+    fn d4_imagem_homonima_nao_leva_as_incorporacoes_de_terceiros() {
+        let (root, mut vault) = cofre(&[
+            ("A/foto.png", "a"),
+            ("B/x.png", "b"),
+            ("C/n.md", "![[foto.png]] ![[foto.png|200]] ![a](foto.png)\n"),
+        ]);
+        assert_eq!(renomear(&mut vault, "B/x.png", "B/foto.png"), (3, 1));
+        assert_eq!(
+            ler(&root, "C/n.md"),
+            "![[A/foto.png]] ![[A/foto.png|200]] ![a](../A/foto.png)\n"
+        );
+    }
+
+    #[test]
+    fn d4_pasta_movida_que_passa_na_frente_de_um_caminho_nao_rouba_o_link() {
+        let (root, mut vault) = cofre(&[
+            ("Pasta/Plano.md", "o certo\n"),
+            ("X/Pasta/Plano.md", "o intruso\n"),
+            ("C/n.md", "[[Pasta/Plano]] [x](Pasta/Plano.md)\n"),
+        ]);
+        mover(&mut vault, &["X/Pasta"], "C");
+        let text = ler(&root, "C/n.md");
+        for target in crate::vault::wiki_links(&text) {
+            assert_eq!(
+                vault.resolve(Path::new("C/n.md"), &target).as_deref(),
+                Some(Path::new("Pasta/Plano.md")),
+                "{text}"
+            );
+        }
+        assert!(text.ends_with(" [x](../Pasta/Plano.md)\n"), "{text}");
+    }
+
+    #[test]
+    fn d5_mover_nomes_com_colchete_ou_extensao_mantem_titulo_e_apelido() {
+        let (root, mut vault) = cofre(&[
+            ("Node.js.md", "# Uso\n"),
+            ("Reunião [2026].md", "# Pauta\n"),
+            (
+                "Ref.md",
+                "[[Node.js.md#Uso|node]] [x](Node.js.md) [[Reunião [2026].md#Pauta|ata]]\n",
+            ),
+        ]);
+        mover(&mut vault, &["Node.js.md", "Reunião [2026].md"], "Pasta");
+        assert_eq!(
+            ler(&root, "Ref.md"),
+            "[[Pasta/Node.js.md#Uso|node]] [x](Pasta/Node.js.md) [[Pasta/Reunião [2026].md#Pauta|ata]]\n"
+        );
+    }
+
+    #[test]
+    fn d5_homonimos_com_extensao_ou_colchete_sao_desambiguados() {
+        for name in ["Node.js.md", "Ata [1].md"] {
+            let (root, mut vault) = cofre(&[
+                (&format!("A/{name}"), "a\n"),
+                ("B/x.md", "x\n"),
+                ("C/n.md", &format!("[[{name}]]\n")),
+            ]);
+            assert_eq!(
+                renomear(&mut vault, "B/x.md", &format!("B/{name}")),
+                (1, 1),
+                "{name}"
+            );
+            assert_eq!(ler(&root, "C/n.md"), format!("[[A/{name}]]\n"));
+        }
+    }
+
+    #[test]
+    fn d5_ida_e_volta_de_nomes_que_parecem_outra_coisa() {
+        for (name, wiki) in [
+            ("app.py.md", "app.py.md"),
+            ("Makefile.md", "Makefile.md"),
+            ("[WIP] Plano.md", "[WIP] Plano"),
+            ("Foto.PNG.md", "Foto.PNG.md"),
+        ] {
+            let (root, mut vault) =
+                cofre(&[("Velha.md", "x\n"), ("Ref.md", "[[Velha]] [a](Velha.md)\n")]);
+            renomear(&mut vault, "Velha.md", name);
+            let text = ler(&root, "Ref.md");
+            assert!(text.starts_with(&format!("[[{wiki}]] [a](")), "{text}");
+            assert_eq!(vault.backlinks(Path::new(name)).len(), 1, "{name}");
+            renomear(&mut vault, name, "Final.md");
+            assert_eq!(ler(&root, "Ref.md"), "[[Final]] [a](Final.md)\n", "{name}");
+        }
+    }
+
+    #[test]
+    fn renomear_so_trocando_maiusculas_funciona_e_atualiza_os_links() {
+        let (root, mut vault) =
+            cofre(&[("plano.md", "x\n"), ("Ref.md", "[[plano]] [a](plano.md)\n")]);
+        let plan = vault.plan_rename(Path::new("plano.md"), Path::new("Plano.md"));
+        assert!(plan.is_ok(), "{:?}", plan.as_ref().err());
+        let updates = vault.begin_rename(plan.unwrap()).unwrap();
+        vault.finish_link_updates(updates);
+        assert_eq!(ler(&root, "Ref.md"), "[[Plano]] [a](Plano.md)\n");
+    }
+}

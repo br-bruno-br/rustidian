@@ -478,3 +478,91 @@ mod tests {
         assert_eq!(text, "---\r\na: b\r\n---\r\nCorpo\r\n");
     }
 }
+
+/// Verificação independente do PLANO-U27 (D2): só as linhas da propriedade mudam; se não der,
+/// recusa sem gravar.
+#[cfg(test)]
+mod u27_verif {
+    use super::*;
+
+    fn s(value: &str) -> Value {
+        Value::String(value.into())
+    }
+
+    #[test]
+    fn um_arquivo_com_bom_nao_ganha_um_segundo_cabecalho() {
+        let original = "\u{feff}---\na: 1\n---\nCorpo\n";
+        for (name, expected) in [
+            ("b", "\u{feff}---\na: 1\nb: x\n---\nCorpo\n"),
+            ("a", "\u{feff}---\na: x\n---\nCorpo\n"),
+        ] {
+            let mut text = original.to_owned();
+            match set_property(&mut text, name, s("x")) {
+                Ok(()) => assert_eq!(text, expected, "{name}"),
+                Err(_) => assert_eq!(text, original, "{name}: recusou e mesmo assim mexeu"),
+            }
+        }
+    }
+
+    #[test]
+    fn blocos_dobrado_e_literal_em_crlf_saem_inteiros_sem_tocar_nos_vizinhos() {
+        let mut text = "---\r\nd: >-\r\n  uma\r\n  duas\r\n\r\nt: |\r\n  # não é comentário\r\n  - nem item\r\nz: 1\r\n---\r\nCorpo\r\n"
+            .to_owned();
+        set_property(&mut text, "d", s("nova")).unwrap();
+        assert_eq!(
+            text,
+            "---\r\nd: nova\r\n\r\nt: |\r\n  # não é comentário\r\n  - nem item\r\nz: 1\r\n---\r\nCorpo\r\n"
+        );
+        remove_property(&mut text, "t").unwrap();
+        assert_eq!(text, "---\r\nd: nova\r\n\r\nz: 1\r\n---\r\nCorpo\r\n");
+    }
+
+    #[test]
+    fn chave_de_mapa_aninhado_nao_se_confunde_com_a_de_fora() {
+        let mut text = "---\nmapa:\n  nome: dentro\n  lista:\n    - a\n    - - b\n      - c\nnome: fora # nota\n---\n"
+            .to_owned();
+        set_property(&mut text, "nome", s("novo")).unwrap();
+        assert_eq!(
+            text,
+            "---\nmapa:\n  nome: dentro\n  lista:\n    - a\n    - - b\n      - c\nnome: novo # nota\n---\n"
+        );
+        remove_property(&mut text, "mapa").unwrap();
+        assert_eq!(text, "---\nnome: novo # nota\n---\n");
+    }
+
+    #[test]
+    fn unicode_tab_cerquilha_em_aspas_e_fecho_sem_fim_de_linha() {
+        let mut text = "---\ntítulo: \"Ação # 1\"\t# ç\nfim: velho\n---".to_owned();
+        set_property(&mut text, "título", s("Novo")).unwrap();
+        assert_eq!(text, "---\ntítulo: Novo\t# ç\nfim: velho\n---");
+        set_property(&mut text, "fim", s("x")).unwrap();
+        assert_eq!(text, "---\ntítulo: Novo\t# ç\nfim: x\n---");
+        set_property(&mut text, "z", s("w")).unwrap();
+        assert_eq!(text, "---\ntítulo: Novo\t# ç\nfim: x\nz: w\n---");
+    }
+
+    #[test]
+    fn chave_repetida_recusa_sem_gravar() {
+        let original = "---\na: 1\nb: 2\na: 3\n---\n";
+        let mut text = original.to_owned();
+        assert!(set_property(&mut text, "b", s("x")).is_err());
+        assert!(remove_property(&mut text, "a").is_err());
+        assert_eq!(text, original);
+    }
+
+    #[test]
+    fn bloco_que_guarda_as_linhas_em_branco_do_fim() {
+        let original = "---\nk: |+\n  a\n\nn: 1\n---\n";
+        let mut text = original.to_owned();
+        set_property(&mut text, "n", s("dois")).unwrap();
+        assert_eq!(text, "---\nk: |+\n  a\n\nn: dois\n---\n");
+        let before = text.clone();
+        match set_property(&mut text, "k", s("b")) {
+            Ok(()) => {
+                assert!(text.starts_with("---\nk: b\n"), "{text:?}");
+                assert!(text.ends_with("n: dois\n---\n"), "{text:?}");
+            }
+            Err(_) => assert_eq!(text, before),
+        }
+    }
+}
