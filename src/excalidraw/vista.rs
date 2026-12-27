@@ -412,6 +412,7 @@ impl Gerente {
         ui.scope(|ui| {
             // Os botões de texto têm a altura dos de ícone: tudo alinhado.
             ui.spacing_mut().interact_size.y = 24.0;
+            ui.spacing_mut().button_padding.y = 2.0;
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
                 ui.add_space(8.0);
