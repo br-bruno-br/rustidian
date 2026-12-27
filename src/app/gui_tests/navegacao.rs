@@ -1508,6 +1508,7 @@ fn renomear_pasta_vazia_nao_ganha_extensao_md_nem_nota() {
 #[test]
 fn mover_pasta_aninhada_atualiza_ligacoes_abas_e_historico_e_recusa_destinos_inseguros() {
     let mut session = Session::open();
+    session.app_mut().always_update_links = true;
     let parent = "# Moving parent\n\n[Home](../Home.md)\n![[Move source/Nested/photo.png|64]]\n";
     let child = "# Moving child\n\n[[Move source/Moving parent|parent]]\n";
     let links = "# Folder links\n\n[[Move source/Nested/Moving child|child]]\n[Parent](Move%20source/Moving%20parent.md)\n";

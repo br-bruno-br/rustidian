@@ -4,7 +4,11 @@ use crate::{
     vault::{Document, Result, Vault, is_markdown, wiki_spans},
 };
 use pulldown_cmark::{Event, Parser, Tag};
-use std::path::{Path, PathBuf};
+use std::{
+    collections::{HashMap, HashSet},
+    ffi::OsString,
+    path::{Path, PathBuf},
+};
 
 struct Rewrite {
     document: Document,
@@ -62,6 +66,105 @@ pub struct RenameOutcome {
     pub path: PathBuf,
     pub updated_notes: usize,
     pub warnings: Vec<String>,
+}
+
+/// The index as it is going to be once a move is done, to ask where a link would lead then.
+/// Nothing has moved yet, so it never asks the disk about a new place.
+#[derive(Default)]
+struct Projection {
+    notes: HashSet<PathBuf>,
+    /// The notes by file name, for links that give only the name.
+    names: HashMap<String, Vec<PathBuf>>,
+    attachments: HashSet<PathBuf>,
+    /// The places the moved files leave.
+    left: HashSet<PathBuf>,
+    /// The file names that leave or arrive somewhere: only links to one of these can change
+    /// meaning without their note or their target moving.
+    affected: HashSet<OsString>,
+}
+
+impl Projection {
+    fn new(vault: &Vault, relocate: impl Fn(&Path) -> PathBuf) -> Self {
+        let mut after = Self::default();
+        let notes = vault.notes.iter().map(|note| (&note.path, true));
+        let attachments = vault.attachments.iter().map(|path| (path, false));
+        for (path, is_note) in notes.chain(attachments) {
+            let next = relocate(path);
+            if next.as_path() != path.as_path() {
+                after.left.insert(path.clone());
+                for name in [path.file_name(), next.file_name()].into_iter().flatten() {
+                    after.affected.insert(name.to_owned());
+                }
+            }
+            if is_note {
+                if let Some(name) = next.file_name().and_then(|name| name.to_str()) {
+                    after
+                        .names
+                        .entry(name.to_owned())
+                        .or_default()
+                        .push(next.clone());
+                }
+                after.notes.insert(next);
+            } else {
+                after.attachments.insert(next);
+            }
+        }
+        after
+    }
+
+    fn affects(&self, path: &Path) -> bool {
+        path.file_name()
+            .is_some_and(|name| self.affected.contains(name))
+    }
+
+    /// What `Vault::resolve_destination` is going to answer.
+    fn resolve(&self, vault: &Vault, from: &Path, target: &str) -> Option<PathBuf> {
+        self.image(from, target).or_else(|| {
+            crate::vault::resolve_note(
+                from,
+                target,
+                |path| {
+                    self.notes.contains(path)
+                        || (!is_markdown(path)
+                            && crate::vault::is_text_document(path)
+                            && (self.attachments.contains(path)
+                                || (!self.left.contains(path)
+                                    && vault
+                                        .safe_path(path, false)
+                                        .is_ok_and(|path| path.is_file()))))
+                },
+                |name| match self.names.get(name)?.as_slice() {
+                    [only] => Some(only.clone()),
+                    _ => None,
+                },
+            )
+        })
+    }
+
+    /// The image part of the answer, by the rules of `Vault::resolve_attachment`.
+    fn image(&self, from: &Path, target: &str) -> Option<PathBuf> {
+        let target = target.split('|').next()?.split('#').next()?.trim();
+        let decoded = paths::decode(target)?;
+        let target = Path::new(&decoded);
+        if target.is_absolute() || !crate::assets::is_image(target) {
+            return None;
+        }
+        let sibling = paths::normalise(&from.parent().unwrap_or(Path::new("")).join(target));
+        for candidate in [sibling, paths::normalise(target)].into_iter().flatten() {
+            if self.attachments.contains(&candidate) {
+                return Some(candidate);
+            }
+        }
+        if target.components().count() != 1 {
+            return None;
+        }
+        let mut matching = self
+            .attachments
+            .iter()
+            .filter(|path| path.file_name() == target.file_name());
+        let first = matching.next()?;
+        matching.next().is_none().then(|| first.clone())
+    }
 }
 
 impl Vault {
@@ -502,16 +605,7 @@ impl Vault {
             });
             match attempt {
                 Ok(mut updates) => {
-                    for rewrite in &mut updates.rewrites {
-                        rewrite.changes.retain(|change| {
-                            self.resolve_destination(&rewrite.document.path, &change.target)
-                                .as_deref()
-                                != Some(change.destination.as_path())
-                        });
-                    }
-                    updates
-                        .rewrites
-                        .retain(|rewrite| !rewrite.changes.is_empty());
+                    self.retain_broken_links(&mut updates);
                     return Ok(Some(updates));
                 }
                 Err(_)
@@ -522,6 +616,21 @@ impl Vault {
             }
         }
         Err("Não foi possível achar um nome de destino livre.".into())
+    }
+
+    /// Drop the rewrites a link does not need: left as written, it still finds its target from
+    /// where its note is now.
+    pub fn retain_broken_links(&self, updates: &mut LinkUpdates) {
+        for rewrite in &mut updates.rewrites {
+            rewrite.changes.retain(|change| {
+                self.resolve_destination(&rewrite.document.path, &change.target)
+                    .as_deref()
+                    != Some(change.destination.as_path())
+            });
+        }
+        updates
+            .rewrites
+            .retain(|rewrite| !rewrite.changes.is_empty());
     }
 
     pub fn plan_rename(&self, from: &Path, to: &Path) -> Result<RenamePlan> {
@@ -636,36 +745,58 @@ impl Vault {
                 })
                 .unwrap_or_else(|| path.to_owned())
         };
+        let after = Projection::new(self, &relocate);
         let mut rewrites = Vec::new();
         for note in &self.notes {
             let note_destination = relocate(&note.path);
+            let moved_note = note_destination != note.path;
             let mut changes = Vec::new();
             for (range, target) in wiki_spans(&note.text) {
-                if let Some(resolved) = self.resolve_destination(&note.path, &target)
-                    && (relocate(&resolved) != resolved
-                        || (note_destination != note.path
-                            && (batch
-                                || self.resolve_destination(&note_destination, &target)
-                                    != Some(resolved.clone()))))
-                {
+                if let Some(resolved) = self.resolve_destination(&note.path, &target) {
+                    let destination = relocate(&resolved);
+                    let moved_target = destination != resolved;
+                    // Besides what moved, rewrite what would stop leading to its target: a new
+                    // namesake takes a short link over or makes it ambiguous.
+                    let needed = moved_target
+                        || (batch && moved_note)
+                        || ((moved_note || after.affects(&resolved))
+                            && after.resolve(self, &note_destination, &target).as_deref()
+                                != Some(destination.as_path()));
+                    if !needed {
+                        continue;
+                    }
                     let name = target.split('|').next().unwrap();
                     let fragment = name.split_once('#').map(|(_, value)| value);
-                    let destination = relocate(&resolved);
-                    let wiki_path = if batch {
-                        PathBuf::from(
-                            paths::decode(&paths::markdown_destination(
-                                &note_destination,
-                                &destination,
-                            ))
-                            .ok_or("Destino de link inválido.")?,
-                        )
-                    } else {
-                        destination.clone()
-                    };
-                    let mut link = paths::wiki_destination(&wiki_path);
                     if !paths::wiki_path_supported(&destination) {
                         return Err("Este destino quebraria links wiki. Escolha outro nome, sem separadores como # ou |.".into());
                     }
+                    let relative = PathBuf::from(
+                        paths::decode(&paths::markdown_destination(
+                            &note_destination,
+                            &destination,
+                        ))
+                        .ok_or("Destino de link inválido.")?,
+                    );
+                    // The ways of naming the target, in order of preference. Between a note and
+                    // a target that both stayed, the bare name comes first.
+                    let mut candidates: Vec<PathBuf> = Vec::new();
+                    if !moved_target && !moved_note {
+                        candidates.extend(destination.file_name().map(PathBuf::from));
+                    }
+                    if batch && (moved_target || moved_note) {
+                        candidates.push(relative.clone());
+                    }
+                    candidates.push(destination.clone());
+                    candidates.push(relative);
+                    let wiki_path = candidates
+                        .iter()
+                        .find(|candidate| {
+                            let written = paths::wiki_destination(candidate);
+                            after.resolve(self, &note_destination, &written).as_deref()
+                                == Some(destination.as_path())
+                        })
+                        .unwrap_or(&destination);
+                    let mut link = paths::wiki_destination(wiki_path);
                     if let Some(fragment) = fragment {
                         link.push('#');
                         link.push_str(fragment);
@@ -678,9 +809,13 @@ impl Vault {
                         link.push('|');
                         link.push_str(alias);
                     }
+                    let replacement = format!("[[{link}]]");
+                    if note.text[range.clone()] == replacement {
+                        continue;
+                    }
                     changes.push(LinkChange {
                         range,
-                        replacement: format!("[[{link}]]"),
+                        replacement,
                         target,
                         destination,
                     });
@@ -712,17 +847,25 @@ impl Vault {
                 }
             }
             for (url, range) in markdown_links {
-                if let Some(resolved) = self.resolve_destination(&note.path, &url)
-                    && (relocate(&resolved) != resolved || note_destination != note.path)
-                {
+                if let Some(resolved) = self.resolve_destination(&note.path, &url) {
                     let relocated = relocate(&resolved);
+                    let needed = relocated != resolved
+                        || moved_note
+                        || (after.affects(&resolved)
+                            && after.resolve(self, &note_destination, &url).as_deref()
+                                != Some(relocated.as_path()));
+                    if !needed {
+                        continue;
+                    }
                     let mut destination =
                         paths::markdown_destination(&note_destination, &relocated);
                     let written = url.split('#').next().unwrap_or("");
                     let decoded = paths::decode(written).unwrap_or_else(|| written.to_owned());
-                    // The link keeps the way it was written: no `.md` when it had none...
+                    // The link keeps the way it was written: no `.md` when it had none, unless
+                    // the new name only reads as a note with it (`Node.js`)...
                     if !is_markdown(Path::new(&decoded))
                         && is_markdown(&relocated)
+                        && !paths::name_needs_md(&relocated)
                         && destination.len() > 3
                     {
                         destination.truncate(destination.len() - 3);
@@ -742,6 +885,9 @@ impl Vault {
                     if let Some((_, fragment)) = url.split_once('#') {
                         destination.push('#');
                         destination.push_str(fragment);
+                    }
+                    if note.text[range.clone()] == destination {
+                        continue;
                     }
                     changes.push(LinkChange {
                         range,
@@ -781,7 +927,9 @@ impl Vault {
         Ok(self.finish_link_updates(updates))
     }
 
-    fn begin_rename(&mut self, plan: RenamePlan) -> Result<LinkUpdates> {
+    /// Move the files of `plan` and hand back its link rewrites, for a caller that asks before
+    /// `finish_link_updates` applies them.
+    pub fn begin_rename(&mut self, plan: RenamePlan) -> Result<LinkUpdates> {
         let folder = plan.kind == MoveKind::Folder;
         let image = plan.kind == MoveKind::Image;
         let original = if folder {
@@ -1152,4 +1300,111 @@ fn destination_range(
         }
     }
     (start < range.end).then_some(start..range.end)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    fn vault_with(files: &[(&str, &str)]) -> (tempfile::TempDir, Vault) {
+        let root = tempfile::tempdir().unwrap();
+        for (name, text) in files {
+            let path = root.path().join(name);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        }
+        let vault = Vault::open(root.path()).unwrap();
+        (root, vault)
+    }
+
+    fn rename(vault: &mut Vault, from: &str, to: &str) -> (usize, usize) {
+        let plan = vault.plan_rename(Path::new(from), Path::new(to)).unwrap();
+        let updates = vault.begin_rename(plan).unwrap();
+        let counts = updates.counts();
+        let outcome = vault.finish_link_updates(updates);
+        assert!(outcome.warnings.is_empty(), "{:?}", outcome.warnings);
+        counts
+    }
+
+    fn read(root: &tempfile::TempDir, name: &str) -> String {
+        fs::read_to_string(root.path().join(name)).unwrap()
+    }
+
+    #[test]
+    fn a_new_namesake_rewrites_the_short_links_it_would_take_over_or_make_ambiguous() {
+        let (root, mut vault) = vault_with(&[
+            ("A/Plano.md", "plano\n"),
+            ("B/Rascunho.md", "rascunho\n"),
+            ("B/m.md", "[[Plano]]\n"),
+            (
+                "C/n.md",
+                "[[Plano]] [[Plano#Meta|meta]] [x](Plano.md) [y](Plano) [[Rascunho]]\n",
+            ),
+            ("A/o.md", "[[Plano]] [x](Plano.md)\n"),
+        ]);
+        let counts = rename(&mut vault, "B/Rascunho.md", "B/Plano.md");
+        // The dialog counts them all: five in `C/n` and one in `B/m`.
+        assert_eq!(counts, (6, 2));
+        assert_eq!(
+            read(&root, "C/n.md"),
+            "[[A/Plano]] [[A/Plano#Meta|meta]] [x](../A/Plano.md) [y](../A/Plano) [[B/Plano]]\n"
+        );
+        // Next to the newcomer, the bare name would now mean the newcomer.
+        assert_eq!(read(&root, "B/m.md"), "[[A/Plano]]\n");
+        // Next to the old note, the bare name still means the old note.
+        assert_eq!(read(&root, "A/o.md"), "[[Plano]] [x](Plano.md)\n");
+    }
+
+    #[test]
+    fn moving_a_namesake_disambiguates_links_to_the_note_that_stayed() {
+        let (root, mut vault) = vault_with(&[
+            ("Plano.md", "raiz\n"),
+            ("C/n.md", "[[Plano]]\n"),
+            ("D/Plano.md", "outra\n"),
+        ]);
+        let updates = vault
+            .begin_move_file(Path::new("D/Plano.md"), Path::new("C"), false)
+            .unwrap()
+            .unwrap();
+        assert_eq!(updates.counts(), (1, 1));
+        vault.finish_link_updates(updates);
+        // `Plano` alone now means the one next to the note, so the root one is named from here.
+        assert_eq!(read(&root, "C/n.md"), "[[../Plano]]\n");
+    }
+
+    #[test]
+    fn renaming_leaves_links_in_code_alone() {
+        let code = "> [!note]\n> ~~~\n> [[Velha]] [a](Velha.md)\n> ~~~\n\n    [[Velha]]\n\n`[[Velha]]`\n\n";
+        let (root, mut vault) = vault_with(&[
+            ("Velha.md", "x\n"),
+            ("Ref.md", &format!("{code}[[Velha]]\n")),
+        ]);
+        assert_eq!(rename(&mut vault, "Velha.md", "Nova.md"), (1, 1));
+        assert_eq!(read(&root, "Ref.md"), format!("{code}[[Nova]]\n"));
+    }
+
+    #[test]
+    fn renaming_to_a_name_with_a_bracket_or_an_extension_keeps_the_links_working() {
+        for (name, wiki, markdown) in [
+            (
+                "Reunião [2026].md",
+                "[[Reunião [2026].md]]",
+                "[a](Reuni%C3%A3o%20%5B2026%5D)",
+            ),
+            ("Node.js.md", "[[Node.js.md]]", "[a](Node.js.md)"),
+        ] {
+            let (root, mut vault) =
+                vault_with(&[("Velha.md", "x\n"), ("Ref.md", "[[Velha]] [a](Velha)\n")]);
+            rename(&mut vault, "Velha.md", name);
+            assert_eq!(read(&root, "Ref.md"), format!("{wiki} {markdown}\n"));
+            assert_eq!(vault.backlinks(Path::new(name)).len(), 1, "{name}");
+            for target in crate::vault::wiki_links(&read(&root, "Ref.md")) {
+                assert_eq!(
+                    vault.resolve(Path::new("Ref.md"), &target).as_deref(),
+                    Some(Path::new(name))
+                );
+            }
+        }
+    }
 }

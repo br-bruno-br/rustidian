@@ -306,6 +306,10 @@ pub fn t(english: &str) -> &str {
         // UPSTREAM-27 F-E
         "Edit this property in Source mode" => "Edite esta propriedade no modo Fonte",
         "Edit property link" => "Editar o link",
+        // UPSTREAM-27 F-B
+        "Type a new path inside this vault. If links are affected, you choose whether to update them." => {
+            "Digite um novo caminho dentro deste cofre. Se houver links afetados, você decide se eles serão atualizados."
+        }
         other => other,
     }
 }

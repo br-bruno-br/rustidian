@@ -241,6 +241,7 @@ fn renomear_a_nota_pelo_app_leva_o_campo_file_dos_quadros_junto() {
 		{"id":"h","type":"file","x":0,"y":300,"width":300,"height":200,"file":"Home.md"}
 	],"edges":[]}"#;
     let mut session = Session::open_with(&[("Plano.canvas", PLANO.as_bytes())]);
+    session.app_mut().always_update_links = true;
     // Dois renomeares seguidos: o segundo ainda pode ver "Home.md mudou fora do aplicativo" (o
     // primeiro reescreveu o link dela e o índice do cofre se atualiza em outra thread), então
     // tenta de novo até o arquivo existir (máximo ~10 s).
