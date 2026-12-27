@@ -1,7 +1,9 @@
-//! Desenhos do Excalidraw (`.excalidraw.md` do plugin do Obsidian e `.excalidraw` puro): a parte
-//! sem tela. Aqui fica só a leitura (fatia 9a do plano `docs/bruno/EXCALIDRAW-PLANO.md`): detectar
-//! o arquivo, partir o texto em pedaços com as faixas de bytes de cada um, descomprimir o
-//! LZ-String e montar a cena em memória. **Nada aqui grava em disco.**
+//! Desenhos do Excalidraw (`.excalidraw.md` do plugin do Obsidian e `.excalidraw` puro), **só para
+//! ver** (plano `docs/bruno/EXCALIDRAW-PLANO.md`, fatias 9a a 9e). A leitura detecta o arquivo,
+//! parte o texto em pedaços com as faixas de bytes de cada um, descomprime o LZ-String e monta a
+//! cena em memória; `desenho` vira a cena em primitivas, `vista` pinta e `svg`/`exportar`
+//! exportam. **O documento nunca é gravado**: a única escrita é o SVG que o dono pede, num
+//! arquivo `.svg` escolhido por ele.
 //!
 //! A régua é o arquivo do dono: o `original` nunca é alterado e o JSON de cada elemento fica
 //! guardado como veio (`bruto`), com as chaves na mesma ordem, para a escrita das fatias
@@ -21,17 +23,62 @@ macro_rules! amostra {
 }
 
 pub mod cena;
+pub mod desenho;
 pub mod envelope;
+/// Exportar o desenho para um arquivo escolhido pelo dono (diálogo do sistema): coisa de tela.
+#[cfg(feature = "desktop")]
+pub mod exportar;
 pub mod lz;
 pub mod secoes;
+pub mod svg;
+/// A aba de desenho (só para ver) e o desenho embutido numa nota.
+#[cfg(feature = "desktop")]
+pub mod vista;
 
 pub use cena::{Cena, Elemento, Geometria};
 pub use envelope::{Envelope, EstiloJson, Faixa, FimDeLinha, TipoBloco};
 pub use lz::descomprimir_base64;
 pub use secoes::{ArquivoEmbutido, TextoDaSecao, ler_arquivos, ler_links, ler_textos};
 
+use crate::vault::Vault;
+use std::borrow::Cow;
 use std::fmt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+
+/// A nota se mostra como desenho: é Markdown (ou `.excalidraw` puro) e o nome ou o frontmatter
+/// dizem que é um desenho. Uma imagem, um quadro ou um texto qualquer não contam.
+pub fn e_nota_de_desenho(caminho: &Path, texto: &str) -> bool {
+    (crate::vault::is_markdown(caminho) || nome_de_desenho_puro(caminho))
+        && e_desenho(caminho, texto)
+}
+
+/// O desenho que o alvo de um `![[alvo]]` aponta, visto de `de`; `None` se não é um desenho (ou
+/// não existe).
+pub fn resolver_desenho(vault: &Vault, de: &Path, alvo: &str) -> Option<PathBuf> {
+    let nome = alvo.split('|').next()?.split('#').next()?.trim();
+    if nome.is_empty() || nome.contains("://") {
+        return None;
+    }
+    let caminho = vault.resolve(de, nome)?;
+    let nota = vault.note(&caminho)?;
+    e_nota_de_desenho(&caminho, &nota.text).then_some(caminho)
+}
+
+/// O texto sem o miolo do bloco `## Drawing` (o comprimido é lixo para a busca). O que não é
+/// desenho, ou não deu para partir, volta como veio.
+pub fn texto_sem_desenho<'a>(caminho: &Path, texto: &'a str) -> Cow<'a, str> {
+    if !e_nota_de_desenho(caminho, texto) || nome_de_desenho_puro(caminho) {
+        return Cow::Borrowed(texto);
+    }
+    match Envelope::ler(texto) {
+        Ok(envelope) => Cow::Owned(format!(
+            "{}{}",
+            &texto[..envelope.bloco.start],
+            &texto[envelope.bloco.end..]
+        )),
+        Err(_) => Cow::Borrowed(texto),
+    }
+}
 
 /// Tudo o que pode dar errado ao ler um desenho. Nunca vira `panic`: a tela mostra a mensagem e
 /// deixa abrir o arquivo como Markdown.
@@ -294,5 +341,24 @@ mod tests {
             "---"
         ])));
         assert!(!abrir_como_markdown("excalidraw-open-md: true\n"));
+    }
+
+    #[test]
+    fn texto_para_busca_sem_o_bloco_do_desenho() {
+        let original = amostra!("minimo-json.excalidraw.md");
+        let limpo = texto_sem_desenho(&caminho("Plano.excalidraw.md"), original);
+        assert!(!limpo.contains("\"elements\""));
+        assert!(limpo.contains("## Text Elements") && limpo.contains("## Drawing"));
+        // Nota comum e desenho quebrado voltam como vieram.
+        let nota = "# Nota\n```json\n{\"elements\":[]}\n```\n";
+        assert_eq!(texto_sem_desenho(&caminho("Nota.md"), nota), nota);
+        let quebrado = amostra!("bloco-aberto.excalidraw.md");
+        assert_eq!(
+            texto_sem_desenho(&caminho("X.excalidraw.md"), quebrado),
+            quebrado
+        );
+        // Só Markdown (e o `.excalidraw` puro) é nota de desenho.
+        assert!(!e_nota_de_desenho(&caminho("Quadro.canvas"), original));
+        assert!(e_nota_de_desenho(&caminho("Nota.md"), original));
     }
 }

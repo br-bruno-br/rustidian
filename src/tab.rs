@@ -124,16 +124,36 @@ pub fn right_tab_indices(tabs: &[Tab], keep: u64) -> Vec<usize> {
         .collect()
 }
 
+/// Um desenho do Excalidraw (pelo nome ou pelo frontmatter): a visão de leitura dele é a figura.
+fn drawing_document(document: &Document) -> bool {
+    !document.is_blank()
+        && !document.is_image()
+        && crate::excalidraw::e_nota_de_desenho(&document.path, &document.text)
+}
+
+/// Um desenho abre desenhado, a não ser que o frontmatter peça o Markdown.
+fn opens_drawn(document: &Document) -> bool {
+    drawing_document(document) && !crate::excalidraw::abrir_como_markdown(&document.text)
+}
+
+/// Um documento que pega a aba emprestada em modo de código-fonte (texto puro ou desenho).
+fn borrows_tab(document: &Document) -> bool {
+    document.is_plain_text() || drawing_document(document)
+}
+
 impl Tab {
     pub fn new(document: Document) -> Self {
         let editor_path = document.path.clone();
-        let editing_view = if document.is_plain_text() {
+        let editing_view = if borrows_tab(&document) {
             View::Source
         } else {
             View::Live
         };
-        let note_views = document.is_plain_text().then_some((View::Live, View::Live));
-        let view = if document.is_image() || crate::canvas::is_canvas(&document.path) {
+        let note_views = borrows_tab(&document).then_some((View::Live, View::Live));
+        let view = if document.is_image()
+            || crate::canvas::is_canvas(&document.path)
+            || opens_drawn(&document)
+        {
             View::Read
         } else {
             editing_view
@@ -212,12 +232,16 @@ impl Tab {
 
     pub fn replace(&mut self, document: Document) {
         let graph = self.view == View::Graph;
-        if self.document.path != document.path {
+        let moved = self.document.path != document.path;
+        let was_borrowed = borrows_tab(&self.document);
+        let borrowed = borrows_tab(&document);
+        if moved {
             self.editor_path = document.path.clone();
             self.board_list = false;
         }
-        if self.document.is_plain_text()
-            && !document.is_plain_text()
+        if moved
+            && was_borrowed
+            && !borrowed
             && let Some((view, editing_view)) = self.note_views.take()
         {
             self.view = view;
@@ -228,8 +252,8 @@ impl Tab {
             if self.document.path != document.path {
                 self.image_scale = ImageScale::Fit;
             }
-        } else if document.is_plain_text() && self.document.path != document.path {
-            if !self.document.is_plain_text() {
+        } else if borrowed && moved {
+            if !was_borrowed {
                 let view = if self.document.is_image() || self.view == View::Graph {
                     self.editing_view
                 } else {
@@ -239,8 +263,8 @@ impl Tab {
             }
             self.view = View::Source;
             self.editing_view = View::Source;
-            // Um quadro abre desenhado (Read); o código-fonte fica a um clique.
-            if crate::canvas::is_canvas(&document.path) {
+            // Um quadro ou desenho abre desenhado (Read); o código-fonte fica a um clique.
+            if crate::canvas::is_canvas(&document.path) || opens_drawn(&document) {
                 self.view = View::Read;
             }
         } else if self.document.is_image() {
@@ -263,10 +287,40 @@ impl Tab {
         if self.document.is_image() && view != View::Graph {
             return;
         }
+        // Um desenho só tem dois modos: desenhado (Read) e código-fonte.
+        let view = if matches!(view, View::Live | View::Split) && self.is_drawing() {
+            View::Source
+        } else {
+            view
+        };
         if matches!(view, View::Source | View::Live) {
             self.editing_view = view;
         }
         self.view = view;
+    }
+
+    /// A aba tem um desenho do Excalidraw.
+    pub fn is_drawing(&self) -> bool {
+        drawing_document(&self.document)
+    }
+
+    /// A aba está mostrando a figura (e não o Markdown, o grafo…).
+    pub fn is_drawing_tab(&self) -> bool {
+        self.view == View::Read && self.is_drawing()
+    }
+
+    /// Uma aba recém-aberta num desenho mostra a figura, quaisquer que sejam as preferências do
+    /// editor (ou o Markdown, se o arquivo pede).
+    pub fn open_drawing_view(&mut self) {
+        if !self.is_drawing() {
+            return;
+        }
+        self.editing_view = View::Source;
+        self.view = if opens_drawn(&self.document) {
+            View::Read
+        } else {
+            View::Source
+        };
     }
 
     pub fn editing_view(&self) -> View {
@@ -292,5 +346,47 @@ impl Tab {
         } else {
             View::Read
         };
+    }
+}
+
+#[cfg(test)]
+mod drawing_tests {
+    use super::*;
+
+    fn document(path: &str, text: &str) -> Document {
+        let mut document = Document::new(PathBuf::from(path));
+        document.text = text.to_owned();
+        document
+    }
+
+    #[test]
+    fn a_drawing_opens_drawn_and_gives_the_note_modes_back() {
+        let mut tab = Tab::new(document("Plano.excalidraw.md", ""));
+        assert!(tab.is_drawing_tab());
+        tab.set_view(View::Live);
+        assert_eq!(tab.view, View::Source);
+        assert!(!tab.is_drawing_tab());
+        tab.toggle_reading();
+        assert!(tab.is_drawing_tab());
+        tab.replace(document("Nota.md", "# Nota\n"));
+        assert_eq!((tab.view, tab.editing_view()), (View::Live, View::Live));
+        tab.set_view(View::Read);
+        tab.replace(document("Plano.excalidraw.md", ""));
+        assert!(tab.is_drawing_tab());
+        tab.replace(document("Nota.md", "# Nota\n"));
+        assert_eq!((tab.view, tab.editing_view()), (View::Read, View::Live));
+    }
+
+    #[test]
+    fn the_front_matter_may_ask_for_markdown() {
+        let text = "---\nexcalidraw-plugin: parsed\nexcalidraw-open-md: true\n---\n";
+        let mut tab = Tab::new(document("Plano.excalidraw.md", text));
+        assert_eq!(tab.view, View::Source);
+        tab.set_view(View::Live);
+        tab.open_drawing_view();
+        assert_eq!(tab.view, View::Source);
+        let mut note = Tab::new(document("Nota.md", "# Nota\n"));
+        note.open_drawing_view();
+        assert_eq!(note.view, View::Live);
     }
 }

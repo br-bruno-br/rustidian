@@ -300,6 +300,8 @@ pub struct NotesApp {
     page_preview: crate::page_preview::Manager,
     pub(crate) graph: crate::graph_ui::Manager,
     pub(crate) canvases: crate::canvas_ui::Manager,
+    /// As abas de desenho do Excalidraw (só para ver) e a exportação delas.
+    pub(crate) desenhos: rustidian::excalidraw::vista::Gerente,
     /// Notas que um cartão do quadro está editando sem que haja aba para elas (H1): um `Tab` sem
     /// painel, com o autosave e o portão do sync de qualquer nota. Ver `canvas_notes`.
     pub(crate) card_tabs: Vec<Tab>,
@@ -440,6 +442,7 @@ impl NotesApp {
             page_preview: Default::default(),
             graph: Default::default(),
             canvases: Default::default(),
+            desenhos: Default::default(),
             card_tabs: Vec::new(),
             always_update_links: false,
             sync: Default::default(),
@@ -587,7 +590,12 @@ impl NotesApp {
         let canvas = self.tabs.get(self.active).is_some_and(|tab| {
             rustidian::canvas::is_canvas(&tab.document.path) && !tab.document.is_blank()
         });
+        let drawing = self
+            .tabs
+            .get(self.active)
+            .is_some_and(|tab| tab.is_drawing());
         let label = match current {
+            View::Read if drawing => "Excalidraw",
             View::Read
                 if canvas && self.tabs.get(self.active).is_some_and(|tab| tab.board_list) =>
             {
@@ -614,6 +622,8 @@ impl NotesApp {
                 theme::menu_style(ui);
                 let choices: &[(&str, View)] = if canvas {
                     &[("Canvas", View::Read), ("Source mode", View::Source)]
+                } else if drawing {
+                    &[("Excalidraw", View::Read), ("Source mode", View::Source)]
                 } else {
                     &[
                         ("Reading", View::Read),
@@ -1602,6 +1612,7 @@ impl NotesApp {
                 if new_tab || self.tabs.is_empty() {
                     let mut tab = Tab::new(document);
                     self.editor_preferences.apply(&mut tab);
+                    tab.open_drawing_view();
                     self.tabs.push(tab);
                     self.active = self.tabs.len() - 1;
                 } else if let Err(error) = self.tabs[self.active].open(document) {
@@ -3026,6 +3037,7 @@ impl NotesApp {
             Ok(document) => {
                 let mut tab = Tab::new(document);
                 self.editor_preferences.apply(&mut tab);
+                tab.open_drawing_view();
                 self.tabs.push(tab);
                 self.active = self.tabs.len() - 1;
                 self.cache = CommonMarkCache::default();
@@ -4868,6 +4880,7 @@ impl NotesApp {
                     Ok(document) => {
                         let mut tab = Tab::new(document);
                         self.editor_preferences.apply(&mut tab);
+                        tab.open_drawing_view();
                         let id = tab.id();
                         // Ainda sem painel: só o painel de destino vai listá-la.
                         self.tabs.push(tab);
@@ -5481,6 +5494,35 @@ impl NotesApp {
                 self.export_board_list();
             }
             if let Some(target) = outcome.follow {
+                self.follow_link(&target);
+            }
+            return;
+        }
+        // O desenho do Excalidraw: só para ver, o documento vai emprestado e nada é gravado.
+        if tab.is_drawing_tab() {
+            self.pending_anchor = None;
+            let outcome = self.desenhos.show(
+                ui,
+                tab.id(),
+                &tab.document.path,
+                &tab.document.text,
+                self.vault.as_ref(),
+            );
+            if crate::ui_probe::enabled() {
+                for (name, rect) in &outcome.marcas {
+                    crate::ui_probe::record(ui.ctx(), *name, *rect);
+                }
+            }
+            if let Some(error) = outcome.erro {
+                self.error = Some(error);
+            }
+            if let Some(notice) = outcome.aviso {
+                self.status = notice;
+            }
+            if outcome.ver_markdown {
+                self.set_view(View::Source);
+            }
+            if let Some(target) = outcome.seguir {
                 self.follow_link(&target);
             }
             return;
@@ -8695,6 +8737,10 @@ impl NotesApp {
         if tab.document.is_blank() || tab.document.is_image() || tab.view == View::Graph {
             return None;
         }
+        // Um desenho não é nota nem quadro: não se converte.
+        if tab.is_drawing() {
+            return None;
+        }
         if rustidian::canvas::is_canvas(&tab.document.path) {
             Some(if tab.board_list && tab.view != View::Source {
                 BoardMode::List
@@ -9318,6 +9364,19 @@ impl eframe::App for NotesApp {
                     self.error = Some(error);
                 }
                 crate::export_ui::Outcome::Cancelled => self.status.clear(),
+            }
+        }
+        if let Some(outcome) = self.desenhos.poll(&self.ctx) {
+            use rustidian::excalidraw::exportar::Aviso;
+            match outcome {
+                Aviso::Exportado(path) => {
+                    self.status = format!("Exportado: {}", path.display());
+                }
+                Aviso::Falhou(error) => {
+                    self.status.clear();
+                    self.error = Some(error);
+                }
+                Aviso::Cancelado => self.status.clear(),
             }
         }
         #[cfg(unix)]
