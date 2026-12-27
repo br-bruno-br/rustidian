@@ -1158,24 +1158,25 @@ pub fn opens_with_title(text: &str, title: &str) -> bool {
 
 /// O byte de cada índice de caractere (o fim do texto conta).
 /// The byte where character `character` starts; `text.len()` right after the last one, `None`
-/// past it. It counts UTF-8 lead bytes a block at a time: `char_indices().nth` reads a big
-/// note one character at a time, several times per frame.
+/// past it. It counts whole blocks with `chars().count()` and walks only the last one:
+/// `char_indices().nth` reads a big note one character at a time, several times per frame.
 pub fn char_byte(text: &str, character: usize) -> Option<usize> {
-    let lead = |byte: u8| (byte as i8) >= -0x40;
+    let mut start = 0;
     let mut remaining = character;
-    for (block, chunk) in text.as_bytes().chunks(64).enumerate() {
-        let leads = chunk.iter().filter(|&&byte| lead(byte)).count();
-        if remaining < leads {
-            return chunk
-                .iter()
-                .enumerate()
-                .filter(|&(_, &byte)| lead(byte))
-                .nth(remaining)
-                .map(|(index, _)| block * 64 + index);
+    while text.len() - start > 1024 {
+        let end = text.floor_char_boundary(start + 1024);
+        let count = text[start..end].chars().count();
+        if remaining < count {
+            break;
         }
-        remaining -= leads;
+        remaining -= count;
+        start = end;
     }
-    (remaining == 0).then_some(text.len())
+    text[start..]
+        .char_indices()
+        .map(|(index, _)| start + index)
+        .chain([text.len()])
+        .nth(remaining)
 }
 
 /// As linhas que a seleção toca, em bytes: do começo da primeira ao fim da última, sem a quebra.
@@ -2655,7 +2656,7 @@ mod line_tests {
 
     #[test]
     fn char_byte_matches_a_walk_over_the_characters() {
-        for text in ["", "a", "π é 你好 🎉", &"ação — 🎉 x\n".repeat(40)] {
+        for text in ["", "a", "π é 你好 🎉", &"ação — 🎉 x\n".repeat(300)] {
             let mut walk: Vec<usize> = text.char_indices().map(|(byte, _)| byte).collect();
             walk.push(text.len());
             for character in 0..walk.len() + 3 {

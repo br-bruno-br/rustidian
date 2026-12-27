@@ -805,11 +805,22 @@ impl<'a> PositionedText<'a> {
     // Decoration positions prefer the preceding row at a soft-wrap boundary,
     // exactly as CCursor::new does. Interactive caret affinity stays in egui.
     fn at(&self, character: usize) -> egui::Rect {
-        let row = self
-            .row_ends
+        self.at_row(character, self.row_of(character))
+    }
+
+    fn row_of(&self, character: usize) -> usize {
+        self.row_ends
             .partition_point(|&end| end < character)
-            .min(self.row_ends.len().saturating_sub(1));
-        self.at_row(character, row)
+            .min(self.row_ends.len().saturating_sub(1))
+    }
+
+    /// `at(character).bottom()` without finding where in the row the character is.
+    fn bottom(&self, character: usize) -> f32 {
+        self.output
+            .galley
+            .rows
+            .get(self.row_of(character))
+            .map_or(0.0, |row| row.max_y())
     }
 
     /// Like `at`, but a soft-wrap boundary belongs to the following row, where
@@ -4671,26 +4682,30 @@ fn paint_markers(
     let output = positioned.output;
     let mut previous_byte = 0;
     let mut character = 0;
-    let mut position = |byte| {
+    let mut character_at = |byte| {
         if byte < previous_byte {
             previous_byte = 0;
             character = 0;
         }
         character += source[previous_byte..byte].chars().count();
         previous_byte = byte;
-        positioned
-            .at(character)
-            .translate(output.galley_pos.to_vec2())
+        character
     };
-    for (ordinal, range) in parsed.setext_markers.iter().enumerate() {
-        let start = position(range.start);
-        let end = position(range.end);
-        crate::ui_probe::record(
-            ui.ctx(),
-            format!("setext:{ordinal}"),
-            egui::Rect::from_min_max(start.min, egui::pos2(end.left(), end.bottom())),
-        );
+    let origin = output.galley_pos.to_vec2();
+    // A note has thousands of markers: only a probe looks at the ones off the screen.
+    let probing = crate::ui_probe::enabled();
+    if probing {
+        for (ordinal, range) in parsed.setext_markers.iter().enumerate() {
+            let start = positioned.at(character_at(range.start)).translate(origin);
+            let end = positioned.at(character_at(range.end)).translate(origin);
+            crate::ui_probe::record(
+                ui.ctx(),
+                format!("setext:{ordinal}"),
+                egui::Rect::from_min_max(start.min, egui::pos2(end.left(), end.bottom())),
+            );
+        }
     }
+    let clip = ui.clip_rect();
     if !live {
         return;
     }
@@ -4702,17 +4717,26 @@ fn paint_markers(
         {
             continue;
         }
-        let start = position(quote.range.start);
+        let first = character_at(quote.range.start);
         let end_byte = source[quote.range.end..]
             .find('\n')
             .map_or(source.len(), |end| quote.range.end + end);
-        let end = position(end_byte);
+        let last = character_at(end_byte);
+        // The rows alone tell whether it is on screen; where the text ends in them needs no look.
+        let bottom = positioned.bottom(last) + origin.y;
+        if !probing && bottom < clip.top() {
+            continue;
+        }
+        let start = positioned.at(first).translate(origin);
+        if !probing && start.top() > clip.bottom() {
+            continue;
+        }
         let active = active_line
             .is_some_and(|line| line.start <= quote.range.start && line.end >= quote.range.end);
         let left = start.left() - 17.0 * quote.depth as f32;
         let rect = egui::Rect::from_min_max(
             egui::pos2(left, start.top()),
-            egui::pos2(output.response.rect.right(), end.bottom()),
+            egui::pos2(output.response.rect.right(), bottom),
         );
         for depth in 0..quote.depth {
             ui.painter().rect_filled(

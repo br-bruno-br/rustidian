@@ -24,7 +24,7 @@ def nota(destino: pathlib.Path, secoes: int = 3000) -> None:
     for i in range(secoes):
         partes.append(
             f"## Seção {i:04}\n\n"
-            f"Parágrafo com **negrito**, *itálico*, `código` e um link para [[Nota {i:04}]].\n\n"
+            f"Parágrafo de número {i:04} com **negrito**, *itálico*, `código` e um link para [[Nota {i:04}]].\n\n"
             "- primeiro item da lista\n- segundo item da lista\n- [ ] uma tarefa aberta\n\n"
         )
     destino.write_text("".join(partes), encoding="utf-8")

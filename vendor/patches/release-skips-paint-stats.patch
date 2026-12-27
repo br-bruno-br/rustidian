@@ -1,0 +1,26 @@
+diff --git a/vendor/egui/src/context.rs b/vendor/egui/src/context.rs
+index 9f6518c..de33538 100644
+--- a/vendor/egui/src/context.rs
++++ b/vendor/egui/src/context.rs
+@@ -3379,7 +3379,9 @@ impl Context {
+                     .texture_atlas()
+             };
+ 
+-            let paint_stats = PaintStats::from_shapes(&shapes);
++            // Rustidian: these walk every glyph of every text shape, on every frame, and only
++            // egui's debug inspection panel reads them.
++            let paint_stats = cfg!(debug_assertions).then(|| PaintStats::from_shapes(&shapes));
+             let clipped_primitives = {
+                 profiling::scope!("tessellator::tessellate_shapes");
+                 tessellator::Tessellator::new(
+@@ -3390,7 +3392,9 @@ impl Context {
+                 )
+                 .tessellate_shapes(shapes)
+             };
+-            ctx.paint_stats = paint_stats.with_clipped_primitives(&clipped_primitives);
++            if let Some(paint_stats) = paint_stats {
++                ctx.paint_stats = paint_stats.with_clipped_primitives(&clipped_primitives);
++            }
+             clipped_primitives
+         })
+     }
