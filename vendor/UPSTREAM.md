@@ -51,6 +51,10 @@ Local corrections after reproducing failures:
 - A release build does not collect the paint statistics: `PaintStats::from_shapes` walks
   every glyph of every text shape in every frame (about 9% of an idle frame of a long note)
   and only egui's debug inspection panel reads them (`patches/release-skips-paint-stats.patch`).
+- Keep each face's compiled `harfrust` shape plans (one per direction, script, language and
+  variation coordinates): `shape` compiled a new one for every run of text, about a tenth of
+  laying out a long note. Debug builds compare each result with an uncached shaping
+  (`patches/shape-plan-cache.patch`).
 - Start a mouse selection in `TextEdit` where the button went down (`press_origin`) when the
   press and a move arrive in the same frame, instead of where the pointer already is
   (`widgets/text_edit/builder.rs`).

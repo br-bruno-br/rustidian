@@ -353,6 +353,16 @@ impl skrifa::outline::OutlinePen for VelloPen<'_> {
     }
 }
 
+/// Rustidian: everything a shape plan of one face depends on.
+#[derive(PartialEq)]
+pub(crate) struct ShapePlanFor {
+    pub direction: harfrust::Direction,
+    pub script: Option<harfrust::Script>,
+    pub language: Option<harfrust::Language>,
+    /// The variation coordinates (tag, value bits): they can swap features.
+    pub variations: Vec<([u8; 4], u32)>,
+}
+
 /// A specific font face.
 /// The interface uses points as the unit for everything.
 pub struct FontFace {
@@ -364,6 +374,9 @@ pub struct FontFace {
     /// Cached `harfrust` shaper data (parsed GSUB/GPOS tables).
     /// `ShaperData` is `Copy` — lives outside the `self_cell`.
     shaper_data: harfrust::ShaperData,
+
+    /// Rustidian: compiled shape plans, see [`Self::shape_plan`].
+    shape_plans: crate::mutex::Mutex<Vec<(ShapePlanFor, Arc<harfrust::ShapePlan>)>>,
 
     /// Location-independent: `char → GlyphId | Invisible`.
     ///
@@ -449,6 +462,7 @@ impl FontFace {
             tweak,
             subpixel_binning,
             shaper_data,
+            shape_plans: Default::default(),
             glyph_id_cache: Default::default(),
             advance_width_cache: Default::default(),
         })
@@ -669,6 +683,23 @@ impl FontFace {
 
     pub(crate) fn shaper_data(&self) -> &harfrust::ShaperData {
         &self.shaper_data
+    }
+
+    /// Rustidian: the shape plan for buffers with these properties, compiled once. harfrust
+    /// compiles one in every `shape` call that is not given one, which was about a tenth of
+    /// laying out a long note.
+    pub(crate) fn shape_plan(
+        &self,
+        key: ShapePlanFor,
+        compile: impl FnOnce(&ShapePlanFor) -> harfrust::ShapePlan,
+    ) -> Arc<harfrust::ShapePlan> {
+        let mut plans = self.shape_plans.lock();
+        if let Some((_, plan)) = plans.iter().find(|(cached, _)| *cached == key) {
+            return Arc::clone(plan);
+        }
+        let plan = Arc::new(compile(&key));
+        plans.push((key, Arc::clone(&plan)));
+        plan
     }
 
     /// Whether to render this face at up to four sub-pixel offsets.

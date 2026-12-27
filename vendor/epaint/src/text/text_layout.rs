@@ -21,7 +21,7 @@ use super::{
     ByteRangeExt as _, Galley, Glyph, LayoutJob, LayoutSection, PlacedRow, Row, RowVisuals,
     VariationCoords,
     family::FamilyKey,
-    font_face::{ClusterGlyph, FontFace, GlyphInfo, ShapedCluster, ShapedGlyph},
+    font_face::{ClusterGlyph, FontFace, GlyphInfo, ShapePlanFor, ShapedCluster, ShapedGlyph},
     glyph_atlas::{GlyphAllocation, OutlineGlyph, RasterGlyphAllocation},
 };
 
@@ -1950,6 +1950,10 @@ fn shape_text(
     let variations: Vec<harfrust::Variation> = iter::chain(tweak.coords.as_ref(), coords.as_ref())
         .map(|&(tag, value)| harfrust::Variation { tag, value })
         .collect();
+    let plan_variations = variations
+        .iter()
+        .map(|variation| (variation.tag.to_be_bytes(), variation.value.to_bits()))
+        .collect();
 
     let instance = if variations.is_empty() {
         None
@@ -1977,7 +1981,56 @@ fn shape_text(
     });
     buffer.guess_segment_properties();
 
-    shaper.shape(buffer, harfrust::ShapeOptions::new())
+    // Rustidian: reuse the plan for this face and these properties.
+    let script = buffer.script();
+    let plan = font_face.shape_plan(
+        ShapePlanFor {
+            direction: buffer.direction(),
+            script: (script != harfrust::script::UNKNOWN).then_some(script),
+            language: buffer.language(),
+            variations: plan_variations,
+        },
+        |key| {
+            harfrust::ShapePlan::new(
+                &shaper,
+                key.direction,
+                key.script,
+                key.language.as_ref(),
+                &[],
+            )
+        },
+    );
+    let shaped = shaper.shape(buffer, harfrust::ShapeOptions::new().plan(Some(&plan)));
+
+    // Every test run checks a cached plan against one compiled for this very text.
+    #[cfg(debug_assertions)]
+    {
+        let mut fresh = harfrust::UnicodeBuffer::new();
+        fresh.set_flags(flags);
+        fresh.push_str(text);
+        fresh.set_direction(plan.direction());
+        fresh.guess_segment_properties();
+        let fresh = shaper.shape(fresh, harfrust::ShapeOptions::new());
+        let ids = |buffer: &harfrust::GlyphBuffer| {
+            buffer
+                .glyph_infos()
+                .iter()
+                .zip(buffer.glyph_positions())
+                .map(|(info, at)| {
+                    (
+                        info.glyph_id,
+                        info.cluster,
+                        at.x_advance,
+                        at.x_offset,
+                        at.y_offset,
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        debug_assert_eq!(ids(&shaped), ids(&fresh), "cached shape plan, {text:?}");
+    }
+
+    shaped
 }
 
 // ----------------------------------------------------------------------------
