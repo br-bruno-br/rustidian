@@ -198,6 +198,8 @@ pub struct Editor {
     /// Bumped whenever `source` is replaced, so a cached layout can name its text.
     source_version: u64,
     parsed: Markdown,
+    /// The images written in `source`: finding them parses the whole note.
+    embeds: Vec<rustidian::assets::EmbeddedImage>,
     sections: rustidian::folding::Sections,
     layout_cache: Option<LayoutCache>,
     tables: crate::table_ui::Tables,
@@ -260,6 +262,7 @@ pub struct DocCaches {
     source: String,
     source_version: u64,
     parsed: Markdown,
+    embeds: Vec<rustidian::assets::EmbeddedImage>,
     sections: rustidian::folding::Sections,
     layout_cache: Option<LayoutCache>,
     tables: crate::table_ui::Tables,
@@ -337,6 +340,7 @@ impl Editor {
         std::mem::swap(&mut self.source, &mut other.source);
         std::mem::swap(&mut self.source_version, &mut other.source_version);
         std::mem::swap(&mut self.parsed, &mut other.parsed);
+        std::mem::swap(&mut self.embeds, &mut other.embeds);
         std::mem::swap(&mut self.sections, &mut other.sections);
         std::mem::swap(&mut self.layout_cache, &mut other.layout_cache);
         std::mem::swap(&mut self.tables, &mut other.tables);
@@ -891,13 +895,11 @@ fn embedded_images(
     vault: Option<&rustidian::vault::Vault>,
     from: &std::path::Path,
     maths: &[rustidian::math::Span],
+    embeds: &[rustidian::assets::EmbeddedImage],
 ) -> Vec<LiveImage> {
-    if !text.contains("![") && !rustidian::html_layout::has_image_tag(text) {
-        return Vec::new();
-    }
     let width_limit = (ui.available_width() - 4.0).max(1.0);
-    rustidian::assets::embedded_images(text)
-        .into_iter()
+    embeds
+        .iter()
         .filter_map(|image| {
             if maths.iter().any(|math| {
                 math.range.start < image.range.end && math.range.end > image.range.start
@@ -923,7 +925,7 @@ fn embedded_images(
                 .height
                 .unwrap_or(natural.y * width / natural.x.max(1.0));
             Some(LiveImage {
-                range: image.range,
+                range: image.range.clone(),
                 block: None,
                 uri,
                 size: egui::vec2(width, height),
@@ -934,6 +936,7 @@ fn embedded_images(
         .collect()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn live_images(
     ui: &egui::Ui,
     text: &str,
@@ -942,11 +945,12 @@ fn live_images(
     parsed: &Markdown,
     active_line: Option<&Range<usize>>,
     open_notes: &[(&std::path::Path, &str)],
+    embeds: &[rustidian::assets::EmbeddedImage],
 ) -> Vec<LiveImage> {
-    let mut images = embedded_images(ui, text, vault, from, &parsed.maths);
+    let mut images = embedded_images(ui, text, vault, from, &parsed.maths, embeds);
     if let Some(vault) = vault {
         let mut occurrences = HashMap::new();
-        for image in rustidian::assets::embedded_images(text) {
+        for image in embeds {
             if !text[image.range.clone()].starts_with("![[")
                 || !crate::note_embed_ui::is_note(&image.target)
                 || parsed.maths.iter().any(|math| {
@@ -960,7 +964,7 @@ fn live_images(
             *occurrence += 1;
             let width = (ui.available_width() - 4.0).max(1.0);
             images.push(LiveImage {
-                range: image.range,
+                range: image.range.clone(),
                 block: None,
                 uri: String::new(),
                 math: None,
@@ -975,7 +979,7 @@ fn live_images(
                         from,
                         &image.target,
                     ),
-                    target: image.target,
+                    target: image.target.clone(),
                 }),
             });
         }
@@ -2780,6 +2784,9 @@ impl Editor {
             self.sections = slow("sections", bytes, || {
                 rustidian::folding::Sections::new(&tab.document.text, &self.parsed)
             });
+            self.embeds = slow("images", bytes, || {
+                rustidian::assets::embedded_images(&tab.document.text)
+            });
             self.source.clone_from(&tab.document.text);
             self.source_version += 1;
         }
@@ -2826,11 +2833,8 @@ impl Editor {
         // One walk over the text per cursor end; a caret needs only one.
         cp.at(1832);
         let byte_of = |character: usize| {
-            tab.document
-                .text
-                .char_indices()
-                .nth(character)
-                .map_or(tab.document.text.len(), |(i, _)| i)
+            rustidian::editor::char_byte(&tab.document.text, character)
+                .unwrap_or(tab.document.text.len())
         };
         cp.at(1839);
         let cursor_bytes = cursor.map(|cursor| {
@@ -2873,6 +2877,7 @@ impl Editor {
         let source = &self.source;
         cp.at(1873);
         let parsed = &self.parsed;
+        let embeds = &self.embeds;
         cp.at(1874);
         let sections = &self.sections;
         cp.at(1875);
@@ -2897,6 +2902,7 @@ impl Editor {
                 parsed,
                 active_line.as_ref(),
                 open_notes,
+                embeds,
             )
         } else {
             Vec::new()
@@ -2926,6 +2932,7 @@ impl Editor {
                     parsed,
                     active_line.as_ref(),
                     open_notes,
+                    embeds,
                 );
                 retain_visible_images(&mut images, sections, &collapsed);
             }
@@ -2949,6 +2956,7 @@ impl Editor {
                         updated_parsed.as_ref().unwrap(),
                         active_line.as_ref(),
                         open_notes,
+                        &rustidian::assets::embedded_images(text),
                     );
                 }
                 updated_parsed.as_ref().unwrap()
@@ -3333,6 +3341,7 @@ impl Editor {
             self.sections = rustidian::folding::Sections::new(&tab.document.text, &parsed);
             self.parsed = parsed;
             self.source.clone_from(&tab.document.text);
+            self.embeds = rustidian::assets::embedded_images(&self.source);
             // The layouter's last call laid out this text under the next version.
             self.source_version += 1;
         }
@@ -3695,12 +3704,8 @@ impl Editor {
                 .cursor_from_pos(pointer - output.galley_pos)
                 .index
                 .0;
-            let byte = tab
-                .document
-                .text
-                .char_indices()
-                .nth(character)
-                .map_or(tab.document.text.len(), |(byte, _)| byte);
+            let byte = rustidian::editor::char_byte(&tab.document.text, character)
+                .unwrap_or(tab.document.text.len());
             let index = self
                 .parsed
                 .spans
@@ -5413,6 +5418,34 @@ mod tests {
         for (index, (old, new)) in second.galleys().iter().zip(third.galleys()).enumerate() {
             assert_eq!(Arc::ptr_eq(old, new), index != 8, "paragraph {index}");
         }
+    }
+
+    #[test]
+    fn the_image_list_follows_the_text_it_was_read_from() {
+        use super::{Editor, Find};
+        use eframe::egui;
+        use rustidian::{search::FileMatcher, tab::Tab};
+        let ctx = egui::Context::default();
+        crate::theme::install_fonts(&ctx);
+        crate::theme::apply(&ctx, true);
+        let mut document = rustidian::vault::Document::new("Note.md".into());
+        document.text = "![[a.png]]\n".into();
+        let mut tab = Tab::new(document);
+        let mut editor = Editor::default();
+        let mut find = Find::default();
+        let mut files = FileMatcher::from_notes(&[]);
+        let mut frame = |editor: &mut Editor, tab: &mut Tab| {
+            ctx.run_ui(egui::RawInput::default(), |ui| {
+                let id = egui::Id::unique("embeds");
+                editor.show(ui, tab, id, &mut find, &mut files, None, &[]);
+            })
+            .drop_without_applying_deltas();
+        };
+        frame(&mut editor, &mut tab);
+        assert_eq!(editor.embeds.len(), 1);
+        tab.document.text = "plain\n".into();
+        frame(&mut editor, &mut tab);
+        assert!(editor.embeds.is_empty());
     }
 
     #[test]

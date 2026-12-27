@@ -74,6 +74,7 @@ jobs:
     env:
       CARGO_PROFILE_RELEASE_DEBUG: line-tables-only
       CARGO_PROFILE_RELEASE_STRIP: 'false'
+      RUSTFLAGS: -C force-frame-pointers=yes
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install build dependencies
@@ -99,10 +100,10 @@ jobs:
           mkdir -p saida
           perfil() {
             nome=$1; shift
-            perf record -q -F 1999 -e cpu-clock --call-graph=dwarf,16384 -o "$RUNNER_TEMP/$nome.data" \
+            perf record -q -F 1999 -e cpu-clock --call-graph=fp -o "$RUNNER_TEMP/$nome.data" \
               target/release/examples/editor_benchmark "$@" > /dev/null
-            perf report -i "$RUNNER_TEMP/$nome.data" --no-children --percent-limit 1 -g none 2>/dev/null > "saida/$nome-proprio.txt" || true
-            perf report -i "$RUNNER_TEMP/$nome.data" --children --percent-limit 2 -g none 2>/dev/null > "saida/$nome-total.txt" || true
+            perf report -i "$RUNNER_TEMP/$nome.data" --no-children --percent-limit 1 2>/dev/null > "saida/$nome-proprio.txt" || true
+            perf report -i "$RUNNER_TEMP/$nome.data" --children --percent-limit 4 -g none 2>/dev/null > "saida/$nome-total.txt" || true
             perf report -i "$RUNNER_TEMP/$nome.data" --no-children --percent-limit 3 -g caller,flat,function --max-stack 40 2>/dev/null > "saida/$nome-pilhas.txt" || true
             echo "===== $nome (tempo proprio) ====="; head -80 "saida/$nome-proprio.txt"
             echo "===== $nome (tempo total) ====="; head -80 "saida/$nome-total.txt"

@@ -1795,11 +1795,19 @@ pub fn wiki_spans_outside(
     text: &str,
     maths: &[crate::math::Span],
 ) -> Vec<(std::ops::Range<usize>, String)> {
-    let mut links = Vec::new();
     if !text.contains("[[") {
-        return links;
+        return Vec::new();
     }
-    let code = code_ranges(text);
+    wiki_spans_in(text, &code_ranges(text), maths)
+}
+
+/// `wiki_spans_outside` for a caller that already knows where `text`'s code is.
+pub(crate) fn wiki_spans_in(
+    text: &str,
+    code: &[std::ops::Range<usize>],
+    maths: &[crate::math::Span],
+) -> Vec<(std::ops::Range<usize>, String)> {
+    let mut links = Vec::new();
     // Where the code around `at` ends, if `at` is in code.
     let code_end = |at: usize| {
         code.get(code.partition_point(|range| range.end <= at))
@@ -1807,10 +1815,22 @@ pub fn wiki_spans_outside(
             .map(|range| range.end)
     };
     for line in text.lines() {
+        // A link starts and ends on one line: most lines have none.
+        if !line.contains("[[") {
+            continue;
+        }
         let offset = line.as_ptr() as usize - text.as_ptr() as usize;
         let bytes = line.as_bytes();
         let mut cursor = 0;
         while cursor < bytes.len() {
+            // Only `[` and `\` start anything: go straight to the next one.
+            let Some(found) = bytes[cursor..]
+                .iter()
+                .position(|&byte| byte == b'[' || byte == b'\\')
+            else {
+                break;
+            };
+            cursor += found;
             if let Some(end) = code_end(offset + cursor) {
                 cursor = end - offset;
                 continue;
