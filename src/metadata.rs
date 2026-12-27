@@ -349,11 +349,15 @@ pub fn analyze(text: &str) -> Metadata {
         body = &text[properties.range.end..];
     }
     static TAG: OnceLock<Regex> = OnceLock::new();
-    let tag = TAG.get_or_init(|| {
-        Regex::new(r"(?:^|[^\p{L}\p{N}\p{M}_/:-])#([\p{L}\p{N}\p{M}\p{S}_/-]+)").unwrap()
-    });
-    // Most notes have no hashtags; avoid parsing all Markdown just to establish that.
-    if tag.is_match(body) {
+    let tag = || {
+        TAG.get_or_init(|| {
+            Regex::new(r"(?:^|[^\p{L}\p{N}\p{M}_/:-])#([\p{L}\p{N}\p{M}\p{S}_/-]+)").unwrap()
+        })
+    };
+    // Most notes have no hashtags; avoid parsing all Markdown just to establish that. Without a
+    // `#` before something a tag can start with (headings have a space) there is nothing to find,
+    // and the Unicode expression, with its megabytes of tables per thread, is not even built.
+    if may_have_tags(body) && tag().is_match(body) {
         let mut in_code = false;
         for event in Parser::new(body) {
             match &event {
@@ -364,7 +368,7 @@ pub fn analyze(text: &str) -> Metadata {
             if let Event::Text(value) = event
                 && !in_code
             {
-                for captures in tag.captures_iter(&value) {
+                for captures in tag().captures_iter(&value) {
                     let value = captures[1].to_owned();
                     if value.chars().any(|character| !character.is_numeric()) {
                         metadata.tags.push(value);
@@ -378,9 +382,33 @@ pub fn analyze(text: &str) -> Metadata {
     metadata
 }
 
+/// Whether some `#` of `text` is followed by what can be the first character of a tag.
+fn may_have_tags(text: &str) -> bool {
+    text.match_indices('#').any(|(at, _)| {
+        text.as_bytes()
+            .get(at + 1)
+            .is_some_and(|&next| next != b'#' && !next.is_ascii_whitespace())
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_tag_shortcut_never_hides_a_tag() {
+        for (text, tags) in [
+            ("# Título\n\n## Outro\n", &[][..]),
+            ("#\n# \n#\tx\n###", &[]),
+            ("#começo", &["começo"]),
+            ("fim #a", &["a"]),
+            ("##dois", &["dois"]),
+            ("# Título com #标签 e #✓\n", &["标签", "✓"]),
+            ("a#grudada", &[]),
+        ] {
+            assert_eq!(analyze(text).tags, tags, "{text:?}");
+        }
+    }
 
     fn text_value(value: &str) -> Value {
         Value::String(value.into())
