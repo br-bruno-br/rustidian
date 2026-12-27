@@ -63,6 +63,7 @@ mod u27_renomear;
 mod u27_verif;
 mod u27b_g4;
 mod u27b_g4_verif;
+mod u27b_g4_verif2;
 mod ux;
 
 /// Ctrl no Windows/Linux: o egui precisa dos dois marcadores para casar `COMMAND` e `CTRL`.
