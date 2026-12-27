@@ -216,9 +216,12 @@ pub fn decode(text: &str) -> String {
 
 /// Whether the text has an `<img` tag in any letter case.
 pub fn has_image_tag(text: &str) -> bool {
-    text.as_bytes()
-        .windows(4)
-        .any(|window| window.eq_ignore_ascii_case(b"<img"))
+    // From one `<` to the next: comparing at every byte costs more, several times per frame.
+    text.match_indices('<').any(|(start, _)| {
+        text.as_bytes()
+            .get(start..start + 4)
+            .is_some_and(|tag| tag.eq_ignore_ascii_case(b"<img"))
+    })
 }
 
 /// Where a note's HTML lays itself out, in byte offsets of the note.
