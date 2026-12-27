@@ -234,6 +234,7 @@ fn clicar_no_titulo_renomeia_no_enter_e_no_sair_cancela_no_escape_e_nao_sobrescr
         ),
         ("Notes/Title conflict.md", b"Do not replace this note.\n"),
     ]);
+    session.app_mut().always_update_links = true;
     session.open_note("Notes/Title edit");
     session.command("Reading view");
     session.settle();

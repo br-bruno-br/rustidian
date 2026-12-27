@@ -117,13 +117,21 @@ pub fn slashed(path: &Path) -> String {
     }
 }
 
+/// Whether the Markdown note at `path` reads as an image or a script once its `.md` is left out
+/// (`Foto.png.md`, `Node.js.md`), so a link to it has to keep it.
+pub fn name_needs_md(path: &Path) -> bool {
+    let stem = path.with_extension("");
+    crate::assets::is_image(&stem) || crate::vault::is_text_document(&stem)
+}
+
 pub fn wiki_destination(path: &Path) -> String {
     if crate::vault::is_markdown(path) {
-        let stem = path.with_extension("");
-        if crate::assets::is_image(&stem) {
+        let stem = slashed(&path.with_extension(""));
+        // A name ending in `]` would close the wiki link one character early.
+        if name_needs_md(path) || stem.ends_with(']') {
             slashed(path)
         } else {
-            slashed(&stem)
+            stem
         }
     } else {
         slashed(path)
@@ -136,6 +144,20 @@ pub fn wiki_destination(path: &Path) -> String {
             .replace("]]", "%5D%5D")
             .replace("mailto:", "mailto%3A")
     }
+}
+
+/// What the rename dialog selects in `path`, in characters: the name, without its folders and
+/// its extension (a dot that starts the name is not one). A folder is selected whole.
+pub fn rename_selection(path: &str, folder: bool) -> std::ops::Range<usize> {
+    if folder {
+        return 0..path.chars().count();
+    }
+    let start = path.rfind(std::path::is_separator).map_or(0, |at| at + 1);
+    let end = path[start..]
+        .rfind('.')
+        .filter(|&dot| dot > 0)
+        .map_or(path.len(), |dot| start + dot);
+    path[..start].chars().count()..path[..end].chars().count()
 }
 
 pub fn display_path(path: &Path) -> String {
@@ -285,8 +307,40 @@ pub fn markdown_destination(from: &Path, to: &Path) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{header_path, windows_file_uri};
+    use super::{header_path, rename_selection, wiki_destination, windows_file_uri};
     use std::path::Path;
+
+    #[test]
+    fn a_name_that_would_read_as_something_else_keeps_its_md() {
+        for (path, link) in [
+            ("Plano.md", "Plano"),
+            ("Pasta/Plano.md", "Pasta/Plano"),
+            ("v1.2.md", "v1.2"),
+            ("Reunião [2026].md", "Reunião [2026].md"),
+            ("[2026] Reunião.md", "[2026] Reunião"),
+            ("Node.js.md", "Node.js.md"),
+            ("Pasta/Node.js.md", "Pasta/Node.js.md"),
+            ("Foto.png.md", "Foto.png.md"),
+        ] {
+            assert_eq!(wiki_destination(Path::new(path)), link, "{path}");
+        }
+    }
+
+    #[test]
+    fn renaming_selects_the_name_without_folders_or_extension() {
+        let selected = |path: &str, folder: bool| {
+            let range = rename_selection(path, folder);
+            path.chars()
+                .skip(range.start)
+                .take(range.len())
+                .collect::<String>()
+        };
+        assert_eq!(selected("Plano.md", false), "Plano");
+        assert_eq!(selected("Ações/Reunião.final.md", false), "Reunião.final");
+        assert_eq!(selected("Pasta.v2/Sem ponto", false), "Sem ponto");
+        assert_eq!(selected("Pasta/.oculto", false), ".oculto");
+        assert_eq!(selected("Pasta/Sub.v2", true), "Pasta/Sub.v2");
+    }
 
     #[test]
     fn o_cabecalho_mostra_nota_e_quadro_sem_extensao() {

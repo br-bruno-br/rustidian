@@ -1134,46 +1134,20 @@ impl Vault {
     }
 
     pub fn resolve(&self, from: &Path, target: &str) -> Option<PathBuf> {
-        let target = target.split('|').next()?.split('#').next()?.trim();
-        if target.is_empty() {
-            return Some(from.to_owned());
-        }
-        self.resolve_path(from, target).or_else(|| {
-            crate::paths::decode(target)
-                .filter(|decoded| decoded != target)
-                .and_then(|decoded| self.resolve_path(from, &decoded))
-        })
-    }
-
-    fn resolve_path(&self, from: &Path, target: &str) -> Option<PathBuf> {
-        let target = if is_text_document(Path::new(target)) {
-            PathBuf::from(target)
-        } else {
-            crate::paths::markdown_name(Path::new(target))
-        };
-        let exists = |path: &Path| {
-            self.paths.contains_key(path)
-                || (!is_markdown(path)
-                    && is_text_document(path)
-                    && self.safe_path(path, false).is_ok_and(|path| path.is_file()))
-        };
-        let sibling =
-            crate::paths::normalise(&from.parent().unwrap_or(Path::new("")).join(&target));
-        if let Some(sibling) = sibling
-            && exists(&sibling)
-        {
-            return Some(sibling);
-        }
-        if let Some(root) = crate::paths::normalise(&target)
-            && exists(&root)
-        {
-            return Some(root);
-        }
-        if target.components().count() != 1 {
-            return None;
-        }
-        let matching = self.names.get(target.file_name()?.to_str()?)?;
-        (matching.len() == 1).then(|| self.notes[matching[0]].path.clone())
+        resolve_note(
+            from,
+            target,
+            |path| {
+                self.paths.contains_key(path)
+                    || (!is_markdown(path)
+                        && is_text_document(path)
+                        && self.safe_path(path, false).is_ok_and(|path| path.is_file()))
+            },
+            |name| {
+                let matching = self.names.get(name)?;
+                (matching.len() == 1).then(|| self.notes[matching[0]].path.clone())
+            },
+        )
     }
 
     /// Existing attachments and files outside the vault belong to the desktop file handler.
@@ -1341,19 +1315,14 @@ impl Vault {
         mentions
     }
 
-    /// The wikilink target `from` would use for `path`: its title when that resolves to it,
-    /// else its vault path without the Markdown extension.
+    /// The wikilink target `from` would use for `path`: its name when that resolves to it,
+    /// else its vault path, both as `wiki_destination` writes them.
     pub fn link_target(&self, from: &Path, path: &Path) -> String {
-        let title = file_title(path);
-        if self.resolve(from, &title).as_deref() == Some(path) {
-            return title;
+        let name = crate::paths::wiki_destination(Path::new(path.file_name().unwrap_or_default()));
+        if self.resolve(from, &name).as_deref() == Some(path) {
+            return name;
         }
-        let relative = if is_markdown(path) {
-            path.with_extension("")
-        } else {
-            path.to_owned()
-        };
-        relative.to_string_lossy().replace('\\', "/")
+        crate::paths::wiki_destination(path)
     }
 
     /// The notes `text`, as the text of the note at `from`, links to, as targets a reader can
@@ -1416,6 +1385,49 @@ impl Vault {
             .map(|&index| &self.notes[index])
             .collect()
     }
+}
+
+/// The rules a link finds a note by, over any index of notes: `Vault::resolve` asks the one on
+/// disk, a rename plan the one the vault is going to have. `exists` says whether a path is there;
+/// `unique` gives the only note with a file name, or `None` when there is none or more than one.
+pub(crate) fn resolve_note(
+    from: &Path,
+    target: &str,
+    exists: impl Fn(&Path) -> bool,
+    unique: impl Fn(&str) -> Option<PathBuf>,
+) -> Option<PathBuf> {
+    let target = target.split('|').next()?.split('#').next()?.trim();
+    if target.is_empty() {
+        return Some(from.to_owned());
+    }
+    let find = |target: &str| -> Option<PathBuf> {
+        let target = if is_text_document(Path::new(target)) {
+            PathBuf::from(target)
+        } else {
+            crate::paths::markdown_name(Path::new(target))
+        };
+        let sibling =
+            crate::paths::normalise(&from.parent().unwrap_or(Path::new("")).join(&target));
+        if let Some(sibling) = sibling
+            && exists(&sibling)
+        {
+            return Some(sibling);
+        }
+        if let Some(root) = crate::paths::normalise(&target)
+            && exists(&root)
+        {
+            return Some(root);
+        }
+        if target.components().count() != 1 {
+            return None;
+        }
+        unique(target.file_name()?.to_str()?)
+    };
+    find(target).or_else(|| {
+        crate::paths::decode(target)
+            .filter(|decoded| decoded != target)
+            .and_then(|decoded| find(&decoded))
+    })
 }
 
 /// A save of an existing note: `Vault::prepare_save`, `write`, then `Vault::commit_save`.
@@ -1651,6 +1663,36 @@ pub(crate) fn prose_lines(text: &str) -> impl Iterator<Item = &str> {
     })
 }
 
+/// The byte ranges of `text` that are code (inline, fenced or indented, inside quotes, callouts
+/// and lists too), in order and never overlapping. Nothing in them is a link. The front matter is
+/// not Markdown and is never code.
+pub(crate) fn code_ranges(text: &str) -> Vec<std::ops::Range<usize>> {
+    use pulldown_cmark::{Event, Options, Parser, Tag};
+    // Without any of these there is no code, and no parse to pay for.
+    if !(text.contains('`') || text.contains("~~~") || text.contains("    ") || text.contains('\t'))
+    {
+        return Vec::new();
+    }
+    let body = crate::metadata::frontmatter(text)
+        .ok()
+        .flatten()
+        .map_or(0, |properties| properties.range.end);
+    Parser::new_ext(
+        &text[body..],
+        Options::ENABLE_STRIKETHROUGH
+            | Options::ENABLE_TABLES
+            | Options::ENABLE_TASKLISTS
+            | Options::ENABLE_FOOTNOTES
+            | Options::ENABLE_MATH,
+    )
+    .into_offset_iter()
+    .filter_map(|(event, range)| {
+        matches!(event, Event::Code(_) | Event::Start(Tag::CodeBlock(_)))
+            .then(|| body + range.start..body + range.end)
+    })
+    .collect()
+}
+
 /// What a link in a note is written as.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum LinkKind {
@@ -1754,32 +1796,44 @@ pub fn wiki_spans_outside(
     maths: &[crate::math::Span],
 ) -> Vec<(std::ops::Range<usize>, String)> {
     let mut links = Vec::new();
-    for line in prose_lines(text) {
+    if !text.contains("[[") {
+        return links;
+    }
+    let code = code_ranges(text);
+    // Where the code around `at` ends, if `at` is in code.
+    let code_end = |at: usize| {
+        code.get(code.partition_point(|range| range.end <= at))
+            .filter(|range| range.start <= at)
+            .map(|range| range.end)
+    };
+    for line in text.lines() {
         let offset = line.as_ptr() as usize - text.as_ptr() as usize;
         let bytes = line.as_bytes();
         let mut cursor = 0;
-        let mut code_width = 0;
         while cursor < bytes.len() {
-            if bytes[cursor] == b'\\' && code_width == 0 {
+            if let Some(end) = code_end(offset + cursor) {
+                cursor = end - offset;
+                continue;
+            }
+            if bytes[cursor] == b'\\' {
                 cursor += 2;
                 continue;
             }
-            if bytes[cursor] == b'`' {
-                let width = bytes[cursor..].iter().take_while(|b| **b == b'`').count();
-                if code_width == width {
-                    code_width = 0;
-                } else if code_width == 0 && line[cursor + width..].contains(&"`".repeat(width)) {
-                    code_width = width;
-                }
-                cursor += width;
-                continue;
-            }
-            if code_width == 0
-                && bytes[cursor] == b'['
+            if bytes[cursor] == b'['
                 && line[cursor..].starts_with("[[")
                 && let Some(end) = line[cursor + 2..].find("]]")
             {
                 let end = cursor + 2 + end;
+                // A `]]` that is inside code does not close the link.
+                let closes_in_code = code
+                    [code.partition_point(|range| range.end <= offset + cursor)..]
+                    .iter()
+                    .take_while(|range| range.start < offset + end + 2)
+                    .any(|range| range.end > offset + end);
+                if closes_in_code {
+                    cursor += 2;
+                    continue;
+                }
                 let target = line[cursor + 2..end].trim();
                 if !target.is_empty()
                     && !maths.iter().any(|math| {
@@ -1865,6 +1919,45 @@ mod markdown_link_tests {
                 ("[[Wiki]]", false)
             ]
         );
+    }
+
+    #[test]
+    fn wiki_links_in_any_kind_of_code_are_not_links() {
+        let text = "> [!note]\n> ~~~\n> [[Quoted fence]]\n> ~~~\n\n    [[Indented]]\n\n`[[Inline]]` and `two\n[[Lines]]` then [[Real]]\n\n- item\n\n  ```\n  [[In a list]]\n  ```\n\n- outer\n    - [[Nested item]]\n\n[[With `code` inside]] [[Broken `]]` end\n";
+        assert_eq!(
+            wiki_links(text),
+            ["Real", "Nested item", "With `code` inside"]
+        );
+    }
+
+    #[test]
+    fn front_matter_links_stay_links_and_footnote_text_is_not_code() {
+        let text = "---\nrelated:\n\n    - \"[[Property]]\"\n---\nText[^1]\n\n[^1]: note\n\n    [[Footnote]]\n";
+        assert_eq!(wiki_links(text), ["Property", "Footnote"]);
+    }
+
+    #[test]
+    fn link_target_writes_names_that_resolve_back() {
+        let home = tempfile::tempdir().unwrap();
+        for name in ["Reunião [2026].md", "Node.js.md", "Plano.md"] {
+            fs::write(home.path().join(name), "").unwrap();
+        }
+        let vault = Vault::open(home.path()).unwrap();
+        let from = Path::new("Home.md");
+        for (name, target) in [
+            ("Reunião [2026].md", "Reunião [2026].md"),
+            ("Node.js.md", "Node.js.md"),
+            ("Plano.md", "Plano"),
+        ] {
+            let written = vault.link_target(from, Path::new(name));
+            assert_eq!(written, target);
+            let parsed = wiki_links(&format!("[[{written}]]"));
+            assert_eq!(parsed, [target]);
+            assert_eq!(
+                vault.resolve(from, &parsed[0]).as_deref(),
+                Some(Path::new(name))
+            );
+        }
     }
 
     #[test]

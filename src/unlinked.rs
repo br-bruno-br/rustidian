@@ -81,12 +81,11 @@ pub fn spans(text: &str, names: &[String], excluded: &[Range<usize>]) -> Vec<Ran
         .map(|math| math.range)
         .collect();
     let mut hits: Vec<Range<usize>> = Vec::new();
-    for line in crate::vault::prose_lines(text) {
+    for line in text.lines() {
         let offset = line.as_ptr() as usize - text.as_ptr() as usize;
         if offset + line.len() <= body {
             continue;
         }
-        let code = inline_code(line);
         let lower = lower_same_len(line);
         for name in &names {
             let mut from = 0;
@@ -100,7 +99,6 @@ pub fn spans(text: &str, names: &[String], excluded: &[Range<usize>]) -> Vec<Ran
                 }
                 let absolute = offset + start..offset + end;
                 if absolute.start < body
-                    || overlaps(&(start..end), &code)
                     || overlaps(&absolute, &maths)
                     || overlaps(&absolute, excluded)
                 {
@@ -109,6 +107,11 @@ pub fn spans(text: &str, names: &[String], excluded: &[Range<usize>]) -> Vec<Ran
                 hits.push(absolute);
             }
         }
+    }
+    // Only a note that names something pays for finding its code.
+    if !hits.is_empty() {
+        let code = crate::vault::code_ranges(text);
+        hits.retain(|hit| !overlaps(hit, &code));
     }
     hits.sort_by(|a, b| a.start.cmp(&b.start).then(b.end.cmp(&a.end)));
     let mut out: Vec<Range<usize>> = Vec::new();
@@ -168,6 +171,15 @@ mod tests {
         assert_eq!(ranges.len(), 1);
         assert_eq!(&text[ranges[0].clone()], "Projeto");
         assert!(text[..ranges[0].start].ends_with("O "));
+    }
+
+    #[test]
+    fn skips_code_in_quotes_callouts_and_indented_blocks() {
+        let text =
+            "> [!note]\n> ~~~\n> Projeto\n> ~~~\n\n    Projeto\n\n`a\nProjeto` fim do Projeto\n";
+        let ranges = spans(text, &names(&["Projeto"]), &[]);
+        assert_eq!(ranges.len(), 1);
+        assert_eq!(ranges[0].start, text.rfind("Projeto").unwrap());
     }
 
     #[test]

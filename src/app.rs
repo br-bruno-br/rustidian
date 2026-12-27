@@ -179,6 +179,8 @@ pub struct NotesApp {
     dialog_input: String,
     dialog_path: Option<PathBuf>,
     dialog_focus: bool,
+    /// The rename dialog has still to select the name in its field.
+    dialog_select_name: bool,
     dialog_selected: usize,
     settings_page: settings_ui::Page,
     files: rustidian::search::FileMatcher,
@@ -349,6 +351,7 @@ impl NotesApp {
             dialog_skip_trash: false,
             dialog_path: None,
             dialog_focus: false,
+            dialog_select_name: false,
             dialog_selected: 0,
             settings_page: Default::default(),
             files: rustidian::search::FileMatcher::new(Vec::new()),
@@ -2188,6 +2191,7 @@ impl NotesApp {
         self.dialog_selected = 0;
         self.dialog = Some(dialog);
         self.dialog_focus = true;
+        self.dialog_select_name = dialog == Dialog::RenameNote;
     }
 
     fn dialog_shortcut(&mut self, ctx: &egui::Context, key: Key, dialog: Dialog) {
@@ -6546,6 +6550,29 @@ impl NotesApp {
                     ctx.request_repaint();
                 }
             }
+            // Rename opens with only the name selected. Repeated while the focus settles (a
+            // field without it drops its selection), never over something typed.
+            if self.dialog_select_name && dialog == Dialog::RenameNote && input.has_focus() {
+                if !input.changed() {
+                    let folder = self.vault.as_ref().is_some_and(|vault| {
+                        self.dialog_path
+                            .as_ref()
+                            .is_some_and(|path| vault.folders.contains(path))
+                    });
+                    let name = rustidian::paths::rename_selection(&self.dialog_input, folder);
+                    let mut state =
+                        egui::widgets::text_edit::TextEditState::load(ui.ctx(), input_id)
+                            .unwrap_or_default();
+                    state
+                        .cursor
+                        .set_char_range(Some(egui::text::CCursorRange::two(
+                            egui::text::CCursor::new(name.start),
+                            egui::text::CCursor::new(name.end),
+                        )));
+                    state.store(ui.ctx(), input_id);
+                }
+                self.dialog_select_name = !input.changed() && self.dialog_focus;
+            }
             if dialog != Dialog::TrashNote {
                 crate::ui_probe::record(ui.ctx(), "dialog-input", input.rect);
             }
@@ -6787,7 +6814,13 @@ impl NotesApp {
                         crate::ui_probe::record(ui.ctx(), "trash-dont-ask", response.rect);
                     }
                     if dialog == Dialog::RenameNote {
-                        ui.label("Os links serão atualizados. Digite um novo caminho dentro deste cofre.");
+                        ui.label(if self.always_update_links {
+                            "Os links serão atualizados. Digite um novo caminho dentro deste cofre."
+                        } else {
+                            rustidian::i18n::t(
+                                "Type a new path inside this vault. If links are affected, you choose whether to update them.",
+                            )
+                        });
                     }
                     if dialog == Dialog::OpenVault {
                         ui.label(
@@ -7502,6 +7535,9 @@ impl NotesApp {
                 return false;
             }
             let released = self.release_watches(std::slice::from_ref(&source));
+            // With "update links automatically" off, the rewrites wait here for the answer.
+            let automatic = self.always_update_links;
+            let mut ask_links = None;
             let result = if dialog == Dialog::RenameNote {
                 let mut target = PathBuf::from(&input);
                 if target.extension().is_none()
@@ -7521,7 +7557,20 @@ impl NotesApp {
                     .ok_or_else(|| "Abra um cofre primeiro.".to_owned())
                     .and_then(|vault| {
                         let plan = vault.plan_rename(&source, &target)?;
-                        vault.rename_note(plan).map(Some)
+                        let mut updates = vault.begin_rename(plan)?;
+                        if !automatic {
+                            vault.retain_broken_links(&mut updates);
+                            if updates.counts().0 > 0 {
+                                let renamed = rustidian::operations::RenameOutcome {
+                                    path: updates.path().to_owned(),
+                                    updated_notes: 0,
+                                    warnings: Vec::new(),
+                                };
+                                ask_links = Some(updates);
+                                return Ok(Some(renamed));
+                            }
+                        }
+                        Ok(Some(vault.finish_link_updates(updates)))
                     })
             } else {
                 let in_vault = self.sync_trash_in_vault();
@@ -7565,6 +7614,10 @@ impl NotesApp {
                             outcome.warnings.join("; ")
                         ))
                     };
+                    // The same "update links?" confirmation a move asks.
+                    if let Some(updates) = ask_links {
+                        self.file_move.moved(Some(updates));
+                    }
                 }
                 Ok(None) => {
                     if self.dialog_skip_trash {
