@@ -36,6 +36,14 @@ impl LinkUpdates {
         &self.path
     }
 
+    /// As notas que serão reescritas.
+    pub fn notes(&self) -> Vec<PathBuf> {
+        self.rewrites
+            .iter()
+            .map(|rewrite| rewrite.document.path.clone())
+            .collect()
+    }
+
     pub fn counts(&self) -> (usize, usize) {
         (
             self.rewrites
@@ -56,7 +64,24 @@ pub struct RenamePlan {
     rewrites: Vec<Rewrite>,
 }
 
-#[derive(PartialEq, Eq)]
+impl RenamePlan {
+    /// As notas cujos links o plano vai reescrever, pelos caminhos de antes do renomear.
+    pub fn affected(&self) -> Vec<PathBuf> {
+        self.rewrites
+            .iter()
+            .map(|rewrite| rewrite.document.path.clone())
+            .collect()
+    }
+}
+
+/// O que as conferências de um renomear já viram da origem.
+struct CheckedMove {
+    kind: MoveKind,
+    original: PathBuf,
+    metadata: std::fs::Metadata,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum MoveKind {
     Note,
     Image,
@@ -170,6 +195,7 @@ impl Projection {
 impl Vault {
     #[cfg(target_os = "linux")]
     pub fn duplicate_folder(&mut self, from: &Path) -> Result<PathBuf> {
+        self.check_hold(from, true)?;
         if from.as_os_str().is_empty() || !self.folders.iter().any(|path| path == from) {
             return Err("Escolha uma pasta existente dentro deste cofre.".into());
         }
@@ -491,6 +517,7 @@ impl Vault {
     }
 
     pub fn create_folder(&mut self, relative: &Path) -> Result<()> {
+        self.check_hold(relative, true)?;
         let absolute = self.folder_path(relative)?;
         std::fs::create_dir(&absolute)
             .map_err(|error| format!("Não foi possível criar a pasta: {error}"))?;
@@ -637,7 +664,13 @@ impl Vault {
         self.plan_entry_move(from, to, true)
     }
 
-    fn plan_entry_move(&self, from: &Path, to: &Path, links: bool) -> Result<RenamePlan> {
+    /// Só as conferências baratas de um renomear (nomes, origem e destino), sem ler as notas: o
+    /// diálogo mostra o erro na hora, e o plano dos links fica para a thread.
+    pub fn check_rename(&self, from: &Path, to: &Path) -> Result<()> {
+        self.check_entry_move(from, to).map(|_| ())
+    }
+
+    fn check_entry_move(&self, from: &Path, to: &Path) -> Result<CheckedMove> {
         if from == to {
             return Err("Escolha outro nome.".into());
         }
@@ -686,6 +719,35 @@ impl Vault {
         {
             return Err("Escolha um arquivo ou uma pasta existente dentro deste cofre.".into());
         }
+        let destination = if folder {
+            self.folder_path(to)?
+        } else if attachment {
+            self.safe_file_path(to, false)?
+        } else {
+            self.safe_path(to, false)?
+        };
+        if destination
+            .try_exists()
+            .map_err(|error| format!("Não foi possível conferir o destino: {error}"))?
+            && !differs_only_in_case(&original, &destination)
+        {
+            return Err("Já existe um arquivo ou uma pasta neste destino.".into());
+        }
+        Ok(CheckedMove {
+            kind,
+            original,
+            metadata,
+        })
+    }
+
+    fn plan_entry_move(&self, from: &Path, to: &Path, links: bool) -> Result<RenamePlan> {
+        let CheckedMove {
+            kind,
+            original,
+            metadata,
+        } = self.check_entry_move(from, to)?;
+        let folder = kind == MoveKind::Folder;
+        let attachment = self.attachments.iter().any(|path| path == from);
         let entries = if folder {
             folder_entries(&original)?
         } else {
@@ -702,20 +764,6 @@ impl Vault {
         } else {
             vec![self.read(from)?]
         };
-        let destination = if folder {
-            self.folder_path(to)?
-        } else if attachment {
-            self.safe_file_path(to, false)?
-        } else {
-            self.safe_path(to, false)?
-        };
-        if destination
-            .try_exists()
-            .map_err(|error| format!("Não foi possível conferir o destino: {error}"))?
-            && !differs_only_in_case(&original, &destination)
-        {
-            return Err("Já existe um arquivo ou uma pasta neste destino.".into());
-        }
         let rewrites = if links {
             self.plan_link_moves(&[(from.to_owned(), to.to_owned(), folder)], false)?
         } else {
@@ -1007,28 +1055,7 @@ impl Vault {
                 format!("Não foi possível renomear o arquivo ou a pasta: {error}")
             })?;
         }
-        for note in &mut self.notes {
-            note.path = moved_path(&note.path, &plan.from, &plan.to, folder);
-        }
-        if folder {
-            for path in &mut self.folders {
-                *path = moved_path(path, &plan.from, &plan.to, true);
-            }
-            self.folders.sort();
-        } else {
-            self.folders.extend(
-                plan.to
-                    .ancestors()
-                    .skip(1)
-                    .filter(|path| !path.as_os_str().is_empty())
-                    .map(Path::to_owned),
-            );
-            self.folders.sort();
-            self.folders.dedup();
-        }
-        for path in &mut self.attachments {
-            *path = moved_path(path, &plan.from, &plan.to, folder);
-        }
+        self.move_in_index(&plan.from, &plan.to, folder);
         self.rebuild_lookup();
         let rewrites = plan
             .rewrites
@@ -1046,7 +1073,64 @@ impl Vault {
         })
     }
 
+    /// Os caminhos do índice depois de `from` virar `to`; quem chama refaz a busca por caminho.
+    fn move_in_index(&mut self, from: &Path, to: &Path, folder: bool) {
+        for note in &mut self.notes {
+            note.path = moved_path(&note.path, from, to, folder);
+        }
+        if folder {
+            for path in &mut self.folders {
+                *path = moved_path(path, from, to, true);
+            }
+            self.folders.sort();
+        } else {
+            self.folders.extend(
+                to.ancestors()
+                    .skip(1)
+                    .filter(|path| !path.as_os_str().is_empty())
+                    .map(Path::to_owned),
+            );
+            self.folders.sort();
+            self.folders.dedup();
+        }
+        for path in &mut self.attachments {
+            *path = moved_path(path, from, to, folder);
+        }
+    }
+
+    /// Traz para este índice o que outra cópia do cofre (`done`) fez no disco, no renomear em
+    /// segundo plano: `from` virou `to`, e as notas `rewritten` têm texto novo. O resto do índice,
+    /// que pode ter mudado nesse meio-tempo, fica como está.
+    pub fn adopt_rename(&mut self, from: &Path, to: &Path, done: &Vault, rewritten: &[PathBuf]) {
+        if from != to {
+            let folder = done.folders.iter().any(|path| path == to);
+            self.move_in_index(from, to, folder);
+        }
+        let texts: HashMap<&Path, _> = rewritten
+            .iter()
+            .filter_map(|path| done.note(path))
+            .map(|note| (note.path.as_path(), note))
+            .collect();
+        for note in &mut self.notes {
+            if let Some(new) = texts.get(note.path.as_path()) {
+                *note = (*new).clone();
+            }
+        }
+        self.notes
+            .sort_by_key(|note| note.path.to_string_lossy().to_lowercase());
+        self.rebuild_lookup();
+    }
+
     pub fn finish_link_updates(&mut self, updates: LinkUpdates) -> RenameOutcome {
+        self.finish_link_updates_with(updates, |_, _| {})
+    }
+
+    /// Como `finish_link_updates`, avisando `progress(feitas, total)` antes de cada nota.
+    pub fn finish_link_updates_with(
+        &mut self,
+        updates: LinkUpdates,
+        mut progress: impl FnMut(usize, usize),
+    ) -> RenameOutcome {
         let mut outcome = RenameOutcome {
             path: updates.path,
             updated_notes: 0,
@@ -1058,7 +1142,9 @@ impl Vault {
                 .push("Nenhum link foi atualizado: este movimento pertence a outro cofre.".into());
             return outcome;
         }
-        for mut rewrite in updates.rewrites {
+        let total = updates.rewrites.len();
+        for (done, mut rewrite) in updates.rewrites.into_iter().enumerate() {
+            progress(done, total);
             for change in rewrite.changes.into_iter().rev() {
                 rewrite
                     .document

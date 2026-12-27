@@ -1853,6 +1853,11 @@ fn show_note_editor(
     if body.width() < 20.0 || body.height() < 20.0 || node.is_collapsed() {
         return false;
     }
+    if notes.read_only(Path::new(&file)) {
+        state.section_edit = None;
+        outcome.error = Some(rustidian::i18n::t("Wait: links are still being updated.").to_owned());
+        return false;
+    }
     let tab = match notes.edit_target(Path::new(&file)) {
         Ok(tab) => tab,
         Err(message) => {

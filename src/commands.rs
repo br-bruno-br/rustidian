@@ -114,6 +114,9 @@ pub const INSERT_TABLE: &str = "Tables: Insert table";
 pub const TABLE_FROM_SELECTION: &str = "Tables: Convert selection to table";
 pub const FORMAT_TABLE: &str = "Tables: Align the table at the cursor";
 pub const FORMAT_ALL_TABLES: &str = "Tables: Align all tables in the note";
+/// U27B G1: o cursor vai para o título anterior ou seguinte. Sem atalho: a paleta basta.
+pub const PREVIOUS_HEADING: &str = "Go to previous heading";
+pub const NEXT_HEADING: &str = "Go to next heading";
 
 pub struct Command {
     pub name: &'static str,
@@ -367,6 +370,16 @@ pub const ALL: &[Command] = &[
     },
     Command {
         name: FORMAT_ALL_TABLES,
+        shortcut: "",
+        scope: Scope::Editor,
+    },
+    Command {
+        name: PREVIOUS_HEADING,
+        shortcut: "",
+        scope: Scope::Editor,
+    },
+    Command {
+        name: NEXT_HEADING,
         shortcut: "",
         scope: Scope::Editor,
     },
@@ -775,6 +788,7 @@ pub fn label(name: &str) -> &str {
         "Switch appearance" => "Alternar tema claro/escuro",
         "Refresh vault" => "Atualizar cofre",
         "Open settings" => "Abrir configurações",
+        PREVIOUS_HEADING | NEXT_HEADING => crate::i18n::t(name),
         other => other,
     }
 }

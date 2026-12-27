@@ -98,6 +98,14 @@ fn grip(
     Some(response)
 }
 
+/// U27B G1: "Selecionar tabela inteira", nos menus da célula e das alças.
+fn select_whole_button(ui: &mut egui::Ui) -> bool {
+    let label = "Select whole table";
+    let response = ui.button(rustidian::i18n::t(label));
+    crate::ui_probe::record(ui.ctx(), format!("table-action:{label}"), response.rect);
+    response.clicked()
+}
+
 #[derive(Default)]
 pub struct Tables {
     owner: Option<egui::Id>,
@@ -118,6 +126,8 @@ pub struct Tables {
     /// A seleção que a célula retoma quando recebe o foco de volta depois de formatar (no lugar
     /// do "selecionar tudo" da navegação): o trecho já formatado.
     reselect: Option<(CellKey, Range<usize>)>,
+    /// U27B G1: a tabela pedida no menu, em caracteres da nota, até o editor poder recebê-la.
+    select_all: Option<Range<usize>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -615,7 +625,22 @@ impl Tables {
             self.selection = None;
             self.deferred.clear();
             self.draft = None;
+            self.select_all = None;
             return;
+        }
+        // O foco sai da célula para o editor da nota, que passa a mostrar a tabela em Markdown.
+        if let Some(range) = &self.select_all {
+            ui.memory_mut(|memory| memory.request_focus(id));
+            if ui.memory(|memory| memory.owns_ime_events(id)) {
+                let mut state = TextEditState::load(ui.ctx(), id).unwrap_or_default();
+                state.cursor.set_char_range(Some(CCursorRange::two(
+                    CCursor::new(range.start),
+                    CCursor::new(range.end),
+                )));
+                state.store(ui.ctx(), id);
+                self.select_all = None;
+            }
+            ui.ctx().request_repaint();
         }
         if let Some(key) = self.focus {
             ui.memory_mut(|memory| memory.request_focus(cell_id(id, key)));
@@ -774,6 +799,7 @@ impl Tables {
             self.selection_keys(ui, tab);
         }
         let mut clear_selection = false;
+        let mut select_table = None;
         let mut table_areas = Vec::new();
         for (placement, origin) in placements.iter().zip(origins) {
             let table = placement.ordinal;
@@ -1257,6 +1283,11 @@ impl Tables {
                                         }
                                         ui.separator();
                                     }
+                                    if select_whole_button(ui) {
+                                        select_table = Some(table);
+                                        ui.close();
+                                    }
+                                    ui.separator();
                                     let mut action =
                                         |ui: &mut egui::Ui,
                                          label: &str,
@@ -1679,6 +1710,11 @@ impl Tables {
                                         Some(Action::RemoveRows(chosen_rows.clone())),
                                     );
                                 }
+                                ui.separator();
+                                if select_whole_button(ui) {
+                                    select_table = Some(table);
+                                    ui.close();
+                                }
                             });
                         }
                         crate::table_layout::handles(
@@ -1761,6 +1797,20 @@ impl Tables {
                 row.min(model.rows.len() - 1),
                 column.min(model.alignments.len() - 1),
             ));
+        }
+        if let Some(table) = select_table
+            && let Some(model) = rustidian::editor::Markdown::parse(&tab.document.text)
+                .tables
+                .get(table)
+        {
+            let text = &tab.document.text;
+            let source = text[model.range.clone()].trim_end_matches(['\r', '\n']);
+            let start = text[..model.range.start].chars().count();
+            self.select_all = Some(start..start + source.chars().count());
+            self.focus = None;
+            self.selection = None;
+            self.drag = None;
+            ui.ctx().request_repaint();
         }
         if let Some(((table, row, column), direction)) = navigation {
             let columns = self.views[table].model.alignments.len();
