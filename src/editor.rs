@@ -191,12 +191,15 @@ pub fn link_completion(text: &str, caret: usize) -> Option<LinkCompletion> {
     {
         return None;
     }
+    // Completing in the middle of a closed link replaces it up to its `]]` on this line.
+    // A `[[` before that `]]` means it closes another link.
+    let rest = &text[caret..];
+    let rest = &rest[..rest.find('\n').unwrap_or(rest.len())];
     let end = caret
-        + if text[caret..].starts_with("]]") {
-            2
-        } else {
-            0
-        };
+        + rest
+            .find("]]")
+            .filter(|&close| !rest[..close].contains("[["))
+            .map_or(0, |close| close + 2);
     Some(LinkCompletion {
         query: query.into(),
         range: start..end,
@@ -204,14 +207,32 @@ pub fn link_completion(text: &str, caret: usize) -> Option<LinkCompletion> {
 }
 
 pub fn complete_link(text: &mut String, completion: &LinkCompletion, target: &str) -> usize {
-    if text
+    let Some(source) = text
         .get(completion.range.clone())
-        .is_none_or(|source| !source.starts_with("[["))
-    {
+        .filter(|source| source.starts_with("[["))
+    else {
         return text.chars().count();
-    }
+    };
     let prefix = text[..completion.range.start].chars().count();
-    let replacement = format!("[[{target}]]");
+    // The `#heading` and `|alias` the link already had stay.
+    let heading_chosen = target.contains('#') || completion.query.contains('#');
+    let kept = source
+        .strip_suffix("]]")
+        .and_then(|link| {
+            let link = &link[2..];
+            let mut from = if heading_chosen {
+                link.find('|')?
+            } else {
+                link.find(['#', '|'])?
+            };
+            // In a table cell the alias pipe is written `\|`.
+            if link[..from].ends_with('\\') {
+                from -= 1;
+            }
+            Some(&link[from..])
+        })
+        .unwrap_or("");
+    let replacement = format!("[[{target}{kept}]]");
     let caret = prefix + replacement.chars().count();
     text.replace_range(completion.range.clone(), &replacement);
     caret
@@ -965,7 +986,7 @@ pub fn markdown_enter(text: &mut String, selection: Range<usize>) -> Option<Rang
         return None;
     }
     if line[prefix_end..].trim().is_empty() {
-        let remaining = if marker.is_some() {
+        let mut remaining = if marker.is_some() {
             format!("{indent}{quote}")
         } else {
             format!(
@@ -976,7 +997,28 @@ pub fn markdown_enter(text: &mut String, selection: Range<usize>) -> Option<Rang
                     .unwrap_or("")
             )
         };
-        let cursor = text[..line_start].chars().count() + remaining.chars().count();
+        let mut cursor = text[..line_start].chars().count() + remaining.chars().count();
+        // Leaving a quote needs a blank line after it: the line right below a quote still
+        // belongs to it (lazy continuation).
+        let left_quote = marker.is_none()
+            && !remaining.contains('>')
+            && text[..line_start]
+                .lines()
+                .next_back()
+                .is_some_and(|previous| previous.trim_start().starts_with('>'));
+        if left_quote {
+            let newline = if text[..line_start].ends_with("\r\n") {
+                "\r\n"
+            } else {
+                "\n"
+            };
+            cursor += newline.len();
+            remaining.insert_str(0, newline);
+        }
+        // The `\r` of a CRLF line stays where it was.
+        if line.ends_with('\r') {
+            remaining.push('\r');
+        }
         text.replace_range(line_start..line_end, &remaining);
         return Some(cursor..cursor);
     }
@@ -1122,9 +1164,28 @@ fn touched_lines(text: &str, start: usize, end: usize) -> (usize, usize) {
     (first, last)
 }
 
+/// As linhas de `text` separadas em conteúdo e fim de linha (`\r\n`, `\n` ou nada), com a linha
+/// vazia que vem depois da quebra final.
+fn content_and_ending(text: &str) -> Vec<(&str, &str)> {
+    let mut lines: Vec<_> = text
+        .split_inclusive('\n')
+        .map(|line| {
+            let content = line
+                .strip_suffix('\n')
+                .map_or(line, |rest| rest.strip_suffix('\r').unwrap_or(rest));
+            (content, &line[content.len()..])
+        })
+        .collect();
+    if text.is_empty() || text.ends_with('\n') {
+        lines.push(("", ""));
+    }
+    lines
+}
+
 /// Alt+↑/↓: troca as linhas que a seleção toca com a linha de cima ou de baixo, e a seleção vai
-/// junto. Nada muda (e volta `None`) na primeira linha para cima ou na última para baixo.
-/// Seleções em caracteres, como no editor.
+/// junto. Só o conteúdo das linhas muda de lugar: cada fim de linha (CRLF, LF ou a falta dele na
+/// última) fica onde estava. Nada muda (e volta `None`) na primeira linha para cima ou na última
+/// para baixo. Seleções em caracteres, como no editor.
 pub fn move_lines(text: &mut String, selection: Range<usize>, up: bool) -> Option<Range<usize>> {
     let (start, end) = (
         char_byte(text, selection.start)?,
@@ -1134,34 +1195,63 @@ pub fn move_lines(text: &mut String, selection: Range<usize>, up: bool) -> Optio
         return None;
     }
     let (first, last) = touched_lines(text, start, end);
-    let block = text[first..last].to_owned();
-    if up {
-        if first == 0 {
-            return None;
-        }
-        let above = text[..first - 1].rfind('\n').map_or(0, |index| index + 1);
-        let previous = text[above..first - 1].to_owned();
-        text.replace_range(above..last, &format!("{block}\n{previous}"));
-        let shift = previous.chars().count() + 1;
-        Some(selection.start - shift..selection.end - shift)
+    let line_of = |byte: usize| text[..byte].matches('\n').count();
+    let (top, bottom) = (line_of(first), line_of(last));
+    let lines = content_and_ending(text);
+    // A linha vazia depois da quebra final não conta: mover para ela tiraria o fim de linha
+    // do arquivo.
+    let written = lines.len() - usize::from(text.is_empty() || text.ends_with('\n'));
+    let (from, to) = if up {
+        (top.checked_sub(1)?, bottom)
+    } else if bottom + 1 < written {
+        (top, bottom + 1)
     } else {
-        // A linha vazia depois da quebra final não conta: mover para ela tiraria o fim de linha
-        // do arquivo.
-        if last == text.len() || last + 1 == text.len() {
-            return None;
-        }
-        let below = text[last + 1..]
-            .find('\n')
-            .map_or(text.len(), |index| last + 1 + index);
-        let next = text[last + 1..below].to_owned();
-        text.replace_range(first..below, &format!("{next}\n{block}"));
-        let shift = next.chars().count() + 1;
-        Some(selection.start + shift..selection.end + shift)
+        return None;
+    };
+    let mut order: Vec<usize> = (from..=to).collect();
+    if up {
+        order.rotate_left(1);
+    } else {
+        order.rotate_right(1);
     }
+    // O começo (em caracteres) de cada linha, antes e depois da troca.
+    let mut old_starts = Vec::with_capacity(lines.len());
+    let mut at = 0;
+    for (content, ending) in &lines {
+        old_starts.push(at);
+        at += content.chars().count() + ending.len();
+    }
+    let mut new_starts = old_starts.clone();
+    let mut at = old_starts[from];
+    let mut rebuilt = String::new();
+    for (slot, &source) in (from..=to).zip(&order) {
+        new_starts[source] = at;
+        at += lines[source].0.chars().count() + lines[slot].1.len();
+        rebuilt.push_str(lines[source].0);
+        rebuilt.push_str(lines[slot].1);
+    }
+    // Um ponto anda o mesmo tanto que a sua linha; o que está no começo da linha logo depois do
+    // bloco anda com a última linha dele.
+    let moved = |character: usize, byte: usize| {
+        let line = line_of(byte).clamp(top, bottom);
+        character + new_starts[line] - old_starts[line]
+    };
+    let result = moved(selection.start, start)..moved(selection.end, end);
+    let bytes_from: usize = lines[..from]
+        .iter()
+        .map(|(content, ending)| content.len() + ending.len())
+        .sum();
+    let length: usize = lines[from..=to]
+        .iter()
+        .map(|(content, ending)| content.len() + ending.len())
+        .sum();
+    text.replace_range(bytes_from..bytes_from + length, &rebuilt);
+    Some(result)
 }
 
-/// Shift+Alt+↑/↓: copia as linhas que a seleção toca logo abaixo delas. Para baixo a seleção vai
-/// para a cópia; para cima fica na de cima (que passa a ser a cópia), como no VS Code.
+/// Shift+Alt+↑/↓: copia as linhas que a seleção toca logo abaixo delas, com o mesmo fim de linha
+/// do arquivo. Para baixo a seleção vai para a cópia; para cima fica na de cima (que passa a ser
+/// a cópia), como no VS Code.
 pub fn duplicate_lines(
     text: &mut String,
     selection: Range<usize>,
@@ -1175,10 +1265,17 @@ pub fn duplicate_lines(
         return None;
     }
     let (first, last) = touched_lines(text, start, end);
-    let block = text[first..last].to_owned();
-    text.insert_str(last, &format!("\n{block}"));
+    let carriage = last < text.len() && text[first..last].ends_with('\r');
+    let content_end = last - usize::from(carriage);
+    let newline = if carriage || last == text.len() && text.contains("\r\n") {
+        "\r\n"
+    } else {
+        "\n"
+    };
+    let block = text[first..content_end].to_owned();
+    text.insert_str(content_end, &format!("{newline}{block}"));
     if down {
-        let shift = block.chars().count() + 1;
+        let shift = block.chars().count() + newline.len();
         Some(selection.start + shift..selection.end + shift)
     } else {
         Some(selection)
@@ -2582,6 +2679,69 @@ mod line_tests {
             run("1\n2\n", 0..3, down),
             ("1\n2\n1\n2\n".into(), Some(4..7))
         );
+    }
+
+    #[test]
+    fn mover_e_duplicar_linha_deixam_o_fim_de_linha_no_lugar() {
+        let up = |t: &mut String, s| move_lines(t, s, true);
+        let down = |t: &mut String, s| move_lines(t, s, false);
+        let copy = |t: &mut String, s| duplicate_lines(t, s, true);
+        // A última linha não tem quebra: o CRLF continua entre as duas.
+        assert_eq!(run("a\r\nb", 3..3, up), ("b\r\na".into(), Some(0..0)));
+        assert_eq!(run("a\r\nb", 0..0, down), ("b\r\na".into(), Some(3..3)));
+        assert_eq!(
+            run("um\r\ndois\r\ntres", 4..8, down),
+            ("um\r\ntres\r\ndois".into(), Some(10..14))
+        );
+        assert_eq!(
+            run("a\r\nb", 3..3, copy),
+            ("a\r\nb\r\nb".into(), Some(6..6))
+        );
+        assert_eq!(
+            run("a\r\nb\r\n", 0..0, copy),
+            ("a\r\na\r\nb\r\n".into(), Some(3..3))
+        );
+    }
+
+    #[test]
+    fn completar_no_meio_de_um_link_troca_ate_o_fechamento() {
+        for (source, caret, target, expected) in [
+            ("[[Alvo|apelido]] fim", 4, "Outra", "[[Outra|apelido]] fim"),
+            ("[[Alvo#Título]]", 4, "Outra", "[[Outra#Título]]"),
+            ("[[Alvo#T|a]]", 4, "Outra", "[[Outra#T|a]]"),
+            ("| [[Alvo\\|a]] |", 6, "Outra", "| [[Outra\\|a]] |"),
+            ("[[Alvo]] e [[B]]", 4, "Outra", "[[Outra]] e [[B]]"),
+            // O `]]` é do link seguinte: não é consumido.
+            ("[[Al e [[B]]", 4, "Outra", "[[Outra]] e [[B]]"),
+            // Nem o de outra linha.
+            ("[[Al\nx]]", 4, "Outra", "[[Outra]]\nx]]"),
+            // Quem completa o título escolhe o título.
+            ("[[Nota#Se|a]]", 9, "Nota#Seção", "[[Nota#Seção|a]]"),
+        ] {
+            let mut text = source.to_owned();
+            let completion = link_completion(&text, caret).unwrap();
+            complete_link(&mut text, &completion, target);
+            assert_eq!(text, expected, "{source:?}");
+        }
+    }
+
+    #[test]
+    fn enter_em_citacao_vazia_sai_dela_com_uma_linha_em_branco() {
+        for (source, caret, expected, expected_caret) in [
+            ("> a\n> ", 6, "> a\n\n", 5),
+            ("> a\n> \ntexto", 6, "> a\n\n\ntexto", 5),
+            ("> a\r\n> \r\ntexto", 7, "> a\r\n\r\n\r\ntexto", 7),
+            // Um nível por vez: a citação de dentro só desce um.
+            ("> > a\n> > ", 10, "> > a\n> ", 8),
+        ] {
+            let mut text = source.to_owned();
+            let range = markdown_enter(&mut text, caret..caret).unwrap();
+            assert_eq!(
+                (text.as_str(), range),
+                (expected, expected_caret..expected_caret),
+                "{source:?}"
+            );
+        }
     }
 
     #[test]

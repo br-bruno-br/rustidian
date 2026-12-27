@@ -20,6 +20,8 @@ struct Cell {
 struct TableView {
     model: Table,
     cells: Vec<Vec<Cell>>,
+    /// Drawn as a table (not as source) the last time; held while the mouse button is down.
+    rendered: Option<bool>,
 }
 
 struct Draft {
@@ -464,6 +466,7 @@ impl Tables {
                 .iter()
                 .enumerate()
                 .map(|(table, model)| TableView {
+                    rendered: None,
                     model: model.clone(),
                     cells: model
                         .rows
@@ -508,21 +511,40 @@ impl Tables {
                 counted.1
             })
             .collect();
+        // While the button is down no table changes between source and drawn: a selection being
+        // dragged across it would otherwise move the text under the pointer.
+        let held = ui.input(|input| input.pointer.primary_down());
         self.views
-            .iter()
+            .iter_mut()
             .enumerate()
             .filter_map(|(ordinal, view)| {
-                if active_line.is_some_and(|line| {
+                let touched = active_line.is_some_and(|line| {
                     line.start < view.model.range.end && line.end >= view.model.range.start
-                }) {
-                    // A caret entering the table edits its cell in place, as in Obsidian;
-                    // only a selection that reaches into the table shows the Markdown source.
-                    match caret.filter(|byte| view.model.range.contains(byte)) {
-                        Some(byte) => {
-                            let (row, column) = view.model.cell_at(byte);
-                            self.focus.get_or_insert((ordinal, row, column));
-                        }
-                        None => return None,
+                });
+                let inside = caret.filter(|byte| view.model.range.contains(byte));
+                // A caret entering the table edits its cell in place, as in Obsidian;
+                // only a selection that reaches into the table shows the Markdown source.
+                let rendered = view
+                    .rendered
+                    .filter(|_| held)
+                    .unwrap_or(!touched || inside.is_some());
+                view.rendered = Some(rendered);
+                if !rendered {
+                    return None;
+                }
+                if touched && let Some(byte) = inside {
+                    // Right before a table that opens the note the caret is not in it yet: there
+                    // is no line above to stand on. Elsewhere that position is how the arrows
+                    // enter the table from the line above.
+                    let before = byte == view.model.range.start
+                        && (byte == 0
+                            || rustidian::metadata::frontmatter(source)
+                                .ok()
+                                .flatten()
+                                .is_some_and(|properties| properties.range.end == byte));
+                    if !before {
+                        let (row, column) = view.model.cell_at(byte);
+                        self.focus.get_or_insert((ordinal, row, column));
                     }
                 }
                 let start = starts[ordinal];
@@ -1085,10 +1107,30 @@ impl Tables {
                                 if let Some(direction) = nav {
                                     navigation = Some((key, direction));
                                 }
-                                let (shift, pressed) = ui.input(|input| {
-                                    (input.modifiers.shift, input.pointer.primary_pressed())
+                                let (shift, pressed, moved_from) = ui.input(|input| {
+                                    let pointer = &input.pointer;
+                                    (
+                                        input.modifiers.shift,
+                                        pointer.primary_pressed(),
+                                        // Set when the press and a move came in the same frame.
+                                        pointer
+                                            .press_origin()
+                                            .filter(|at| Some(*at) != pointer.interact_pos()),
+                                    )
                                 });
-                                if pressed && response.contains_pointer() {
+                                // The range starts in the cell the button went down on, which
+                                // after a fast drag is no longer the one under the pointer.
+                                let pressed_here = moved_from.map_or_else(
+                                    || response.contains_pointer(),
+                                    |at| {
+                                        let at = ui
+                                            .ctx()
+                                            .layer_transform_from_global(response.layer_id)
+                                            .map_or(at, |from_global| from_global * at);
+                                        response.interact_rect.contains(at)
+                                    },
+                                );
+                                if pressed && pressed_here {
                                     let anchor = self
                                         .selection
                                         .filter(|selection| selection.table == table)
@@ -1745,8 +1787,8 @@ impl Tables {
                     placement.ordinal == table && placement.characters.start == 0
                 }) =>
                 {
-                    // A table at the very start has no line before it, and position 0 is inside
-                    // it (it would reopen the first cell): the arrow does nothing.
+                    // A table at the very start has no line before it: the arrow does nothing and
+                    // the caret stays in the cell.
                     None
                 }
                 3 if placements.iter().any(|placement| {

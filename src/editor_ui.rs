@@ -1154,9 +1154,7 @@ pub fn find_bar(ui: &mut egui::Ui, find: &mut Find, tab: &mut Tab, id: egui::Id)
                 .add_enabled(!matches.is_empty(), egui::Button::new("Substituir tudo"))
                 .clicked()
             {
-                for range in matches.iter().rev() {
-                    replace_chars(&mut tab.document.text, range.clone(), &find.replace);
-                }
+                tab.document.text = replace_every(&tab.document.text, &matches, &find.replace);
                 tab.edited();
             }
         });
@@ -1224,6 +1222,25 @@ fn replace_chars(text: &mut String, range: Range<usize>, replacement: &str) {
         .chain([text.len()])
         .collect();
     text.replace_range(offsets[range.start]..offsets[range.end], replacement);
+}
+
+/// `text` with every range of `matches` (in characters, in order, not overlapping) replaced,
+/// built in one pass: redoing the offsets for each match froze the app on thousands of them.
+fn replace_every(text: &str, matches: &[Range<usize>], replacement: &str) -> String {
+    let offsets: Vec<_> = text
+        .char_indices()
+        .map(|(i, _)| i)
+        .chain([text.len()])
+        .collect();
+    let mut result = String::with_capacity(text.len());
+    let mut copied = 0;
+    for range in matches {
+        result.push_str(&text[copied..offsets[range.start]]);
+        result.push_str(replacement);
+        copied = offsets[range.end];
+    }
+    result.push_str(&text[copied..]);
+    result
 }
 
 /// Make each line the selection touches a heading of `level`, or body text when
@@ -5176,6 +5193,22 @@ fn layout(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn replace_all_rebuilds_ten_thousand_matches_in_one_pass() {
+        let text = "é Casa, ".repeat(10_000);
+        let matches = rustidian::editor::find_matches(&text, "casa");
+        assert_eq!(matches.len(), 10_000);
+        let started = std::time::Instant::now();
+        let replaced = super::replace_every(&text, &matches, "apartamento");
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(10),
+            "uma passada só: {:?}",
+            started.elapsed()
+        );
+        assert_eq!(replaced, "é apartamento, ".repeat(10_000));
+        assert_eq!(super::replace_every("abc", &[], "x"), "abc");
+    }
+
     #[test]
     fn heading_menu_toggles_the_lines_of_the_selection() {
         // (text, selection, level) -> (text, selection), selections in characters.
