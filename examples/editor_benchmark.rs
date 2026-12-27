@@ -13,6 +13,14 @@ mod callout_ui;
 mod code_ui;
 #[cfg(not(test))]
 #[allow(dead_code, unused_imports)]
+#[path = "../src/dataview/ui.rs"]
+mod dataview_ui;
+#[cfg(not(test))]
+#[allow(dead_code, unused_imports)]
+#[path = "../src/video_card.rs"]
+mod video_card;
+#[cfg(not(test))]
+#[allow(dead_code, unused_imports)]
 #[path = "../src/diagrams.rs"]
 mod diagrams;
 #[cfg(not(test))]
