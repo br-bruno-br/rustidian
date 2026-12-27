@@ -142,6 +142,8 @@ struct Passo {
     arquivos: Vec<MudancaDeArquivo>,
     /// Os ids na ordem de pintura antes e depois, quando o gesto mexeu nas camadas.
     ordem: Option<(Vec<String>, Vec<String>)>,
+    /// Id → lugar em `elementos`, para não procurar um a um num gesto com milhares.
+    anotados: HashMap<String, usize>,
 }
 
 impl Passo {
@@ -188,8 +190,17 @@ impl CenaEditavel {
         self.modo
     }
 
-    /// Desloca os elementos (e o texto preso dentro deles). Não mexe em ligações de seta.
+    /// Desloca os elementos, o texto preso dentro deles e, numa moldura, o que está nela. Não
+    /// mexe em ligações de seta.
     pub fn mover(&mut self, ids: &[&str], dx: f64, dy: f64) -> Result<(), ErroEscrita> {
+        let filhos = self.filhos_de_moldura(ids);
+        let mut todos = ids.to_vec();
+        todos.extend(filhos.iter().map(String::as_str));
+        self.mover_sem_filhos(&todos, dx, dy)
+    }
+
+    /// `mover` sem levar o conteúdo das molduras, para quem já move cada um.
+    pub fn mover_sem_filhos(&mut self, ids: &[&str], dx: f64, dy: f64) -> Result<(), ErroEscrita> {
         if !dx.is_finite() || !dy.is_finite() {
             return Err(ErroEscrita::ValorInvalido("deslocamento"));
         }
@@ -281,6 +292,11 @@ impl CenaEditavel {
             if elemento.geo.apagado || elemento.id_temporario {
                 continue;
             }
+            let sem_moldura = elemento
+                .geo
+                .moldura
+                .as_ref()
+                .is_some_and(|m| apagados.contains(m));
             let saiu = |valor: Option<&Value>| {
                 valor
                     .and_then(Value::as_str)
@@ -295,10 +311,13 @@ impl CenaEditavel {
                 .get("boundElements")
                 .and_then(Value::as_array)
                 .is_some_and(|lista| lista.iter().any(|item| saiu(item.get("id"))));
-            if !(inicio || fim || presos) {
+            if !(inicio || fim || presos || sem_moldura) {
                 continue;
             }
             self.mudar(posicao, |bruto| {
+                if sem_moldura {
+                    bruto.insert("frameId".to_owned(), Value::Null);
+                }
                 if inicio {
                     bruto.insert("startBinding".to_owned(), Value::Null);
                 }
@@ -382,6 +401,9 @@ impl CenaEditavel {
             .map(str::to_owned);
 
         self.desfeitos.clear();
+        self.aberto
+            .anotados
+            .insert(id.clone(), self.aberto.elementos.len());
         self.aberto.elementos.push(Mudanca {
             id: id.clone(),
             antes: None,
@@ -396,7 +418,8 @@ impl CenaEditavel {
             versao_lida: 0,
             bruto,
         });
-        self.reindexar();
+        let posicao = self.cena.elementos.len() - 1;
+        self.cena.por_id.entry(id.clone()).or_insert(posicao);
         self.cena.revisao += 1;
         Ok(id)
     }
@@ -646,7 +669,10 @@ impl CenaEditavel {
         if !dx.is_finite() || !dy.is_finite() {
             return Err(ErroEscrita::ValorInvalido("deslocamento"));
         }
-        let mut posicoes = self.com_textos_presos(ids)?;
+        let filhos = self.filhos_de_moldura(ids);
+        let mut todos = ids.to_vec();
+        todos.extend(filhos.iter().map(String::as_str));
+        let mut posicoes = self.com_textos_presos(&todos)?;
         posicoes.sort_unstable();
         let originais: Vec<Original> = posicoes
             .iter()
@@ -774,6 +800,7 @@ impl CenaEditavel {
                 })
                 .collect();
             let container = mapear(bruto.get("containerId"));
+            let moldura = mapear(bruto.get("frameId"));
             let ligar = |chave: &str| {
                 let ligacao = bruto.get(chave)?.as_object()?;
                 let id = mapear(ligacao.get("elementId"))?;
@@ -796,6 +823,10 @@ impl CenaEditavel {
                         "containerId".to_owned(),
                         container.map_or(Value::Null, Value::String),
                     );
+                }
+                // A cópia de uma moldura leva as cópias do conteúdo.
+                if let Some(moldura) = moldura {
+                    novo.insert("frameId".to_owned(), Value::String(moldura));
                 }
                 for (chave, valor) in [("startBinding", inicio), ("endBinding", fim)] {
                     if novo.contains_key(chave) {
@@ -872,11 +903,34 @@ impl CenaEditavel {
     // Setas presas e rótulos
     // -----------------------------------------------------------------------------------------
 
+    /// Se o gesto em andamento mudou o lugar, o tamanho, o caminho ou as ligações de `id`.
+    fn alterado(&self, id: &str) -> bool {
+        let Some(&n) = self.aberto.anotados.get(id) else {
+            return false;
+        };
+        let Some(antes) = &self.aberto.elementos[n].antes else {
+            return true;
+        };
+        let Some(agora) = self.cena.elemento(id) else {
+            return true;
+        };
+        let antigo = Geometria::de_bruto(&antes.bruto);
+        !mesmo_lugar(&antigo, &agora.geo)
+            || antigo.ligacao_inicio != agora.geo.ligacao_inicio
+            || antigo.ligacao_fim != agora.geo.ligacao_fim
+    }
+
     /// Depois de mexer nas formas ou linhas `ids`: as setas presas nelas refazem as pontas presas
-    /// (por `focus` e `gap`) e os rótulos voltam para o meio do caminho. Seta de cotovelo não é
-    /// recalculada.
+    /// (por `focus` e `gap`) e os rótulos voltam para o meio do caminho. Só conta o que o gesto
+    /// mudou de fato: ir e voltar não mexe em seta nenhuma. Seta de cotovelo não é recalculada.
     pub fn acompanhar(&mut self, ids: &[&str]) -> Result<(), ErroEscrita> {
-        let pedidos: HashSet<&str> = ids.iter().copied().collect();
+        let filhos = self.filhos_de_moldura(ids);
+        let pedidos: HashSet<&str> = ids
+            .iter()
+            .copied()
+            .chain(filhos.iter().map(String::as_str))
+            .filter(|id| self.alterado(id))
+            .collect();
         let alvos: Vec<usize> = self
             .cena
             .elementos
@@ -1097,6 +1151,9 @@ impl CenaEditavel {
         if let Some(link) = self.cena.links_md.remove(id) {
             self.cena.links_md.insert(novo.clone(), link);
         }
+        self.aberto
+            .anotados
+            .insert(novo.clone(), self.aberto.elementos.len());
         self.aberto.elementos.push(Mudanca {
             id: novo.clone(),
             antes: None,
@@ -1183,9 +1240,18 @@ impl CenaEditavel {
 
     /// As linhas entre `ids` que se moveram soltam as pontas presas em quem ficou parado.
     pub fn soltar_pontas(&mut self, ids: &[&str]) -> Result<(), ErroEscrita> {
-        let pedidos: HashSet<&str> = ids.iter().copied().collect();
+        let filhos = self.filhos_de_moldura(ids);
+        let pedidos: HashSet<&str> = ids
+            .iter()
+            .copied()
+            .chain(filhos.iter().map(String::as_str))
+            .collect();
         for &id in ids {
             let posicao = self.posicao(id)?;
+            // Só a seta que andou se solta.
+            if !self.alterado(id) {
+                continue;
+            }
             let g = &self.cena.elementos[posicao].geo;
             if !matches!(g.tipo, Tipo::Linha | Tipo::Seta) {
                 continue;
@@ -1450,6 +1516,7 @@ impl CenaEditavel {
 
     /// Fecha o gesto: vira um passo do desfazer. `false` se nada mudou.
     pub fn concluir_passo(&mut self) -> bool {
+        self.ajustar_molduras();
         let mut passo = std::mem::take(&mut self.aberto);
         for mudanca in &mut passo.elementos {
             mudanca.depois = self.cena.por_id.get(&mudanca.id).map(|&p| self.estado(p));
@@ -1513,13 +1580,107 @@ impl CenaEditavel {
         Ok(posicao)
     }
 
+    /// Os ids do que está dentro das molduras entre `ids` (sem repetir os pedidos).
+    fn filhos_de_moldura(&self, ids: &[&str]) -> Vec<String> {
+        let molduras: HashSet<&str> = ids
+            .iter()
+            .filter(|id| self.cena.elemento(id).is_some_and(|e| e_moldura(&e.geo)))
+            .copied()
+            .collect();
+        if molduras.is_empty() {
+            return Vec::new();
+        }
+        let pedidos: HashSet<&str> = ids.iter().copied().collect();
+        self.cena
+            .vivos()
+            .filter(|e| {
+                !e.id_temporario
+                    && !pedidos.contains(e.id.as_str())
+                    && e.geo
+                        .moldura
+                        .as_deref()
+                        .is_some_and(|m| molduras.contains(m))
+            })
+            .map(|e| e.id.clone())
+            .collect()
+    }
+
+    /// Quem o gesto moveu passa a ser da moldura que contém o seu centro, ou de nenhuma. O texto
+    /// preso segue a forma.
+    fn ajustar_molduras(&mut self) {
+        let molduras: Vec<(String, Geometria)> = self
+            .cena
+            .vivos()
+            .filter(|e| !e.id_temporario && e_moldura(&e.geo))
+            .map(|e| (e.id.clone(), e.geo.clone()))
+            .collect();
+        if molduras.is_empty() {
+            return;
+        }
+        let dentro = |g: &Geometria, ponto: Ponto| {
+            ponto[0] >= g.x
+                && ponto[0] <= g.x + g.largura
+                && ponto[1] >= g.y
+                && ponto[1] <= g.y + g.altura
+        };
+        let mut movidos: Vec<usize> = self
+            .aberto
+            .elementos
+            .iter()
+            .filter(|m| {
+                let Some(agora) = self.cena.elemento(&m.id) else {
+                    return false;
+                };
+                !agora.geo.apagado
+                    && !e_moldura(&agora.geo)
+                    && m.antes
+                        .as_ref()
+                        .is_none_or(|a| !mesmo_lugar(&Geometria::de_bruto(&a.bruto), &agora.geo))
+            })
+            .filter_map(|m| self.cena.por_id.get(&m.id).copied())
+            .collect();
+        // As formas antes dos textos presos nelas.
+        movidos.sort_by_key(|&p| self.cena.elementos[p].geo.container.is_some());
+        for posicao in movidos {
+            let g = &self.cena.elementos[posicao].geo;
+            let forma = g.container.as_deref().and_then(|c| self.cena.elemento(c));
+            let nova = match forma {
+                Some(forma) => forma.geo.moldura.clone(),
+                None => {
+                    let centro = centro_de(g);
+                    let atual = g.moldura.as_ref().filter(|atual| {
+                        molduras
+                            .iter()
+                            .any(|(id, m)| id == *atual && dentro(m, centro))
+                    });
+                    atual.cloned().or_else(|| {
+                        molduras
+                            .iter()
+                            .rev()
+                            .find(|(_, m)| dentro(m, centro))
+                            .map(|(id, _)| id.clone())
+                    })
+                }
+            };
+            if nova != g.moldura {
+                self.mudar(posicao, |bruto| {
+                    bruto.insert(
+                        "frameId".to_owned(),
+                        nova.map_or(Value::Null, Value::String),
+                    );
+                });
+            }
+        }
+    }
+
     /// As posições dos elementos pedidos e dos textos presos dentro deles. Confere todos os ids
     /// antes de qualquer mudança.
     fn com_textos_presos(&self, ids: &[&str]) -> Result<Vec<usize>, ErroEscrita> {
         let mut posicoes = Vec::with_capacity(ids.len());
+        let mut vistas = HashSet::with_capacity(ids.len());
         for id in ids {
             let posicao = self.posicao(id)?;
-            if !posicoes.contains(&posicao) {
+            if vistas.insert(posicao) {
                 posicoes.push(posicao);
             }
         }
@@ -1533,7 +1694,7 @@ impl CenaEditavel {
             .iter()
             .enumerate()
             .filter(|(p, e)| {
-                !posicoes.contains(p)
+                !vistas.contains(p)
                     && !e.geo.apagado
                     && !e.id_temporario
                     && e.geo.tipo == Tipo::Texto
@@ -1562,7 +1723,7 @@ impl CenaEditavel {
     fn anotar(&mut self, posicao: usize) {
         self.desfeitos.clear();
         let id = &self.cena.elementos[posicao].id;
-        if self.aberto.elementos.iter().any(|m| &m.id == id) {
+        if self.aberto.anotados.contains_key(id) {
             return;
         }
         let mudanca = Mudanca {
@@ -1570,6 +1731,9 @@ impl CenaEditavel {
             antes: Some(self.estado(posicao)),
             depois: None,
         };
+        self.aberto
+            .anotados
+            .insert(mudanca.id.clone(), self.aberto.elementos.len());
         self.aberto.elementos.push(mudanca);
     }
 
@@ -1581,18 +1745,71 @@ impl CenaEditavel {
         self.cena.revisao += 1;
     }
 
+    /// Repõe um lado do passo. Os lugares mudam de uma vez só no fim: repor um a um, refazendo o
+    /// índice, custaria o quadrado do número de elementos.
     fn aplicar(&mut self, passo: &Passo, desfazendo: bool) {
         let mut mudancas: Vec<&Mudanca> = passo.elementos.iter().collect();
         if desfazendo {
             mudancas.reverse();
         }
+        let mut tirar: HashSet<&str> = HashSet::new();
+        let mut por: Vec<(&str, &Estado)> = Vec::new();
         for mudanca in mudancas {
+            let id = mudanca.id.as_str();
             let alvo = if desfazendo {
                 &mudanca.antes
             } else {
                 &mudanca.depois
             };
-            self.repor(&mudanca.id, alvo.as_ref());
+            let Some(estado) = alvo else {
+                tirar.insert(id);
+                self.removidos.insert(id.to_owned());
+                self.cena.textos_md.remove(id);
+                self.cena.links_md.remove(id);
+                continue;
+            };
+            self.removidos.remove(id);
+            repor_entrada(&mut self.cena.textos_md, id, estado.texto_md.as_ref());
+            repor_entrada(&mut self.cena.links_md, id, estado.link_md.as_ref());
+            match self.cena.por_id.get(id) {
+                Some(&posicao) => {
+                    let elemento = &mut self.cena.elementos[posicao];
+                    elemento.bruto = estado.bruto.clone();
+                    elemento.reler_geometria();
+                }
+                None => por.push((id, estado)),
+            }
+        }
+        if !tirar.is_empty() || !por.is_empty() {
+            if !tirar.is_empty() {
+                self.cena
+                    .elementos
+                    .retain(|e| !tirar.contains(e.id.as_str()));
+            }
+            if !por.is_empty() {
+                por.sort_by_key(|(_, estado)| estado.posicao);
+                let antigos = std::mem::take(&mut self.cena.elementos);
+                let mut novos = Vec::with_capacity(antigos.len() + por.len());
+                let mut antigos = antigos.into_iter();
+                for (id, estado) in por {
+                    while novos.len() < estado.posicao {
+                        let Some(elemento) = antigos.next() else {
+                            break;
+                        };
+                        novos.push(elemento);
+                    }
+                    novos.push(Elemento {
+                        id: id.to_owned(),
+                        id_temporario: false,
+                        bruto: estado.bruto.clone(),
+                        geo: Geometria::de_bruto(&estado.bruto),
+                        versao_lida: 0,
+                    });
+                }
+                novos.extend(antigos);
+                self.cena.elementos = novos;
+            }
+            self.reindexar();
         }
         for mudanca in &passo.arquivos {
             let alvo = if desfazendo {
@@ -1610,41 +1827,6 @@ impl CenaEditavel {
             }
         }
         self.cena.revisao += 1;
-    }
-
-    fn repor(&mut self, id: &str, estado: Option<&Estado>) {
-        let atual = self.cena.elementos.iter().position(|e| e.id == id);
-        let Some(estado) = estado else {
-            if let Some(posicao) = atual {
-                self.cena.elementos.remove(posicao);
-            }
-            self.removidos.insert(id.to_owned());
-            self.cena.textos_md.remove(id);
-            self.cena.links_md.remove(id);
-            self.reindexar();
-            return;
-        };
-        if let Some(posicao) = atual {
-            let elemento = &mut self.cena.elementos[posicao];
-            elemento.bruto = estado.bruto.clone();
-            elemento.reler_geometria();
-        } else {
-            let posicao = estado.posicao.min(self.cena.elementos.len());
-            self.cena.elementos.insert(
-                posicao,
-                Elemento {
-                    id: id.to_owned(),
-                    id_temporario: false,
-                    bruto: estado.bruto.clone(),
-                    geo: Geometria::de_bruto(&estado.bruto),
-                    versao_lida: 0,
-                },
-            );
-        }
-        self.removidos.remove(id);
-        repor_entrada(&mut self.cena.textos_md, id, estado.texto_md.as_ref());
-        repor_entrada(&mut self.cena.links_md, id, estado.link_md.as_ref());
-        self.reindexar();
     }
 
     fn reindexar(&mut self) {
@@ -1675,6 +1857,42 @@ impl CenaEditavel {
                 return id;
             }
         }
+    }
+}
+
+fn e_moldura(g: &Geometria) -> bool {
+    matches!(g.tipo, Tipo::Moldura | Tipo::MolduraMagica)
+}
+
+/// Mesmo lugar, tamanho, giro e caminho.
+fn mesmo_lugar(a: &Geometria, b: &Geometria) -> bool {
+    let perto = |a: f64, b: f64| (a - b).abs() < 1e-6;
+    perto(a.x, b.x)
+        && perto(a.y, b.y)
+        && perto(a.largura, b.largura)
+        && perto(a.altura, b.altura)
+        && perto(a.angulo, b.angulo)
+        && a.pontos.len() == b.pontos.len()
+        && a.pontos
+            .iter()
+            .zip(&b.pontos)
+            .all(|(p, q)| perto(p.0, q.0) && perto(p.1, q.1))
+}
+
+/// O centro da caixa (numa linha, o da caixa dos pontos).
+fn centro_de(g: &Geometria) -> Ponto {
+    let linear = matches!(g.tipo, Tipo::Linha | Tipo::Seta | Tipo::TracoLivre);
+    let infinito = (f64::INFINITY, f64::NEG_INFINITY);
+    let ((x0, x1), (y0, y1)) = g
+        .pontos
+        .iter()
+        .fold((infinito, infinito), |(h, v), &(px, py)| {
+            ((h.0.min(px), h.1.max(px)), (v.0.min(py), v.1.max(py)))
+        });
+    if linear && x0.is_finite() && y0.is_finite() {
+        [g.x + (x0 + x1) / 2.0, g.y + (y0 + y1) / 2.0]
+    } else {
+        [g.x + g.largura / 2.0, g.y + g.altura / 2.0]
     }
 }
 
@@ -2778,7 +2996,7 @@ fn editar_textos(corpo: &str, trocas: &[(String, Option<String>)]) -> String {
         entradas.retain(|e| &e.id == id);
         if entradas.is_empty() {
             if let Some(cru) = cru {
-                anexar(&mut saida, &format!("{cru} ^{id}"));
+                anexar(&mut saida, &format!("{} ^{id}", secoes::escapar(cru)));
             }
             continue;
         }
@@ -2786,7 +3004,9 @@ fn editar_textos(corpo: &str, trocas: &[(String, Option<String>)]) -> String {
             let antigo = &saida[entrada.cru.clone()];
             let inicio = entrada.cru.start + antigo.len() - antigo.trim_start_matches('\n').len();
             match cru {
-                Some(cru) => saida.replace_range(inicio..entrada.cru.end, cru),
+                Some(cru) => {
+                    saida.replace_range(inicio..entrada.cru.end, &secoes::escapar(cru));
+                }
                 None => saida.replace_range(inicio..entrada.fim, ""),
             }
         }

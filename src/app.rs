@@ -894,6 +894,7 @@ impl NotesApp {
                                 p.is_dir()
                                     || rustidian::assets::is_image(p)
                                     || rustidian::vault::is_text_document(p)
+                                    || rustidian::excalidraw::nome_de_desenho_puro(p)
                                     || p.extension().is_none()
                             })) =>
                     {
@@ -2453,7 +2454,62 @@ impl NotesApp {
         }
     }
 
+    /// Confirma e grava o campo de texto que ficou aberto num desenho. `todos`: também nos que
+    /// estão na tela (salvar, fechar, sair).
+    fn encerrar_desenhos(&mut self, todos: bool) {
+        let (sobras, erros) = self.desenhos.encerrar(&self.ctx, todos);
+        if let Some(erro) = erros.into_iter().last() {
+            self.error = Some(erro);
+        }
+        for sobra in sobras {
+            self.gravar_sobra(sobra);
+        }
+    }
+
+    /// Grava o texto na aba que ainda tem o desenho; se nenhuma tem, direto no cofre. Nunca passa
+    /// por cima de um texto diferente daquele em que a edição foi feita.
+    fn gravar_sobra(&mut self, sobra: rustidian::excalidraw::vista::Sobra) {
+        self.settle_saves();
+        let perdido = || {
+            format!(
+                "{}: {}",
+                rustidian::i18n::t("The drawing changed and the edit was not saved"),
+                sobra.caminho.display()
+            )
+        };
+        if let Some(index) = self
+            .tabs
+            .iter()
+            .position(|tab| tab.document.path == sobra.caminho)
+        {
+            if self.tabs[index].document.text != sobra.antes {
+                self.error = Some(perdido());
+                return;
+            }
+            self.tabs[index].document.text = sobra.depois;
+            self.tabs[index].edited();
+            self.save(index);
+            return;
+        }
+        let Some(vault) = &mut self.vault else {
+            return;
+        };
+        let gravado = vault
+            .open_document(&sobra.caminho)
+            .and_then(|mut documento| {
+                if documento.text != sobra.antes {
+                    return Err(perdido());
+                }
+                documento.text = sobra.depois.clone();
+                vault.save(&mut documento)
+            });
+        if let Err(erro) = gravado {
+            self.error = Some(erro);
+        }
+    }
+
     fn save_all(&mut self) -> bool {
+        self.encerrar_desenhos(true);
         self.settle_saves();
         for index in 0..self.tabs.len() {
             if self.tabs[index].document.dirty() && !self.save(index) {
@@ -2467,6 +2523,14 @@ impl NotesApp {
         if self.tabs[index].pinned {
             self.toggle_pin(index);
             return;
+        }
+        if self.tabs[index].is_drawing_tab() {
+            let id = self.tabs[index].id();
+            self.encerrar_desenhos(true);
+            // O texto que não deu para gravar fica no campo, com o aviso: a aba não fecha.
+            if self.desenhos.campo_aberto(id) {
+                return;
+            }
         }
         if self.tabs[index].document.dirty() && !self.save(index) {
             self.pending = Some(Pending::CloseTab(index));
@@ -2717,6 +2781,7 @@ impl NotesApp {
     fn on_close_request(&mut self, ctx: &egui::Context) {
         let source = crate::window::take_close_source(ctx);
         self.open_picker.cancel();
+        self.encerrar_desenhos(true);
         let dirty = self.dirty();
         if !dirty {
             self.persist_session();
@@ -5373,6 +5438,7 @@ impl NotesApp {
                                 egui::Popup::menu(&more).show(|ui| {
                                     theme::menu_style(ui);
                                     if ui.button("Salvar · Ctrl+S").clicked() {
+                                        self.encerrar_desenhos(true);
                                         self.save(self.active);
                                         ui.close();
                                     }
@@ -8552,6 +8618,7 @@ impl NotesApp {
                 self.show_bookmarks = true;
             }
             "Save note" => {
+                self.encerrar_desenhos(true);
                 self.save(self.active);
                 self.save_cards();
             }
@@ -9553,6 +9620,8 @@ impl eframe::App for NotesApp {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let status_before = self.status.clone();
         self.draw(ui, frame);
+        // O desenho que saiu da tela neste quadro (outra aba, outra nota) fecha o que ficou aberto.
+        self.encerrar_desenhos(false);
         self.status_follows_scope(&status_before);
     }
 }
@@ -9758,18 +9827,24 @@ impl NotesApp {
                     if let Some(document) = self.tabs.get(self.active).map(|tab| &tab.document)
                         && self.view() != View::Graph
                     {
+                        let textos = self
+                            .tabs
+                            .get(self.active)
+                            .filter(|tab| tab.is_drawing_tab())
+                            .and_then(|tab| self.desenhos.textos(tab.id()));
+                        let contado = textos.as_deref().unwrap_or(&document.text);
                         ui.label(
                             RichText::new(format!(
                                 "{}   {}",
                                 rustidian::i18n::contagem(
                                     // Marcas de Markdown sozinhas ("-", "#", "[ ]")
                                     // não são palavras; a regra mora em `word_goal`.
-                                    crate::word_goal::contar_palavras(&document.text),
+                                    crate::word_goal::contar_palavras(contado),
                                     "palavra",
                                     "palavras"
                                 ),
                                 rustidian::i18n::contagem(
-                                    document.text.chars().count(),
+                                    contado.chars().count(),
                                     "caractere",
                                     "caracteres"
                                 )
@@ -10027,6 +10102,7 @@ impl NotesApp {
             && !self.replace.active()
             && ctx.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, Key::S))
         {
+            self.encerrar_desenhos(true);
             self.save(self.active);
             self.save_cards();
         }

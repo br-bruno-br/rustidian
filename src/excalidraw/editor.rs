@@ -9,7 +9,8 @@ use super::cena::{
     Alinhamento, AlinhamentoVertical, Cena, Elemento, EstiloTraco, Geometria, Preenchimento, Tipo,
 };
 use super::desenho::{self, Caixa, Ponto};
-use super::escrita::{CaixaNova, CenaEditavel, ErroEscrita, TextoMedido};
+use super::escrita::{CaixaNova, CenaEditavel, ErroEscrita, TextoMedido, texto_novo};
+use super::icones::{self, Icone};
 use super::secoes::ArquivoEmbutido;
 use super::vista::Camera;
 use super::{ModoTexto, ligacoes};
@@ -21,6 +22,7 @@ use eframe::egui::{
 use janelas::{Biblioteca, CampoDeLink};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
+use std::collections::{HashMap, HashSet};
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
 use std::path::{Path, PathBuf};
 
@@ -63,21 +65,70 @@ pub enum Ferramenta {
 }
 
 /// Ferramenta, nome na barra, tecla (só com o foco no desenho) e nome para o teste de tela.
-const FERRAMENTAS: [(Ferramenta, &str, Key, &str); 9] = [
-    (Ferramenta::Selecao, "Select", Key::V, "desenho-selecao"),
-    (Ferramenta::Laco, "Lasso", Key::Q, "desenho-laco"),
+const FERRAMENTAS: [(Ferramenta, &str, Key, &str, Icone); 9] = [
+    (
+        Ferramenta::Selecao,
+        "Select",
+        Key::V,
+        "desenho-selecao",
+        Icone::Selecao,
+    ),
+    (
+        Ferramenta::Laco,
+        "Lasso",
+        Key::Q,
+        "desenho-laco",
+        Icone::Laco,
+    ),
     (
         Ferramenta::Retangulo,
         "Rectangle",
         Key::R,
         "desenho-retangulo",
+        Icone::Retangulo,
     ),
-    (Ferramenta::Elipse, "Ellipse", Key::O, "desenho-elipse"),
-    (Ferramenta::Losango, "Diamond", Key::D, "desenho-losango"),
-    (Ferramenta::Linha, "Line", Key::L, "desenho-linha"),
-    (Ferramenta::Seta, "Arrow", Key::A, "desenho-seta"),
-    (Ferramenta::Texto, "Text", Key::T, "desenho-texto"),
-    (Ferramenta::Lapis, "Pencil", Key::P, "desenho-lapis"),
+    (
+        Ferramenta::Elipse,
+        "Ellipse",
+        Key::O,
+        "desenho-elipse",
+        Icone::Elipse,
+    ),
+    (
+        Ferramenta::Losango,
+        "Diamond",
+        Key::D,
+        "desenho-losango",
+        Icone::Losango,
+    ),
+    (
+        Ferramenta::Linha,
+        "Line",
+        Key::L,
+        "desenho-linha",
+        Icone::Linha,
+    ),
+    (
+        Ferramenta::Seta,
+        "Arrow",
+        Key::A,
+        "desenho-seta",
+        Icone::Seta,
+    ),
+    (
+        Ferramenta::Texto,
+        "Text",
+        Key::T,
+        "desenho-texto",
+        Icone::Texto,
+    ),
+    (
+        Ferramenta::Lapis,
+        "Pencil",
+        Key::P,
+        "desenho-lapis",
+        Icone::Lapis,
+    ),
 ];
 
 #[derive(Debug, Clone, Copy)]
@@ -205,13 +256,38 @@ struct CampoDeTexto {
     id: Option<String>,
     /// A forma (ou linha) em que o texto novo fica preso.
     forma: Option<String>,
+    /// O ponto do desenho que o alinhamento deixa parado (o canto, o meio ou a direita do texto).
     em: Ponto,
     texto: String,
     antes: String,
     tamanho: f64,
     /// A largura em que o texto quebra (o texto preso numa forma).
     largura: Option<f64>,
-    focar: bool,
+    letra: Letra,
+    /// Os quadros em que o campo ainda pede o foco.
+    focar: u8,
+}
+
+/// Como o texto do campo é pintado: igual ao do desenho.
+#[derive(Debug, Clone)]
+struct Letra {
+    mono: bool,
+    altura_linha: f64,
+    horizontal: Alinhamento,
+    vertical: AlinhamentoVertical,
+    cor: String,
+}
+
+impl Letra {
+    fn nova(horizontal: Alinhamento, vertical: AlinhamentoVertical) -> Letra {
+        Letra {
+            mono: false,
+            altura_linha: 1.25,
+            horizontal,
+            vertical,
+            cor: "#1e1e1e".to_owned(),
+        }
+    }
 }
 
 /// A lista de imagens do cofre aberta.
@@ -260,6 +336,39 @@ impl Edicao {
     pub(super) fn herdar(&mut self, antiga: &Edicao) {
         self.ferramenta = antiga.ferramenta;
         self.selecao.clone_from(&antiga.selecao);
+        // O que está sendo digitado continua no campo.
+        self.campo.clone_from(&antiga.campo);
+        self.painel = antiga.painel;
+    }
+
+    /// Há um gesto ou um campo de texto aberto.
+    pub(super) fn aberto(&self) -> bool {
+        self.gesto.is_some() || self.campo.is_some()
+    }
+
+    pub(super) fn campo_aberto(&self) -> bool {
+        self.campo.is_some()
+    }
+
+    /// O elemento cujo texto está no campo: a tela não o pinta por baixo.
+    pub(super) fn editando(&self) -> Option<&str> {
+        self.campo.as_ref()?.id.as_deref()
+    }
+
+    /// Confirma o campo de texto. `fora_da_tela`: a tela não vai mais fechar o gesto, que é
+    /// cancelado.
+    pub(super) fn encerrar(&mut self, ctx: &egui::Context, fonte: &str, fora_da_tela: bool) {
+        if fora_da_tela {
+            self.gesto = None;
+            if let Some(cena) = self.cena.as_mut() {
+                cena.cancelar_passo();
+            }
+            self.imagens = None;
+            self.painel = None;
+        }
+        if self.campo.is_some() {
+            self.confirmar_texto(ctx, fonte);
+        }
     }
 
     /// A cena a pintar: a editada, se já há uma.
@@ -317,53 +426,50 @@ impl Edicao {
     // Barra
     // -----------------------------------------------------------------------------------------
 
+    /// Os botões de editar, dentro da linha da barra.
     pub(super) fn barra(
         &mut self,
         ui: &mut egui::Ui,
         puro: bool,
         marcas: &mut Vec<(&'static str, Rect)>,
     ) {
-        ui.horizontal_wrapped(|ui| {
-            ui.add_space(8.0);
-            for (ferramenta, nome, tecla, marca) in FERRAMENTAS {
-                let botao = ui
-                    .selectable_label(self.ferramenta == ferramenta, t(nome))
-                    .on_hover_text(format!("{} · {}", t(nome), tecla.name()));
-                marcas.push((marca, botao.rect));
-                if botao.clicked() {
-                    self.ferramenta = ferramenta;
-                    self.focar = true;
-                }
-            }
-            // Um `.excalidraw` puro não tem a seção das imagens.
-            let imagem = ui.add_enabled(!puro, egui::Button::new(t("Image")));
-            marcas.push(("desenho-imagem", imagem.rect));
-            if imagem.clicked() {
-                self.imagens = Some(Imagens {
-                    busca: String::new(),
-                    focar: true,
-                });
-            }
-            let biblioteca = ui.button(t("Library"));
-            marcas.push(("desenho-biblioteca", biblioteca.rect));
-            if biblioteca.clicked() {
-                self.biblioteca = Some(Biblioteca::abrir());
-            }
-            ui.separator();
-            let escolhidos = self.selecao.len();
-            // A barra não tem a cena lida: sem edição ainda, o menu oferece tirar o link e não faz
-            // nada se não há.
-            let com_link = self
-                .cena
-                .as_ref()
-                .is_none_or(|c| tem_link(c.cena(), &self.selecao));
-            let acoes = ui.menu_button(t("Actions"), |ui| menu(ui, escolhidos, com_link));
-            marcas.push(("desenho-acoes", acoes.response.rect));
-            if let Some(Some(acao)) = acoes.inner {
-                self.acao = Some(acao);
+        for (ferramenta, nome, tecla, marca, icone) in FERRAMENTAS {
+            let marcada = self.ferramenta == ferramenta;
+            let botao =
+                icones::botao(ui, icone, t(nome), marcada, true).on_hover_text(tecla.name());
+            marcas.push((marca, botao.rect));
+            if botao.clicked() {
+                self.ferramenta = ferramenta;
                 self.focar = true;
             }
-        });
+        }
+        // Um `.excalidraw` puro não tem a seção das imagens.
+        let imagem = icones::botao(ui, Icone::Imagem, t("Image"), false, !puro);
+        marcas.push(("desenho-imagem", imagem.rect));
+        if imagem.clicked() && !puro {
+            self.imagens = Some(Imagens {
+                busca: String::new(),
+                focar: true,
+            });
+        }
+        let biblioteca = icones::botao(ui, Icone::Biblioteca, t("Library"), false, true);
+        marcas.push(("desenho-biblioteca", biblioteca.rect));
+        if biblioteca.clicked() {
+            self.biblioteca = Some(Biblioteca::abrir());
+        }
+        let escolhidos = self.selecao.len();
+        // A barra não tem a cena lida: sem edição ainda, o menu oferece tirar o link e não faz
+        // nada se não há.
+        let com_link = self
+            .cena
+            .as_ref()
+            .is_none_or(|c| tem_link(c.cena(), &self.selecao));
+        let acoes = ui.menu_button(t("Actions"), |ui| menu(ui, escolhidos, com_link));
+        marcas.push(("desenho-acoes", acoes.response.rect));
+        if let Some(Some(acao)) = acoes.inner {
+            self.acao = Some(acao);
+            self.focar = true;
+        }
     }
 
     // -----------------------------------------------------------------------------------------
@@ -493,7 +599,7 @@ impl Edicao {
                 acoes.push(Acao::EditarTexto);
             }
             if !input.modifiers.alt {
-                for (qual, _, tecla, _) in FERRAMENTAS {
+                for (qual, _, tecla, _, _) in FERRAMENTAS {
                     if input.consume_key(Modifiers::NONE, tecla) {
                         ferramenta = Some(qual);
                     }
@@ -812,12 +918,13 @@ impl Edicao {
                 *ate = ponto;
                 let area = caixa_entre(*de, *ate);
                 let cena = self.cena(base.lido);
+                let ja: HashSet<&str> = antes.iter().map(String::as_str).collect();
                 let mut escolhidos = antes.clone();
                 for e in cena.elementos.iter().filter(|e| selecionavel(cena, e)) {
                     let c = envoltoria(&e.geo);
                     if area.contem([c.x0, c.y0])
                         && area.contem([c.x1, c.y1])
-                        && !escolhidos.contains(&e.id)
+                        && !ja.contains(e.id.as_str())
                     {
                         escolhidos.push(e.id.clone());
                     }
@@ -857,9 +964,10 @@ impl Edicao {
                     pontos.push(ponto);
                 }
                 let cena = self.cena(base.lido);
+                let ja: HashSet<&str> = antes.iter().map(String::as_str).collect();
                 let mut escolhidos = antes.clone();
                 for e in cena.elementos.iter().filter(|e| selecionavel(cena, e)) {
-                    if cercado(pontos, &e.geo) && !escolhidos.contains(&e.id) {
+                    if cercado(pontos, &e.geo) && !ja.contains(e.id.as_str()) {
                         escolhidos.push(e.id.clone());
                     }
                 }
@@ -943,9 +1051,14 @@ impl Edicao {
     fn completar_grupos(&mut self, lido: &Cena) {
         let cena = self.cena(lido);
         let mut todos = Vec::new();
+        let mut vistos = HashSet::new();
         for id in &self.selecao {
+            // Quem já veio com um grupo não o procura de novo.
+            if vistos.contains(id) {
+                continue;
+            }
             for outro in do_grupo(cena, id, self.dentro.as_deref()) {
-                if !todos.contains(&outro) {
+                if vistos.insert(outro.clone()) {
                     todos.push(outro);
                 }
             }
@@ -1119,7 +1232,8 @@ impl Edicao {
             antes: String::new(),
             tamanho: 20.0,
             largura: None,
-            focar: true,
+            letra: Letra::nova(Alinhamento::Esquerda, AlinhamentoVertical::Topo),
+            focar: 2,
         });
     }
 
@@ -1140,12 +1254,9 @@ impl Edicao {
         let centro = quadro_de(g).centro;
         let (em, largura) = if linear(g) {
             let meio = ligacoes::meio(&desenho::pontos_absolutos(g)).unwrap_or(centro);
-            ([meio[0] - 60.0, meio[1] - 12.5], None)
+            (meio, None)
         } else {
-            (
-                [g.x + FOLGA_DO_TEXTO, centro[1] - 12.5],
-                Some((g.largura - 2.0 * FOLGA_DO_TEXTO).max(20.0)),
-            )
+            (centro, Some((g.largura - 2.0 * FOLGA_DO_TEXTO).max(20.0)))
         };
         self.selecao = vec![id.to_owned()];
         self.campo = Some(CampoDeTexto {
@@ -1156,7 +1267,8 @@ impl Edicao {
             antes: String::new(),
             tamanho: 20.0,
             largura,
-            focar: true,
+            letra: Letra::nova(Alinhamento::Centro, AlinhamentoVertical::Meio),
+            focar: 2,
         });
     }
 
@@ -1166,26 +1278,45 @@ impl Edicao {
             return;
         };
         let cru = cru_de(cena, e);
-        let largura = e
-            .geo
+        let g = &e.geo;
+        let largura = g
             .container
             .as_deref()
             .and_then(|c| cena.elemento(c))
             .filter(|c| !linear(&c.geo))
             .map(|c| (c.geo.largura - 2.0 * FOLGA_DO_TEXTO).max(20.0));
+        // Girado, o campo (que não gira) fica no meio do texto.
+        let (horizontal, vertical) = if g.angulo == 0.0 {
+            (g.alinhamento, g.alinhamento_vertical)
+        } else {
+            (Alinhamento::Centro, AlinhamentoVertical::Meio)
+        };
+        let (_, altura_linha, mono) = fonte_do_texto(g);
+        let em = [
+            g.x + g.largura * fracao_horizontal(horizontal),
+            g.y + g.altura * fracao_vertical(vertical),
+        ];
         self.campo = Some(CampoDeTexto {
             id: Some(id.to_owned()),
             forma: None,
-            em: [e.geo.x, e.geo.y],
+            em,
             antes: cru.clone(),
             texto: cru,
-            tamanho: e.geo.tamanho_fonte,
+            tamanho: fonte_do_texto(g).0,
             largura,
-            focar: true,
+            letra: Letra {
+                mono,
+                altura_linha,
+                horizontal,
+                vertical,
+                cor: g.traco.clone(),
+            },
+            focar: 2,
         });
     }
 
-    /// O campo de texto sobre o desenho: Enter confirma, Shift+Enter quebra, Esc cancela.
+    /// O campo de texto sobre o texto, na mesma fonte, tamanho e lugar: Enter confirma,
+    /// Shift+Enter quebra, Esc cancela, e sair dele confirma.
     pub(super) fn campo_de_texto(
         &mut self,
         ui: &mut egui::Ui,
@@ -1196,29 +1327,94 @@ impl Edicao {
         let Some(campo) = self.campo.as_mut() else {
             return;
         };
-        let corpo = ((campo.tamanho as f32) * camera.zoom).clamp(12.0, 64.0);
-        let largura = campo
-            .largura
-            .map_or(260.0, |l| (l as f32 * camera.zoom).max(80.0))
-            .min(area.width() - 16.0)
-            .max(40.0);
-        let linhas = campo.texto.split('\n').count().max(1) as f32;
-        let tamanho = Vec2::new(largura, linhas * corpo * 1.4 + 8.0);
-        let canto = camera.tela(campo.em);
-        let canto = Pos2::new(
-            canto.x.min(area.right() - tamanho.x - 8.0).max(area.left()),
-            canto.y.min(area.bottom() - tamanho.y).max(area.top()),
+        let escuro = ui.visuals().dark_mode;
+        let mut cor = desenho::ler_cor(&campo.letra.cor).unwrap_or(desenho::Cor::rgb(30, 30, 30));
+        if escuro {
+            cor = desenho::escurecer(cor);
+        }
+        let cor = Color32::from_rgba_unmultiplied(cor.r, cor.g, cor.b, cor.a);
+        let corpo = (campo.tamanho as f32 * camera.zoom).clamp(2.0, 300.0);
+        let linha = corpo * campo.letra.altura_linha as f32;
+        let fonte = if campo.letra.mono {
+            FontId::monospace(corpo)
+        } else {
+            FontId::proportional(corpo)
+        };
+        let quebra = campo.largura.map(|l| (l as f32 * camera.zoom).max(8.0));
+        let medida = ui.fonts_mut(|f| {
+            f.layout(
+                campo.texto.clone(),
+                fonte.clone(),
+                cor,
+                quebra.unwrap_or(f32::INFINITY),
+            )
+        });
+        let linhas = medida.rows.len().max(1) as f32;
+        let largura = quebra.unwrap_or(medida.size().x + corpo).max(24.0);
+        let tamanho = Vec2::new(largura, linhas * linha);
+        let ancora = camera.tela(campo.em);
+        let canto = ancora
+            - Vec2::new(
+                tamanho.x * fracao_horizontal(campo.letra.horizontal) as f32,
+                tamanho.y * fracao_vertical(campo.letra.vertical) as f32,
+            );
+        let quadro = Rect::from_min_size(canto, tamanho);
+        let alinhamento = match campo.letra.horizontal {
+            Alinhamento::Esquerda => egui::Align::LEFT,
+            Alinhamento::Centro => egui::Align::Center,
+            Alinhamento::Direita => egui::Align::RIGHT,
+        };
+        let id = ui.scope_id().with(("excalidraw-texto", base.aba));
+        let mut filho = ui.new_child(
+            egui::UiBuilder::new()
+                .id_salt(("excalidraw-texto", base.aba))
+                .max_rect(quadro)
+                .layout(egui::Layout::top_down(egui::Align::Min)),
         );
-        let resposta = ui.put(
-            Rect::from_min_size(canto, tamanho),
+        filho.set_clip_rect(area.intersect(ui.clip_rect()));
+        let borda = quadro.expand(3.0);
+        filho.painter().add(Shape::closed_line(
+            vec![
+                borda.left_top(),
+                borda.right_top(),
+                borda.right_bottom(),
+                borda.left_bottom(),
+            ],
+            Stroke::new(1.0, filho.visuals().hyperlink_color),
+        ));
+        let letra = fonte.clone();
+        let mut diagramar = move |ui: &egui::Ui, texto: &dyn egui::TextBuffer, _: f32| {
+            let mut pedido = egui::text::LayoutJob::default();
+            pedido.append(
+                texto.as_str(),
+                0.0,
+                egui::TextFormat {
+                    font_id: letra.clone(),
+                    color: cor,
+                    line_height: Some(linha),
+                    ..Default::default()
+                },
+            );
+            pedido.wrap.max_width = quebra.unwrap_or(f32::INFINITY);
+            pedido.halign = alinhamento;
+            pedido.keep_trailing_whitespace = true;
+            ui.fonts_mut(|f| f.layout_job(pedido))
+        };
+        let resposta = filho.add(
             egui::TextEdit::multiline(&mut campo.texto)
-                .id(ui.scope_id().with(("excalidraw-texto", base.aba)))
-                .font(FontId::proportional(corpo))
+                .id(id)
+                .font(fonte)
+                .frame(egui::Frame::NONE)
+                .margin(egui::Margin::ZERO)
                 .desired_rows(1)
                 .desired_width(largura)
+                .horizontal_align(alinhamento)
+                .layouter(&mut diagramar)
                 .return_key(egui::KeyboardShortcut::new(Modifiers::SHIFT, Key::Enter)),
         );
-        if std::mem::take(&mut campo.focar) {
+        let pedindo = campo.focar > 0;
+        if pedindo {
+            campo.focar -= 1;
             resposta.request_focus();
         }
         let (cancelar, confirmar) = ui.input_mut(|input| {
@@ -1233,21 +1429,23 @@ impl Edicao {
             });
             (cancelar, input.events.len() != antes)
         });
+        let saiu = resposta.lost_focus() || (!pedindo && !resposta.has_focus());
         if cancelar {
             self.campo = None;
             self.focar = true;
             ui.ctx().request_repaint();
-        } else if confirmar || resposta.lost_focus() {
-            self.confirmar_texto(ui.ctx(), base.fonte);
+        } else if confirmar || saiu {
             // Só o Enter devolve o foco: clicar fora já o pôs onde a pessoa quis.
-            self.focar = confirmar;
+            self.focar = self.confirmar_texto(ui.ctx(), base.fonte) && confirmar;
             ui.ctx().request_repaint();
         }
     }
 
-    fn confirmar_texto(&mut self, ctx: &egui::Context, fonte: &str) {
-        let Some(campo) = self.campo.take() else {
-            return;
+    /// Confirma o campo aberto. Se não der para gravar, ele fica aberto com o que foi digitado,
+    /// com o aviso. `true` se o campo fechou.
+    fn confirmar_texto(&mut self, ctx: &egui::Context, fonte: &str) -> bool {
+        let Some(mut campo) = self.campo.take() else {
+            return true;
         };
         let cru = campo.texto.trim_end_matches('\n').to_owned();
         // Sem mudança, nada se grava.
@@ -1255,65 +1453,100 @@ impl Edicao {
             Some(_) => campo.texto == campo.antes,
             None => cru.trim().is_empty(),
         } {
-            return;
+            return true;
         }
-        match campo.id {
-            None if campo.forma.is_some() => {
-                let forma = campo.forma.unwrap_or_default();
-                let feito = self.aplicar(fonte, |cena| {
-                    let mostrado = mostrado(cena.modo(), &cru);
-                    let medido = medir(ctx, &mostrado, campo.tamanho, 1.25, false, campo.largura);
-                    cena.inserir_texto_em(&forma, &cru, &medido)?;
-                    cena.acompanhar(&[&forma])
-                });
-                if feito {
-                    self.selecao = vec![forma];
+        if let Some(cena) = self.garantir(fonte) {
+            // O elemento sumiu por fora: o que foi digitado vira um texto novo.
+            let sumiu = |id: &String| cena.elemento(id).is_none_or(|e| e.geo.apagado);
+            if campo.id.as_ref().is_some_and(sumiu) {
+                campo.id = None;
+            }
+            if campo.forma.as_ref().is_some_and(sumiu) {
+                campo.forma = None;
+            }
+        }
+        if let Some(selecao) = self.aplicar_texto(ctx, fonte, &campo, &cru) {
+            // Confere já: o que não se grava não pode sumir do campo.
+            let problema = self
+                .cena
+                .as_ref()
+                .and_then(|cena| texto_novo(fonte, cena).err());
+            match problema {
+                None => {
+                    self.selecao = selecao;
                     self.concluir();
+                    return true;
+                }
+                Some(erro) => {
+                    if let Some(cena) = self.cena.as_mut() {
+                        cena.cancelar_passo();
+                    }
+                    self.erro = Some(erro.to_string());
                 }
             }
-            None => {
-                let Some(cena) = self.garantir(fonte) else {
-                    return;
-                };
-                let mostrado = mostrado(cena.modo(), &cru);
-                let medido = medir(ctx, &mostrado, campo.tamanho, 1.25, false, None);
+        }
+        campo.focar = 2;
+        self.campo = Some(campo);
+        false
+    }
+
+    /// Põe o texto do campo na cena, sem concluir o passo. Devolve a seleção nova.
+    fn aplicar_texto(
+        &mut self,
+        ctx: &egui::Context,
+        fonte: &str,
+        campo: &CampoDeTexto,
+        cru: &str,
+    ) -> Option<Vec<String>> {
+        let tamanho = campo.tamanho;
+        let mut selecao = Vec::new();
+        let feito = match (&campo.id, &campo.forma) {
+            (None, Some(forma)) => self.aplicar(fonte, |cena| {
+                let mostrado = mostrado(cena.modo(), cru);
+                let medido = medir(ctx, &mostrado, tamanho, 1.25, false, campo.largura);
+                cena.inserir_texto_em(forma, cru, &medido)?;
+                selecao = vec![forma.clone()];
+                cena.acompanhar(&[forma])
+            }),
+            (None, None) => self.aplicar(fonte, |cena| {
+                let mostrado = mostrado(cena.modo(), cru);
+                let medido = medir(ctx, &mostrado, tamanho, 1.25, false, None);
+                // A âncora é a do alinhamento com que o campo foi mostrado.
+                let x = campo.em[0] - medido.largura * fracao_horizontal(campo.letra.horizontal);
+                let y = campo.em[1] - medido.altura * fracao_vertical(campo.letra.vertical);
                 let dados = objeto(json!({
                     "type": "text",
-                    "x": numero(campo.em[0]),
-                    "y": numero(campo.em[1]),
+                    "x": numero(x),
+                    "y": numero(y),
                     "width": numero(medido.largura),
                     "height": numero(medido.altura),
                     "text": cru,
-                    "fontSize": numero(campo.tamanho),
+                    "fontSize": numero(tamanho),
                 }));
-                self.inserir(fonte, dados);
-            }
-            Some(id) => {
-                let mut selecionar = id.clone();
-                let feito = self.aplicar(fonte, |cena| {
-                    let Some(e) = cena.elemento(&id) else {
-                        return Ok(());
-                    };
-                    let (tamanho, altura_linha, mono) = fonte_do_texto(&e.geo);
-                    let container = e.geo.container.clone();
-                    let mostrado = mostrado(cena.modo(), &cru);
-                    let medido = medir(ctx, &mostrado, tamanho, altura_linha, mono, campo.largura);
-                    cena.alterar_texto(&id, &cru, Some(&medido))?;
-                    if let Some(container) = container
-                        && cena.elemento(&container).is_some()
-                    {
-                        ajustar_textos_presos(cena, ctx, &container)?;
-                        cena.acompanhar(&[&container])?;
-                        selecionar = container;
-                    }
-                    Ok(())
-                });
-                if feito {
-                    self.selecao = vec![selecionar];
-                    self.concluir();
+                selecao = vec![cena.inserir(dados)?];
+                Ok(())
+            }),
+            (Some(id), _) => self.aplicar(fonte, |cena| {
+                let Some(e) = cena.elemento(id) else {
+                    return Ok(());
+                };
+                let (tamanho, altura_linha, mono) = fonte_do_texto(&e.geo);
+                let container = e.geo.container.clone();
+                let mostrado = mostrado(cena.modo(), cru);
+                let medido = medir(ctx, &mostrado, tamanho, altura_linha, mono, campo.largura);
+                cena.alterar_texto(id, cru, Some(&medido))?;
+                selecao = vec![id.clone()];
+                if let Some(container) = container
+                    && cena.elemento(&container).is_some()
+                {
+                    ajustar_textos_presos(cena, ctx, &container)?;
+                    cena.acompanhar(&[&container])?;
+                    selecao = vec![container];
                 }
-            }
-        }
+                Ok(())
+            }),
+        };
+        feito.then_some(selecao)
     }
 
     // -----------------------------------------------------------------------------------------
@@ -2190,6 +2423,15 @@ fn escalar(
     p: Ponto,
     proporcional: bool,
 ) -> Result<(), ErroEscrita> {
+    // A alça de volta ao lugar: nada muda, nem a quebra dos textos.
+    let (centro, largura, altura) = caixa_puxada(quadro, alca, p, proporcional);
+    if (largura - quadro.largura).abs() < 0.01
+        && (altura - quadro.altura).abs() < 0.01
+        && (centro[0] - quadro.centro[0]).abs() < 0.01
+        && (centro[1] - quadro.centro[1]).abs() < 0.01
+    {
+        return Ok(());
+    }
     if let [id] = ids {
         let Some(e) = cena.elemento(id) else {
             return Ok(());
@@ -2203,7 +2445,6 @@ fn escalar(
         }
         return ajustar_textos_presos(cena, ctx, id);
     }
-    let (centro, largura, altura) = caixa_puxada(quadro, alca, p, proporcional);
     let fator = |novo: f64, velho: f64| if velho > 1e-6 { novo / velho } else { 1.0 };
     let (fx, fy) = (fator(largura, quadro.largura), fator(altura, quadro.altura));
     for id in ids {
@@ -2255,28 +2496,36 @@ fn girar(
         }
         _ => passo(ponteiro - de),
     };
+    // A alça de volta ao lugar: nada muda.
+    if volta(delta).min(TAU - volta(delta)) < 1e-9 {
+        return Ok(());
+    }
+    let mut presos: HashMap<String, Vec<(String, Ponto)>> = HashMap::new();
+    for t in cena.cena().vivos() {
+        if !t.id_temporario
+            && t.geo.tipo == Tipo::Texto
+            && let Some(forma) = &t.geo.container
+        {
+            presos
+                .entry(forma.clone())
+                .or_default()
+                .push((t.id.clone(), quadro_de(&t.geo).centro));
+        }
+    }
     for id in ids {
         let Some(e) = cena.elemento(id) else {
             continue;
         };
         let q = quadro_de(&e.geo);
-        let presos: Vec<(String, Ponto)> = cena
-            .cena()
-            .vivos()
-            .filter(|t| {
-                !t.id_temporario
-                    && t.geo.tipo == Tipo::Texto
-                    && t.geo.container.as_deref() == Some(id.as_str())
-            })
-            .map(|t| (t.id.clone(), quadro_de(&t.geo).centro))
-            .collect();
+        let presos = presos.remove(id).unwrap_or_default();
         let novo = desenho::girar(q.centro, centro, delta);
-        cena.mover(&[id], novo[0] - q.centro[0], novo[1] - q.centro[1])?;
+        // Cada um gira por si: o conteúdo de uma moldura não anda duas vezes.
+        cena.mover_sem_filhos(&[id], novo[0] - q.centro[0], novo[1] - q.centro[1])?;
         cena.girar(id, volta(q.angulo + delta))?;
         for (texto, meio) in presos {
             let fora = [meio[0] - q.centro[0], meio[1] - q.centro[1]];
             let girado = desenho::girar(fora, [0.0, 0.0], delta);
-            cena.mover(&[&texto], girado[0] - fora[0], girado[1] - fora[1])?;
+            cena.mover_sem_filhos(&[&texto], girado[0] - fora[0], girado[1] - fora[1])?;
             cena.girar(&texto, volta(q.angulo + delta))?;
         }
     }
@@ -2285,18 +2534,25 @@ fn girar(
 
 /// Cada grupo anda junto; o resto, um a um.
 fn unidades(cena: &Cena, ids: &[String]) -> Vec<(Vec<String>, Caixa)> {
-    let mut chaves: Vec<String> = Vec::new();
+    let mut chaves: HashMap<String, usize> = HashMap::new();
     let mut saida: Vec<(Vec<String>, Caixa)> = Vec::new();
-    for e in ids.iter().filter_map(|id| cena.elemento(id)) {
+    let pedidos: HashSet<&str> = ids.iter().map(String::as_str).collect();
+    // O que está numa moldura da seleção anda com ela.
+    for e in ids.iter().filter_map(|id| cena.elemento(id)).filter(|e| {
+        !e.geo
+            .moldura
+            .as_deref()
+            .is_some_and(|m| pedidos.contains(m))
+    }) {
         let chave = e.geo.grupos.last().unwrap_or(&e.id);
         let caixa = envoltoria(&e.geo);
-        match chaves.iter().position(|c| c == chave) {
-            Some(i) => {
+        match chaves.get(chave) {
+            Some(&i) => {
                 saida[i].0.push(e.id.clone());
                 saida[i].1.unir(caixa);
             }
             None => {
-                chaves.push(chave.clone());
+                chaves.insert(chave.clone(), saida.len());
                 saida.push((vec![e.id.clone()], caixa));
             }
         }
@@ -2367,6 +2623,23 @@ fn distribuir(
 // ---------------------------------------------------------------------------------------------
 // Texto e elementos novos
 // ---------------------------------------------------------------------------------------------
+
+/// Onde a âncora fica na largura do texto.
+fn fracao_horizontal(alinhamento: Alinhamento) -> f64 {
+    match alinhamento {
+        Alinhamento::Esquerda => 0.0,
+        Alinhamento::Centro => 0.5,
+        Alinhamento::Direita => 1.0,
+    }
+}
+
+fn fracao_vertical(alinhamento: AlinhamentoVertical) -> f64 {
+    match alinhamento {
+        AlinhamentoVertical::Topo => 0.0,
+        AlinhamentoVertical::Meio => 0.5,
+        AlinhamentoVertical::Base => 1.0,
+    }
+}
 
 /// O texto com a marcação, com a seção `## Text Elements` na frente.
 fn cru_de(cena: &Cena, e: &Elemento) -> String {
@@ -2444,6 +2717,17 @@ fn ajustar_textos_presos(
     };
     // O rótulo de uma seta não se quebra pela caixa dela.
     if linear(&forma) {
+        return Ok(());
+    }
+    // Sem texto na lista da forma não há o que procurar (num gesto com muitas formas, procurar
+    // em cada uma custaria o quadrado).
+    let tem_texto = cena.elemento(id).is_some_and(|e| {
+        e.bruto
+            .get("boundElements")
+            .and_then(Value::as_array)
+            .is_some_and(|lista| lista.iter().any(|item| item["type"] == "text"))
+    });
+    if !tem_texto {
         return Ok(());
     }
     let presos: Vec<(String, Geometria, String)> = cena

@@ -36,6 +36,99 @@ fn normalizar(corpo: &str) -> Cow<'_, str> {
     }
 }
 
+/// O espaço de largura zero: não aparece no Obsidian e não conta como espaço em branco.
+const INVISIVEL: char = '\u{200B}';
+
+/// Uma linha que, na seção, seria lida como o fim dela (ou como o começo do desenho).
+fn e_marca(linha: &str) -> bool {
+    let linha = linha.trim_end();
+    linha == "%%"
+        || [
+            "# Excalidraw Data",
+            "## Text Elements",
+            "# Text Elements",
+            "## Element Links",
+            "# Element Links",
+            "## Embedded Files",
+            "# Embedded Files",
+            "## Drawing",
+            "# Drawing",
+        ]
+        .iter()
+        .any(|titulo| linha.eq_ignore_ascii_case(titulo))
+}
+
+/// O `^` na posição `acento` de `linha` seria lido como o fim de uma entrada (` ^` + até 8
+/// caracteres no fim da linha).
+fn parece_id(linha: &str, acento: usize) -> bool {
+    let branco = linha[..acento]
+        .chars()
+        .next_back()
+        .is_none_or(char::is_whitespace);
+    let tamanho = linha[acento + 1..].chars().count();
+    branco && (1..=8).contains(&tamanho)
+}
+
+/// O texto na forma em que entra em `## Text Elements`. O que a leitura confundiria com uma marca
+/// (uma linha `%%` ou de título de seção, ou um ` ^xxxx` no fim de uma linha) ganha um espaço de
+/// largura zero, que `ler_textos` tira. O JSON guarda o texto como foi digitado.
+pub(crate) fn escapar(cru: &str) -> Cow<'_, str> {
+    let precisa = |linha: &str| {
+        e_marca(linha)
+            || linha
+                .match_indices('^')
+                .any(|(acento, _)| parece_id(linha, acento))
+    };
+    if !cru.split('\n').any(precisa) {
+        return Cow::Borrowed(cru);
+    }
+    let linhas: Vec<String> = cru
+        .split('\n')
+        .map(|linha| {
+            let mut nova = linha.to_owned();
+            // De trás para a frente, para os lugares da frente continuarem valendo.
+            for (acento, _) in linha.match_indices('^').rev() {
+                if parece_id(linha, acento) {
+                    nova.insert(acento, INVISIVEL);
+                }
+            }
+            if e_marca(linha) {
+                nova.push(INVISIVEL);
+            }
+            nova
+        })
+        .collect();
+    Cow::Owned(linhas.join("\n"))
+}
+
+/// O inverso de `escapar`: só sai o que ela poria.
+fn desescapar(cru: &str) -> String {
+    if !cru.contains(INVISIVEL) {
+        return cru.to_owned();
+    }
+    cru.split('\n')
+        .map(|linha| {
+            let mut nova = linha.to_owned();
+            if let Some(sem) = nova.strip_suffix(INVISIVEL)
+                && e_marca(sem)
+            {
+                nova = sem.to_owned();
+            }
+            // De trás para a frente: o que vem depois já está como o original.
+            let postos: Vec<usize> = nova.match_indices(INVISIVEL).map(|(p, _)| p).collect();
+            for posicao in postos.into_iter().rev() {
+                let mut sem = nova.clone();
+                sem.remove(posicao);
+                if sem[posicao..].starts_with('^') && parece_id(&sem, posicao) {
+                    nova = sem;
+                }
+            }
+            nova
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 /// Lê o corpo de `## Text Elements`.
 ///
 /// Cada texto termina em ` ^` + 8 caracteres (o id do elemento) no fim da linha, seguido de uma ou
@@ -50,7 +143,7 @@ pub fn ler_textos(corpo: &str) -> Vec<TextoDaSecao> {
         .into_iter()
         .map(|entrada| TextoDaSecao {
             id: entrada.id,
-            cru: corpo[entrada.cru].to_owned(),
+            cru: desescapar(&corpo[entrada.cru]),
         })
         .collect()
 }
@@ -231,6 +324,29 @@ mod tests {
             ler_textos("a ^foo\nb ^Ab12Cd34\n\n"),
             vec![texto("Ab12Cd34", "a ^foo\nb")]
         );
+    }
+
+    #[test]
+    fn o_que_parece_marca_entra_escapado_e_sai_igual() {
+        for cru in [
+            "a ^abc",
+            "x ^2\n\ny",
+            "senha ^12345678\nfim",
+            "^12345678",
+            "antes\n## Drawing\ndepois",
+            "a\n%%\nb",
+            "a\n## Element Links \nb",
+            "sem nada ^ demais aqui",
+            "^a ^b",
+        ] {
+            let corpo = format!("{} ^Ab12Cd34\n\nOutro ^Zz99Yy88\n\n", escapar(cru));
+            assert_eq!(
+                ler_textos(&corpo),
+                vec![texto("Ab12Cd34", cru), texto("Zz99Yy88", "Outro")],
+                "{cru:?}"
+            );
+            assert!(!escapar(cru).split('\n').any(e_marca), "{cru:?}");
+        }
     }
 
     #[test]

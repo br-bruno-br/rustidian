@@ -477,6 +477,16 @@ pub fn t(english: &str) -> &str {
         "Element link" => "Link do elemento",
         "Note or web address" => "[[Nota]] ou endereço",
         "Font size" => "Tamanho do texto",
+        // U27B G4 verificação
+        "Sharp corners" => "Cantos retos",
+        "The drawing changed and the edit was not saved" => {
+            "O desenho mudou e a edição não foi gravada"
+        }
+        "Open link" => "Abrir link",
+        "This note does not exist" => "Esta nota não existe",
+        "Create note" => "Criar nota",
+        "Hide style panel" => "Recolher o painel de estilo",
+        "Show style panel" => "Mostrar o painel de estilo",
         "Text S" => "Texto P",
         "Text M" => "Texto M",
         "Text L" => "Texto G",

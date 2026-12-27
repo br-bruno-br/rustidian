@@ -39,6 +39,8 @@ pub mod escrita;
 /// Exportar o desenho para um arquivo escolhido pelo dono (diálogo do sistema): coisa de tela.
 #[cfg(feature = "desktop")]
 pub mod exportar;
+#[cfg(feature = "desktop")]
+mod icones;
 /// Onde as pontas das setas presas encostam.
 mod ligacoes;
 pub mod lz;
@@ -176,7 +178,7 @@ pub(crate) fn nome_de_desenho(caminho: &Path) -> bool {
 }
 
 /// O desenho antigo, só JSON, sem frontmatter nem seções (termina em `.excalidraw`, não `.md`).
-pub(crate) fn nome_de_desenho_puro(caminho: &Path) -> bool {
+pub fn nome_de_desenho_puro(caminho: &Path) -> bool {
     caminho.file_name().is_some_and(|nome| {
         nome.to_string_lossy()
             .to_ascii_lowercase()

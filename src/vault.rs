@@ -493,7 +493,12 @@ impl Vault {
                 continue;
             }
             if !is_markdown(entry.path()) {
-                if is_text_document(entry.path()) || crate::assets::is_image(entry.path()) {
+                if is_text_document(entry.path())
+                    || crate::assets::is_image(entry.path())
+                    // O `.excalidraw` puro entra por regra própria, sem virar documento de texto:
+                    // `[[X.excalidraw]]` continua apontando para `X.excalidraw.md`.
+                    || crate::excalidraw::nome_de_desenho_puro(entry.path())
+                {
                     attachments.push(entry.path().strip_prefix(&self.root).unwrap().into());
                 }
                 continue;
@@ -568,7 +573,7 @@ impl Vault {
     }
 
     pub(crate) fn safe_path(&self, relative: &Path, create_parents: bool) -> Result<PathBuf> {
-        if !is_text_document(relative) {
+        if !(is_text_document(relative) || crate::excalidraw::nome_de_desenho_puro(relative)) {
             return Err(
                 "Escolha um arquivo Markdown, de texto ou de código-fonte compatível.".into(),
             );
@@ -649,7 +654,7 @@ impl Vault {
     }
 
     pub fn open_document(&self, path: &Path) -> Result<Document> {
-        if is_text_document(path) {
+        if is_text_document(path) || crate::excalidraw::nome_de_desenho_puro(path) {
             return self.read(path);
         }
         if !self.attachments.iter().any(|attachment| attachment == path) {
@@ -1148,6 +1153,18 @@ impl Vault {
                 (matching.len() == 1).then(|| self.notes[matching[0]].path.clone())
             },
         )
+        // Só depois das notas: um desenho puro com o nome pedido.
+        .or_else(|| {
+            let nome = Path::new(target.split('|').next()?.split('#').next()?.trim());
+            if !crate::excalidraw::nome_de_desenho_puro(nome) {
+                return None;
+            }
+            let ao_lado = from.parent().unwrap_or(Path::new("")).join(nome);
+            [ao_lado.as_path(), nome]
+                .into_iter()
+                .find(|p| self.attachments.iter().any(|a| a == p))
+                .map(Path::to_owned)
+        })
     }
 
     /// Existing attachments and files outside the vault belong to the desktop file handler.
@@ -1185,7 +1202,11 @@ impl Vault {
             .root
             .canonicalize()
             .unwrap_or_else(|_| self.root.clone());
-        if file.starts_with(&root) && (is_text_document(&file) || crate::assets::is_image(&file)) {
+        if file.starts_with(&root)
+            && (is_text_document(&file)
+                || crate::assets::is_image(&file)
+                || crate::excalidraw::nome_de_desenho_puro(&file))
+        {
             return None;
         }
         Some(file)

@@ -183,6 +183,8 @@ pub enum Prim {
 /// Um elemento pronto para pintar.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Item {
+    /// O id do elemento.
+    pub id: String,
     pub prims: Vec<Prim>,
     pub caixa: Caixa,
     /// O link de um `embeddable`/`iframe`: clicar abre, como os links da nota.
@@ -232,7 +234,12 @@ pub fn pintar(cena: &Cena, modo: ModoTexto, escuro: bool) -> Pintura {
         let link = matches!(elemento.geo.tipo, Tipo::Embutivel | Tipo::Iframe)
             .then(|| elemento.geo.link.clone())
             .flatten();
-        itens.push(Item { prims, caixa, link });
+        itens.push(Item {
+            id: elemento.id.clone(),
+            prims,
+            caixa,
+            link,
+        });
     }
     let mut caixa: Option<Caixa> = None;
     for item in &itens {

@@ -9,10 +9,11 @@
 //! por aba, e nunca vai para o arquivo.
 
 use super::busca::{self, Busca, Pedido};
-use super::cena::{Alinhamento, Cena};
+use super::cena::{Alinhamento, Cena, Tipo};
 use super::desenho::{self, Caixa, Cor, Fonte, Imagem, Pintura, Ponto, Prim, Texto};
 use super::editor::{Base, Edicao, Ferramenta};
 use super::exportar::{self, Aviso, Exportacao, Trabalho};
+use super::icones::{self, Icone};
 use super::{Envelope, ModoTexto, nome_de_desenho_puro, resolver_desenho, texto_novo};
 use crate::{i18n::t, vault::Vault};
 use eframe::egui::{
@@ -97,6 +98,12 @@ pub struct Estado {
     busca: Option<Busca>,
     tela_id: Option<egui::Id>,
     busca_id: Option<egui::Id>,
+    /// O último quadro em que o desenho foi mostrado.
+    visto: u64,
+    /// O campo de texto ficou fora da tela e não deu para gravar: o aviso já saiu.
+    recusado: bool,
+    /// O destino de um link cuja nota não existe, esperando o sim para criar.
+    criar: Option<String>,
 }
 
 impl Estado {
@@ -135,6 +142,9 @@ impl Estado {
             busca: None,
             tela_id: None,
             busca_id: None,
+            visto: 0,
+            recusado: false,
+            criar: None,
         }
     }
 
@@ -264,6 +274,18 @@ pub struct Gerente {
     pub exportacao: Exportacao,
     /// O minimapa no canto do desenho, ligado na barra.
     pub minimapa: bool,
+    /// A coluna de estilo recolhida.
+    painel_recolhido: bool,
+    /// Estados que saíram de uma aba com o campo de texto ainda aberto.
+    orfaos: Vec<Estado>,
+}
+
+/// O que um desenho fora da tela ainda tinha para gravar.
+pub struct Sobra {
+    pub caminho: PathBuf,
+    /// O texto do arquivo em que a edição foi feita.
+    pub antes: String,
+    pub depois: String,
 }
 
 impl Gerente {
@@ -279,6 +301,58 @@ impl Gerente {
                 .flatten()
                 .any(|id| ctx.memory(|m| m.has_focus(id)))
         })
+    }
+
+    /// Fecha o que ficou aberto nos desenhos que não apareceram neste quadro (ou em todos, ao
+    /// salvar, fechar ou sair): o campo de texto é confirmado. Devolve o que há para gravar e os
+    /// avisos.
+    pub fn encerrar(&mut self, ctx: &egui::Context, todos: bool) -> (Vec<Sobra>, Vec<String>) {
+        let quadro = ctx.cumulative_frame_nr();
+        let (mut sobras, mut erros) = (Vec::new(), Vec::new());
+        for estado in self.abas.values_mut().chain(self.orfaos.iter_mut()) {
+            let fora = estado.visto != quadro;
+            if !(todos || fora) || !estado.edicao.aberto() || (estado.recusado && !todos) {
+                continue;
+            }
+            let antes = estado.fonte.clone();
+            estado.edicao.encerrar(ctx, &antes, fora);
+            let mut saida = Saida::default();
+            estado.gravar(&mut saida);
+            estado.recusado = estado.edicao.campo_aberto();
+            erros.extend(saida.erro);
+            if let Some(depois) = saida.novo_texto {
+                sobras.push(Sobra {
+                    caminho: estado.caminho.clone(),
+                    antes,
+                    depois,
+                });
+            }
+        }
+        self.orfaos.retain(|estado| estado.edicao.aberto());
+        (sobras, erros)
+    }
+
+    /// Há um campo de texto aberto na aba.
+    pub fn campo_aberto(&self, aba: u64) -> bool {
+        self.abas
+            .get(&aba)
+            .is_some_and(|estado| estado.edicao.campo_aberto())
+    }
+
+    /// Os textos do desenho da aba, um por linha.
+    pub fn textos(&self, aba: u64) -> Option<String> {
+        let estado = self.abas.get(&aba)?;
+        let Carga::Pronta(lido) = &estado.carga else {
+            return None;
+        };
+        let textos: Vec<&str> = estado
+            .edicao
+            .cena(&lido.cena)
+            .vivos()
+            .filter(|e| e.geo.tipo == Tipo::Texto)
+            .map(|e| e.geo.texto_original.as_deref().unwrap_or(&e.geo.texto))
+            .collect();
+        Some(textos.join("\n"))
     }
 
     /// Uma vez por quadro do app: o fim de uma exportação.
@@ -311,7 +385,13 @@ impl Gerente {
                 (novo.pan, novo.zoom, novo.ajustar) = (antigo.pan, antigo.zoom, antigo.ajustar);
                 novo.edicao.herdar(&antigo.edicao);
             }
-            self.abas.insert(aba, novo);
+            // A aba passou a outro arquivo com o campo aberto: o texto ainda vai ser gravado.
+            if let Some(antigo) = self.abas.insert(aba, novo)
+                && antigo.caminho != caminho
+                && antigo.edicao.aberto()
+            {
+                self.orfaos.push(antigo);
+            }
         }
         let mut saida = Saida::default();
         let ocupada = self.exportacao.ocupada();
@@ -320,6 +400,8 @@ impl Gerente {
             return saida;
         };
         estado.receber();
+        estado.visto = ctx.cumulative_frame_nr();
+        estado.recusado = false;
         if !editar && estado.edicao.cena.is_some() {
             estado.edicao = Edicao::default();
             estado.pintura = None;
@@ -327,34 +409,38 @@ impl Gerente {
 
         let pronta = matches!(estado.carga, Carga::Pronta(_));
         let mut exportar = false;
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 2.0;
             ui.add_space(8.0);
-            let ajustar = ui.add_enabled(pronta, egui::Button::new(t("Fit")));
+            let ajustar = icones::botao(ui, Icone::Ajustar, t("Fit"), false, pronta);
             saida.marcas.push(("excalidraw-ajustar", ajustar.rect));
-            if ajustar.clicked() {
+            if ajustar.clicked() && pronta {
                 estado.ajustar = true;
                 ui.ctx().request_repaint();
             }
-            let markdown = ui.button(t("View as Markdown"));
+            let markdown = icones::botao(ui, Icone::Markdown, t("View as Markdown"), false, true);
             saida.marcas.push(("excalidraw-markdown", markdown.rect));
             saida.ver_markdown = markdown.clicked();
-            let botao = ui.add_enabled(pronta && !ocupada, egui::Button::new(t("Export SVG…")));
+            let pode = pronta && !ocupada;
+            let botao = icones::botao(ui, Icone::Exportar, t("Export SVG…"), false, pode);
             saida.marcas.push(("excalidraw-exportar", botao.rect));
-            exportar = botao.clicked();
-            let mapa = ui.selectable_label(minimapa, t("Minimap"));
+            exportar = botao.clicked() && pode;
+            let mapa = icones::botao(ui, Icone::Minimapa, t("Minimap"), minimapa, true);
             saida.marcas.push(("excalidraw-botao-minimapa", mapa.rect));
             if mapa.clicked() {
                 minimapa = !minimapa;
             }
+            if editar && pronta {
+                ui.separator();
+                estado
+                    .edicao
+                    .barra(ui, nome_de_desenho_puro(caminho), &mut saida.marcas);
+            }
             if pronta {
+                ui.add_space(6.0);
                 ui.weak(format!("{:.0}%", estado.zoom * 100.0));
             }
         });
-        if editar && pronta {
-            estado
-                .edicao
-                .barra(ui, nome_de_desenho_puro(caminho), &mut saida.marcas);
-        }
         ui.add_space(4.0);
 
         let erro = estado.erro().map(str::to_owned);
@@ -372,7 +458,15 @@ impl Gerente {
                 ui.label(t("Opening drawing…"));
             });
         } else {
-            tela(ui, estado, vault, &mut saida, (aba, editar), minimapa);
+            let recolhido = &mut self.painel_recolhido;
+            tela(
+                ui,
+                estado,
+                vault,
+                &mut saida,
+                (aba, editar),
+                (minimapa, recolhido),
+            );
             estado.gravar(&mut saida);
         }
 
@@ -455,7 +549,7 @@ fn tela(
     vault: Option<&Vault>,
     saida: &mut Saida,
     (aba, editar): (u64, bool),
-    minimapa: bool,
+    (minimapa, recolhido): (bool, &mut bool),
 ) {
     let escuro = ui.visuals().dark_mode;
     let Carga::Pronta(lido) = &estado.carga else {
@@ -470,10 +564,20 @@ fn tela(
     );
     let fundo = desenho::cor_de_fundo(&lido.cena);
 
-    let area = ui.available_rect_before_wrap();
+    let tudo = ui.available_rect_before_wrap();
     // O id é fixo para o foco (e o teclado) ficar no desenho entre os quadros.
-    ui.advance_cursor_after_rect(area);
+    ui.advance_cursor_after_rect(tudo);
     let id = ui.scope_id().with(("excalidraw-canvas", aba));
+    // Com algo selecionado, a coluna de estilo toma o lado direito: nada fica coberto.
+    let com_coluna = editar && estado.edicao.dono(id) && !estado.edicao.selecao.is_empty();
+    let largura_da_coluna = if !com_coluna {
+        0.0
+    } else if *recolhido || tudo.width() < 2.0 * LARGURA_DA_COLUNA {
+        40.0
+    } else {
+        LARGURA_DA_COLUNA
+    };
+    let area = Rect::from_min_max(tudo.min, tudo.max - Vec2::new(largura_da_coluna, 0.0));
     let resposta = ui.interact(area, id, Sense::click_and_drag());
     estado.tela_id = Some(id);
     // Só para ver, o clique também dá o foco (para o Ctrl+F).
@@ -576,27 +680,29 @@ fn tela(
         pan: estado.pan,
         zoom: estado.zoom,
     };
+    let links = links_de(estado.edicao.cena(&lido.cena), &pintura);
     let link_em = |posicao: Pos2| {
         let ponto = camera.desenho(posicao);
-        pintura
-            .itens
+        links
             .iter()
             .rev()
-            .filter(|item| item.caixa.contem(ponto))
-            .find_map(|item| item.link.as_deref())
+            .find(|(caixa, _)| caixa.contem(ponto))
+            .map(|(_, link)| link.as_str())
     };
-    // Com uma ferramenta de criar na mão, o clique não segue link.
+    // Com uma ferramenta de criar na mão, o clique não segue link. Editando, o clique seleciona:
+    // o link segue com Ctrl ou pelo ícone.
     let selecionando = !editar || estado.edicao.ferramenta == Ferramenta::Selecao;
-    if !espaco && selecionando && resposta.hovered() && ponteiro.and_then(link_em).is_some() {
-        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    let pede_link = !editar || ui.input(|input| input.modifiers.command);
+    let mut seguir = None;
+    if !espaco && selecionando && pede_link {
+        if resposta.hovered() && ponteiro.and_then(link_em).is_some() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        if resposta.clicked_by(egui::PointerButton::Primary) {
+            seguir = resposta.interact_pointer_pos().and_then(link_em);
+        }
     }
-    if !espaco
-        && selecionando
-        && resposta.clicked_by(egui::PointerButton::Primary)
-        && let Some(link) = resposta.interact_pointer_pos().and_then(link_em)
-    {
-        saida.seguir = Some(destino_do_link(link).to_owned());
-    }
+    let mut seguir = seguir.map(str::to_owned);
 
     let base = editar.then(|| Base {
         lido: &lido.cena,
@@ -634,7 +740,16 @@ fn tela(
         }
         uri_da_imagem(vault, caminho, fonte)
     };
-    pintar_itens(ui.ctx(), &pintor, camera, &pintura, area, &mut resolver);
+    // O texto que está no campo não aparece por baixo dele.
+    let oculto = estado.edicao.editando();
+    pintar_itens(
+        ui.ctx(),
+        &pintor,
+        camera,
+        &pintura,
+        (area, oculto),
+        &mut resolver,
+    );
     if let Some(busca) = &estado.busca {
         let cor = ui.visuals().hyperlink_color;
         for (n, cantos) in achados.iter().enumerate() {
@@ -654,15 +769,156 @@ fn tela(
             .edicao
             .pintar_sobre(&pintor, camera, &lido.cena, cor, miolo);
         if estado.edicao.dono(resposta.id) {
-            estado.edicao.painel_de_estilo(ui, area, base);
+            if com_coluna {
+                let coluna = Rect::from_min_max(Pos2::new(area.max.x, tudo.min.y), tudo.max);
+                coluna_de_estilo(ui, coluna, (aba, recolhido), &mut estado.edicao, base);
+            }
             estado.edicao.campo_de_texto(ui, camera, area, base);
             let centro = camera.desenho(area.center());
             estado.edicao.escolher_imagem(ui.ctx(), centro, base);
             estado.edicao.janelas(ui.ctx(), centro, base);
         }
     }
+    // A coluna aparece (ou some) no quadro seguinte ao da seleção.
+    if editar && estado.edicao.selecao.is_empty() == com_coluna {
+        ui.ctx().request_repaint();
+    }
+    if selecionando {
+        let cor = ui.visuals().hyperlink_color;
+        let miolo = ui.visuals().extreme_bg_color;
+        for (n, (caixa, link)) in links.iter().enumerate() {
+            let canto = camera.tela([caixa.x1, caixa.y0]);
+            let botao = Rect::from_center_size(canto + Vec2::new(12.0, -12.0), Vec2::splat(18.0));
+            if !area.contains_rect(botao) {
+                continue;
+            }
+            let id = ui.scope_id().with(("excalidraw-link", aba, n));
+            let icone = ui.interact(botao, id, Sense::click());
+            icone.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Link, true, t("Open link")));
+            saida.marcas.push(("excalidraw-link", botao));
+            pintor.circle(botao.center(), 9.0, miolo, Stroke::new(1.0, cor));
+            pintor.text(
+                botao.center(),
+                egui::Align2::CENTER_CENTER,
+                "↗",
+                egui::FontId::proportional(12.0),
+                cor,
+            );
+            if icone.on_hover_text(link).clicked() {
+                seguir = Some(link.clone());
+            }
+        }
+    }
+    if let Some(link) = seguir {
+        let destino = destino_do_link(&link).to_owned();
+        if nota_que_falta(vault, &estado.caminho, &destino) {
+            estado.criar = Some(destino);
+        } else {
+            saida.seguir = Some(destino);
+        }
+    }
+    confirmar_criacao(ui.ctx(), estado, aba, saida);
     if minimapa {
         desenhar_minimapa(ui, estado, &pintura, area, aba, saida);
+    }
+}
+
+const LARGURA_DA_COLUNA: f32 = 200.0;
+
+/// A coluna de estilo, com o botão de recolher.
+fn coluna_de_estilo(
+    ui: &mut egui::Ui,
+    coluna: Rect,
+    (aba, recolhido): (u64, &mut bool),
+    edicao: &mut Edicao,
+    base: &Base,
+) {
+    let traco = ui.visuals().widgets.noninteractive.bg_stroke;
+    ui.painter()
+        .line_segment([coluna.left_top(), coluna.left_bottom()], traco);
+    let mut filho = ui.new_child(
+        egui::UiBuilder::new()
+            .id_salt(("excalidraw-estilo", aba))
+            .max_rect(coluna.shrink2(Vec2::new(7.0, 2.0)))
+            .layout(egui::Layout::top_down(egui::Align::Min)),
+    );
+    filho.set_clip_rect(coluna.intersect(ui.clip_rect()));
+    // Painel estreito demais fica recolhido.
+    let estreita = coluna.width() < LARGURA_DA_COLUNA;
+    let (icone, nome) = if estreita {
+        (Icone::Mostrar, "Show style panel")
+    } else {
+        (Icone::Recolher, "Hide style panel")
+    };
+    if icones::botao(&mut filho, icone, t(nome), false, true).clicked() {
+        *recolhido = !*recolhido;
+        filho.ctx().request_repaint();
+    }
+    if !estreita {
+        egui::ScrollArea::vertical()
+            .id_salt(("excalidraw-estilo-rolagem", aba))
+            .auto_shrink(false)
+            .show(&mut filho, |ui| edicao.painel_de_estilo(ui, base));
+    }
+}
+
+/// Os links clicáveis: o do `embeddable` e o de qualquer elemento.
+fn links_de(cena: &Cena, pintura: &Pintura) -> Vec<(Caixa, String)> {
+    let escritos: HashMap<&str, &str> = cena
+        .vivos()
+        .filter_map(|e| Some((e.id.as_str(), e.geo.link.as_deref()?)))
+        .collect();
+    pintura
+        .itens
+        .iter()
+        .filter_map(|item| {
+            let link = item
+                .link
+                .as_deref()
+                .or_else(|| escritos.get(item.id.as_str()).copied())?;
+            (!link.is_empty()).then(|| (item.caixa, link.to_owned()))
+        })
+        .collect()
+}
+
+/// Seguir o destino criaria uma nota: não é endereço e não resolve para arquivo nenhum.
+fn nota_que_falta(vault: Option<&Vault>, desenho: &Path, destino: &str) -> bool {
+    let endereco = destino.split_once(':').is_some_and(|(esquema, _)| {
+        esquema.starts_with(|c: char| c.is_ascii_alphabetic())
+            && esquema
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+    });
+    !endereco
+        && !destino.starts_with('#')
+        && vault.is_some_and(|vault| {
+            vault.resolve_destination(desenho, destino).is_none()
+                && vault.resolve_attachment(desenho, destino).is_none()
+        })
+}
+
+fn confirmar_criacao(ctx: &egui::Context, estado: &mut Estado, aba: u64, saida: &mut Saida) {
+    let Some(destino) = estado.criar.clone() else {
+        return;
+    };
+    let id = egui::Id::unique(("excalidraw-criar", aba));
+    let janela = egui::Modal::new(id).show(ctx, |ui| {
+        ui.set_width(320.0);
+        ui.strong(t("This note does not exist"));
+        ui.label(&destino);
+        ui.horizontal(|ui| {
+            let criar = ui.button(t("Create note")).clicked();
+            (criar, ui.button(t("Cancel")).clicked())
+        })
+        .inner
+    });
+    let (criar, cancelar) = janela.inner;
+    if criar {
+        saida.seguir = Some(destino);
+    }
+    if criar || cancelar || janela.should_close() {
+        estado.criar = None;
+        ctx.request_repaint();
     }
 }
 
@@ -783,10 +1039,13 @@ fn pintar_itens(
     pintor: &egui::Painter,
     camera: Camera,
     pintura: &Pintura,
-    visivel: Rect,
+    (visivel, oculto): (Rect, Option<&str>),
     resolver: &mut dyn FnMut(&Fonte) -> Option<String>,
 ) {
     for item in &pintura.itens {
+        if oculto == Some(item.id.as_str()) {
+            continue;
+        }
         let caixa = Rect::from_min_max(
             camera.tela([item.caixa.x0, item.caixa.y0]),
             camera.tela([item.caixa.x1, item.caixa.y1]),
@@ -1058,7 +1317,14 @@ pub fn embutido(
             pintor.rect_filled(rect, 0.0, cor32(fundo));
         }
         let mut resolver = |fonte: &Fonte| uri_da_imagem(Some(vault), &guardado.caminho, fonte);
-        pintar_itens(ui.ctx(), &pintor, camera, pintura, rect, &mut resolver);
+        pintar_itens(
+            ui.ctx(),
+            &pintor,
+            camera,
+            pintura,
+            (rect, None),
+            &mut resolver,
+        );
     }
     resposta.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
