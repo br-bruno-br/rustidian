@@ -1,8 +1,11 @@
+use alloc::sync::Arc;
+
 use emath::Vec2;
+use epaint::Color32;
 
 use super::{
-    BytesLoader as _, Context, HashMap, ImagePoll, Mutex, SizeHint, SizedTexture, TextureHandle,
-    TextureLoadResult, TextureLoader, TextureOptions, TexturePoll,
+    BytesLoader as _, ColorImage, Context, HashMap, ImagePoll, Mutex, SizeHint, SizedTexture,
+    TextureHandle, TextureLoadResult, TextureLoader, TextureOptions, TexturePoll,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -76,7 +79,11 @@ impl TextureLoader for DefaultTextureLoader {
             match ctx.try_load_image(uri, size_hint)? {
                 ImagePoll::Pending { size } => Ok(TexturePoll::Pending { size }),
                 ImagePoll::Ready { image } => {
+                    // The layout keeps the original size, even if the texture is smaller.
                     let source_size = image.source_size;
+                    // Rustidian: the backend panics on a texture larger than it supports.
+                    let max_side = ctx.input(|i| i.max_texture_side);
+                    let image = fit_to_max_side(image, max_side);
                     let handle = ctx.load_texture(uri, image, texture_options);
                     let texture = SizedTexture::new(handle.id(), source_size);
                     bucket.insert(
@@ -151,4 +158,47 @@ impl TextureLoader for DefaultTextureLoader {
 
 fn is_svg(uri: &str) -> bool {
     super::has_extension(uri, "svg")
+}
+
+/// Shrink `image`, keeping its aspect ratio, so that neither side exceeds `max_side`.
+///
+/// Each new texel is the average of the block of old texels it covers (box filter).
+/// An image that already fits is returned as is, without a copy.
+fn fit_to_max_side(image: Arc<ColorImage>, max_side: usize) -> Arc<ColorImage> {
+    let [width, height] = image.size;
+    let longest = width.max(height);
+    if longest <= max_side || max_side == 0 {
+        return image;
+    }
+
+    let scaled = |side: usize| {
+        let scaled = side as u64 * max_side as u64 / longest as u64;
+        (scaled as usize).max(1).min(side)
+    };
+    let (new_width, new_height) = (scaled(width), scaled(height));
+
+    let mut pixels = Vec::with_capacity(new_width * new_height);
+    for y in 0..new_height {
+        let top = y * height / new_height;
+        let bottom = (y + 1) * height / new_height;
+        for x in 0..new_width {
+            let left = x * width / new_width;
+            let right = (x + 1) * width / new_width;
+
+            // `Color32` is premultiplied, so a plain average treats transparency correctly.
+            let mut sum = [0_u64; 4];
+            for row in top..bottom {
+                for pixel in &image.pixels[row * width + left..row * width + right] {
+                    for (total, channel) in sum.iter_mut().zip(pixel.to_array()) {
+                        *total += u64::from(channel);
+                    }
+                }
+            }
+            let count = ((bottom - top) * (right - left)) as u64;
+            let [r, g, b, a] = sum.map(|total| ((total + count / 2) / count) as u8);
+            pixels.push(Color32::from_rgba_premultiplied(r, g, b, a));
+        }
+    }
+
+    Arc::new(ColorImage::new([new_width, new_height], pixels).with_source_size(image.source_size))
 }
