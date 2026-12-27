@@ -163,6 +163,9 @@ pub struct CenaEditavel {
     desfeitos: Vec<Passo>,
     /// Elementos que o desfazer tirou da cena (no arquivo, viram apagados).
     removidos: HashSet<String>,
+    /// O maior `index` já dado nesta edição: quem o desfazer tirou continua no arquivo, com o
+    /// dele, e o próximo elemento não pode repeti-lo.
+    maior_indice: Option<String>,
 }
 
 impl CenaEditavel {
@@ -175,6 +178,7 @@ impl CenaEditavel {
             feitos: Vec::new(),
             desfeitos: Vec::new(),
             removidos: HashSet::new(),
+            maior_indice: None,
         })
     }
 
@@ -376,13 +380,11 @@ impl CenaEditavel {
             .filter(|id| !curto || id.chars().count() == 8)
             .map(str::to_owned);
         let id = pedido.unwrap_or_else(|| self.id_novo(if curto { 8 } else { 21 }));
-        let ultimo = self
-            .cena
-            .elementos
-            .iter()
-            .filter_map(|e| e.bruto.get("index").and_then(Value::as_str))
-            .max();
-        let indice = indice_depois(ultimo).map_or(Value::Null, Value::String);
+        let novo_indice = indice_depois(self.ultimo_indice());
+        if novo_indice.is_some() {
+            self.maior_indice.clone_from(&novo_indice);
+        }
+        let indice = novo_indice.map_or(Value::Null, Value::String);
         let mut bruto = completar(dados, &tipo, &id, indice);
 
         let mut texto_md = None;
@@ -1137,9 +1139,16 @@ impl CenaEditavel {
                 self.mudar(outra, |atual| *atual = bruto);
             }
         }
+        // O antigo fica no arquivo, apagado, antes do novo: cada um com o seu `index`.
+        let indice = self.indice_de_quem_substitui(posicao);
         self.anotar(posicao);
         self.removidos.insert(id.to_owned());
         let elemento = &mut self.cena.elementos[posicao];
+        if let Some(indice) = indice {
+            elemento
+                .bruto
+                .insert("index".to_owned(), Value::String(indice));
+        }
         elemento.id.clone_from(&novo);
         elemento
             .bruto
@@ -1162,6 +1171,33 @@ impl CenaEditavel {
         self.reindexar();
         self.cena.revisao += 1;
         Ok(novo)
+    }
+
+    /// O maior `index` da cena e dos que o desfazer tirou dela.
+    fn ultimo_indice(&self) -> Option<&str> {
+        self.cena
+            .elementos
+            .iter()
+            .filter_map(|e| e.bruto.get("index").and_then(Value::as_str))
+            .chain(self.maior_indice.as_deref())
+            .max()
+    }
+
+    /// Um `index` entre o do elemento em `posicao` e o do seguinte, para quem toma o lugar dele.
+    fn indice_de_quem_substitui(&mut self, posicao: usize) -> Option<String> {
+        fn indice(e: &Elemento) -> Option<&str> {
+            e.bruto.get("index").and_then(Value::as_str)
+        }
+        let atual = indice(&self.cena.elementos[posicao])?;
+        let novo = match self.cena.elementos.get(posicao + 1).and_then(indice) {
+            Some(seguinte) => indice_entre(Some(atual), Some(seguinte)),
+            // No fim: depois de tudo que já foi dado.
+            None => indice_depois(self.ultimo_indice()),
+        };
+        if novo.as_deref() > self.maior_indice.as_deref() {
+            self.maior_indice.clone_from(&novo);
+        }
+        novo
     }
 
     /// O rótulo de uma linha ou seta fica no meio do caminho, sem girar.
@@ -1461,7 +1497,7 @@ impl CenaEditavel {
             posicoes
         };
         for posicao in posicoes {
-            if self.cena.elementos[posicao].bruto.get(chave) != Some(&valor) {
+            if !ja_vale(&self.cena.elementos[posicao], chave, &valor) {
                 let valor = valor.clone();
                 self.mudar(posicao, |bruto| {
                     bruto.insert(chave.to_owned(), valor);
@@ -2499,6 +2535,23 @@ fn planejar_elementos(
         );
     }
     Ok(saida)
+}
+
+/// Escolher o que já vale não é editar, mesmo que o arquivo não o diga por extenso (o padrão de
+/// uma chave ausente) ou o escreva de outro jeito (`2.0`, cor em maiúsculas).
+fn ja_vale(elemento: &Elemento, chave: &str, valor: &Value) -> bool {
+    if chave.ends_with("Color")
+        && let Some(cor) = valor.as_str()
+    {
+        let atual = match chave {
+            "strokeColor" => Some(elemento.geo.traco.as_str()),
+            _ => elemento.geo.fundo.as_deref(),
+        };
+        return atual.unwrap_or("transparent").eq_ignore_ascii_case(cor);
+    }
+    let mut com = elemento.bruto.clone();
+    com.insert(chave.to_owned(), valor.clone());
+    Geometria::de_bruto(&com) == Geometria::de_bruto(&elemento.bruto)
 }
 
 /// Trocas numa seção: (id, valor novo), e `None` tira a entrada.

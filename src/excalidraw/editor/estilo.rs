@@ -127,7 +127,11 @@ fn redimensionar_letra(
     let Some(e) = cena.elemento(id) else {
         return Ok(());
     };
-    let (_, altura_linha, mono) = fonte_do_texto(&e.geo);
+    let (atual, altura_linha, mono) = fonte_do_texto(&e.geo);
+    // O tamanho que já é o dele não remede a caixa.
+    if (atual - tamanho).abs() < 0.01 {
+        return Ok(());
+    }
     let cru = cru_de(cena.cena(), e);
     let dentro = e.geo.container.clone();
     let largura = dentro

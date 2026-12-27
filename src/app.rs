@@ -2314,6 +2314,7 @@ impl NotesApp {
         self.settle_saves();
         self.tabs.iter().any(|tab| tab.document.dirty())
             || self.card_tabs.iter().any(|tab| tab.document.dirty())
+            || self.desenhos.tem_texto_pendente()
     }
 
     fn new_tab(&mut self) {
@@ -2519,18 +2520,41 @@ impl NotesApp {
         self.save_cards()
     }
 
+    /// A regra de todo caminho que fecha abas: confirma o campo de texto aberto nos desenhos e
+    /// só deixa fechar se nenhuma das abas `ids` ficou com um texto que não deu para gravar (ele
+    /// continua no campo, com o aviso).
+    fn liberar_desenhos(&mut self, ids: &[u64]) -> bool {
+        self.encerrar_desenhos(true);
+        !ids.iter().any(|&id| self.desenhos.campo_aberto(id))
+    }
+
+    fn ids_das_abas(&self, indices: &[usize]) -> Vec<u64> {
+        indices
+            .iter()
+            .filter_map(|&index| self.tabs.get(index).map(Tab::id))
+            .collect()
+    }
+
+    /// As abas que a ação pendente fecha; `None`: o que ela faz larga tudo (sair, trocar de
+    /// cofre ou de espaço de trabalho).
+    fn abas_do_pendente(&self, pending: &Pending) -> Option<Vec<u64>> {
+        let indices = match pending {
+            Pending::CloseTab(index) => vec![*index],
+            Pending::CloseOtherTabs(keep) => rustidian::tab::other_tab_indices(&self.tabs, *keep),
+            Pending::CloseTabsToRight(keep) => rustidian::tab::right_tab_indices(&self.tabs, *keep),
+            _ => return None,
+        };
+        Some(self.ids_das_abas(&indices))
+    }
+
     fn request_close_tab(&mut self, index: usize) {
         if self.tabs[index].pinned {
             self.toggle_pin(index);
             return;
         }
-        if self.tabs[index].is_drawing_tab() {
-            let id = self.tabs[index].id();
-            self.encerrar_desenhos(true);
-            // O texto que não deu para gravar fica no campo, com o aviso: a aba não fecha.
-            if self.desenhos.campo_aberto(id) {
-                return;
-            }
+        let id = self.tabs[index].id();
+        if !self.liberar_desenhos(&[id]) {
+            return;
         }
         if self.tabs[index].document.dirty() && !self.save(index) {
             self.pending = Some(Pending::CloseTab(index));
@@ -2559,6 +2583,9 @@ impl NotesApp {
 
     fn request_close_other_tabs_for(&mut self, keep: u64) {
         let indices = rustidian::tab::other_tab_indices(&self.tabs, keep);
+        if !self.liberar_desenhos(&self.ids_das_abas(&indices)) {
+            return;
+        }
         if indices
             .into_iter()
             .all(|index| !self.tabs[index].document.dirty() || self.save(index))
@@ -2577,6 +2604,9 @@ impl NotesApp {
 
     fn request_close_tabs_to_right(&mut self, keep: u64) {
         let indices = rustidian::tab::right_tab_indices(&self.tabs, keep);
+        if !self.liberar_desenhos(&self.ids_das_abas(&indices)) {
+            return;
+        }
         if indices
             .into_iter()
             .all(|index| !self.tabs[index].document.dirty() || self.save(index))
@@ -6657,7 +6687,19 @@ impl NotesApp {
                     ui.horizontal(|ui| {
                         let save = ui.button("Salvar e continuar");
                         crate::ui_probe::record(ctx, "pending-save", save.rect);
-                        if save.clicked() {
+                        // Um texto que não grava não vai embora com o "Salvar": o diálogo sai e
+                        // o campo fica, com o aviso.
+                        let preso = save.clicked()
+                            && match self.abas_do_pendente(&pending) {
+                                Some(ids) => !self.liberar_desenhos(&ids),
+                                None => {
+                                    self.encerrar_desenhos(true);
+                                    self.desenhos.tem_texto_pendente()
+                                }
+                            };
+                        if preso {
+                            self.pending = None;
+                        } else if save.clicked() {
                             let indices: Vec<usize> = match &pending {
                                 Pending::CloseTab(index) => vec![*index],
                                 Pending::CloseOtherTabs(keep) => {
@@ -6700,6 +6742,10 @@ impl NotesApp {
                         crate::ui_probe::record(ctx, "pending-discard", discard.rect);
                         if discard.clicked() {
                             self.pending = None;
+                            if !matches!(pending, Pending::RestoreSnapshot(_)) {
+                                let largam = self.abas_do_pendente(&pending);
+                                self.desenhos.largar_campos(largam.as_deref());
+                            }
                             self.run_pending(pending.clone(), ctx);
                         }
                         let cancel = ui.button("Cancelar");

@@ -69,17 +69,20 @@ fn parece_id(linha: &str, acento: usize) -> bool {
     branco && (1..=8).contains(&tamanho)
 }
 
-/// O texto na forma em que entra em `## Text Elements`. O que a leitura confundiria com uma marca
-/// (uma linha `%%` ou de título de seção, ou um ` ^xxxx` no fim de uma linha) ganha um espaço de
-/// largura zero, que `ler_textos` tira. O JSON guarda o texto como foi digitado.
+/// O texto na forma em que entra em `## Text Elements`. O que a leitura confundiria com outra
+/// coisa ganha um espaço de largura zero, que `ler_textos` tira: uma linha `%%` ou de título de
+/// seção, um ` ^xxxx` no fim de uma linha e uma primeira linha vazia (a seção a tomaria pela
+/// separação entre dois textos). Onde o texto já tinha esse caractere num desses lugares, entra
+/// mais um: assim o que se escreveu volta igual. O JSON guarda o texto como foi digitado.
 pub(crate) fn escapar(cru: &str) -> Cow<'_, str> {
     let precisa = |linha: &str| {
-        e_marca(linha)
+        e_marca(sem_invisiveis(linha))
             || linha
                 .match_indices('^')
-                .any(|(acento, _)| parece_id(linha, acento))
+                .any(|(acento, _)| acento_de_id(linha, acento).is_some())
     };
-    if !cru.split('\n').any(precisa) {
+    let comeco_vazio = cru.trim_start_matches(INVISIVEL).starts_with('\n');
+    if !comeco_vazio && !cru.split('\n').any(precisa) {
         return Cow::Borrowed(cru);
     }
     let linhas: Vec<String> = cru
@@ -88,17 +91,35 @@ pub(crate) fn escapar(cru: &str) -> Cow<'_, str> {
             let mut nova = linha.to_owned();
             // De trás para a frente, para os lugares da frente continuarem valendo.
             for (acento, _) in linha.match_indices('^').rev() {
-                if parece_id(linha, acento) {
+                if acento_de_id(linha, acento).is_some() {
                     nova.insert(acento, INVISIVEL);
                 }
             }
-            if e_marca(linha) {
+            if e_marca(sem_invisiveis(linha)) {
                 nova.push(INVISIVEL);
             }
             nova
         })
         .collect();
-    Cow::Owned(linhas.join("\n"))
+    let mut saida = linhas.join("\n");
+    if comeco_vazio {
+        saida.insert(0, INVISIVEL);
+    }
+    Cow::Owned(saida)
+}
+
+/// A linha sem os espaços e os invisíveis do fim.
+fn sem_invisiveis(linha: &str) -> &str {
+    linha.trim_end_matches(|c: char| c == INVISIVEL || c.is_whitespace())
+}
+
+/// Se o `^` em `acento`, sem os invisíveis colados antes dele, seria lido como fim de entrada:
+/// quantos são esses invisíveis.
+fn acento_de_id(linha: &str, acento: usize) -> Option<usize> {
+    let antes = linha[..acento].trim_end_matches(INVISIVEL);
+    let invisiveis = (acento - antes.len()) / INVISIVEL.len_utf8();
+    let sem = format!("{antes}{}", &linha[acento..]);
+    parece_id(&sem, antes.len()).then_some(invisiveis)
 }
 
 /// O inverso de `escapar`: só sai o que ela poria.
@@ -106,21 +127,25 @@ fn desescapar(cru: &str) -> String {
     if !cru.contains(INVISIVEL) {
         return cru.to_owned();
     }
+    // Uma primeira linha vazia protegida: o que houver de linhas em branco antes dela é da seção.
+    let texto = cru.trim_start_matches('\n');
+    let cru = match texto.strip_prefix(INVISIVEL) {
+        Some(resto) if resto.trim_start_matches(INVISIVEL).starts_with('\n') => resto,
+        _ => cru,
+    };
     cru.split('\n')
         .map(|linha| {
             let mut nova = linha.to_owned();
             if let Some(sem) = nova.strip_suffix(INVISIVEL)
-                && e_marca(sem)
+                && e_marca(sem_invisiveis(sem))
             {
                 nova = sem.to_owned();
             }
             // De trás para a frente: o que vem depois já está como o original.
-            let postos: Vec<usize> = nova.match_indices(INVISIVEL).map(|(p, _)| p).collect();
-            for posicao in postos.into_iter().rev() {
-                let mut sem = nova.clone();
-                sem.remove(posicao);
-                if sem[posicao..].starts_with('^') && parece_id(&sem, posicao) {
-                    nova = sem;
+            let acentos: Vec<usize> = nova.match_indices('^').map(|(p, _)| p).collect();
+            for acento in acentos.into_iter().rev() {
+                if acento_de_id(&nova, acento).is_some_and(|n| n > 0) {
+                    nova.remove(acento - INVISIVEL.len_utf8());
                 }
             }
             nova
@@ -338,6 +363,11 @@ mod tests {
             "a\n## Element Links \nb",
             "sem nada ^ demais aqui",
             "^a ^b",
+            "\n\ndepois de duas linhas vazias",
+            "\u{200B}\ncomeça com invisível",
+            "a \u{200B}^b",
+            "%%\u{200B}",
+            "## Drawing\u{200B}",
         ] {
             let corpo = format!("{} ^Ab12Cd34\n\nOutro ^Zz99Yy88\n\n", escapar(cru));
             assert_eq!(

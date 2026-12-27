@@ -210,6 +210,8 @@ enum Gesto {
         quadro: Quadro,
         ids: Vec<String>,
         tela: Pos2,
+        /// Da posição apertada até o centro da alça: pegar fora do centro não muda o tamanho.
+        pega: Ponto,
         arrastou: bool,
     },
     Girar {
@@ -217,6 +219,7 @@ enum Gesto {
         de: f64,
         ids: Vec<String>,
         tela: Pos2,
+        pega: Ponto,
         arrastou: bool,
     },
     Laco {
@@ -242,6 +245,7 @@ enum Gesto {
         id: String,
         indice: usize,
         tela: Pos2,
+        pega: Ponto,
         arrastou: bool,
     },
     Texto {
@@ -348,6 +352,16 @@ impl Edicao {
 
     pub(super) fn campo_aberto(&self) -> bool {
         self.campo.is_some()
+    }
+
+    /// O campo tem texto escrito que ainda não entrou no desenho.
+    pub(super) fn texto_pendente(&self) -> bool {
+        self.campo.as_ref().is_some_and(|c| c.texto != c.antes)
+    }
+
+    /// Fecha o campo sem gravar: quem usa escolheu descartar.
+    pub(super) fn largar_campo(&mut self) {
+        self.campo = None;
     }
 
     /// O elemento cujo texto está no campo: a tela não o pinta por baixo.
@@ -765,9 +779,14 @@ impl Edicao {
         }
         let cena = self.cena.as_ref().map_or(base.lido, CenaEditavel::cena);
         if let Some((id, indice)) = ponto_em(cena, &self.selecao, camera, pos) {
+            let pega = cena
+                .elemento(&id)
+                .and_then(|e| desenho::pontos_absolutos(&e.geo).get(indice).copied())
+                .map_or([0.0; 2], |p| [p[0] - ponto[0], p[1] - ponto[1]]);
             self.gesto = Some(Gesto::Ponto {
                 id,
                 indice,
+                pega,
                 tela: pos,
                 arrastou: false,
             });
@@ -777,11 +796,19 @@ impl Edicao {
             && let Some(alca) = alca_em(cena, &self.selecao, quadro, camera, pos)
         {
             let ids = self.selecao.clone();
+            let pega = alcas(cena, &ids, quadro, camera)
+                .into_iter()
+                .find(|(qual, _)| *qual == alca)
+                .map_or([0.0; 2], |(_, centro)| {
+                    let centro = camera.desenho(centro);
+                    [centro[0] - ponto[0], centro[1] - ponto[1]]
+                });
             self.gesto = Some(match alca {
                 Some(alca) => Gesto::Escalar {
                     alca,
                     quadro,
                     ids,
+                    pega,
                     tela: pos,
                     arrastou: false,
                 },
@@ -789,6 +816,7 @@ impl Edicao {
                     centro: quadro.centro,
                     de: (ponto[1] - quadro.centro[1]).atan2(ponto[0] - quadro.centro[0]),
                     ids,
+                    pega,
                     tela: pos,
                     arrastou: false,
                 },
@@ -887,12 +915,18 @@ impl Edicao {
                 quadro,
                 ids,
                 tela,
+                pega,
                 arrastou,
             } => {
                 *arrastou |= pos.distance(*tela) > LIMIAR;
                 if *arrastou {
+                    let ponto = [ponto[0] + pega[0], ponto[1] + pega[1]];
                     certo = self.aplicar(base.fonte, |cena| {
                         cena.cancelar_passo();
+                        // De volta aonde se pegou: nada muda, nem um byte.
+                        if pos == *tela {
+                            return Ok(());
+                        }
                         escalar(cena, ctx, ids, *quadro, *alca, ponto, shift)?;
                         religar(cena, ids)
                     });
@@ -903,12 +937,22 @@ impl Edicao {
                 de,
                 ids,
                 tela,
+                pega,
                 arrastou,
             } => {
                 *arrastou |= pos.distance(*tela) > LIMIAR;
                 if *arrastou {
+                    // Um só: o que vale é onde a alça está; vários: quanto o ponteiro andou.
+                    let ponto = if ids.len() == 1 {
+                        [ponto[0] + pega[0], ponto[1] + pega[1]]
+                    } else {
+                        ponto
+                    };
                     certo = self.aplicar(base.fonte, |cena| {
                         cena.cancelar_passo();
+                        if pos == *tela {
+                            return Ok(());
+                        }
                         girar(cena, ids, *centro, *de, ponto, shift)?;
                         religar(cena, ids)
                     });
@@ -977,12 +1021,17 @@ impl Edicao {
                 id,
                 indice,
                 tela,
+                pega,
                 arrastou,
             } => {
                 *arrastou |= pos.distance(*tela) > LIMIAR;
                 if *arrastou {
+                    let ponto = [ponto[0] + pega[0], ponto[1] + pega[1]];
                     certo = self.aplicar(base.fonte, |cena| {
                         cena.cancelar_passo();
+                        if pos == *tela {
+                            return Ok(());
+                        }
                         puxar_ponto(cena, id, *indice, ponto)
                     });
                 }
@@ -1945,20 +1994,20 @@ fn forma_em(cena: &Cena, p: Ponto) -> Option<String> {
     cena.elementos
         .iter()
         .rev()
-        .find(|e| {
-            let c = envoltoria(&e.geo);
-            let perto = Caixa {
-                x0: c.x0 - FOLGA_DA_LIGACAO,
-                y0: c.y0 - FOLGA_DA_LIGACAO,
-                x1: c.x1 + FOLGA_DA_LIGACAO,
-                y1: c.y1 + FOLGA_DA_LIGACAO,
-            };
-            alcancavel(e)
-                && e.geo.container.is_none()
-                && ligacoes::ligavel(&e.geo.tipo)
-                && perto.contem(p)
-        })
+        .find(|e| alcanca(e, p, FOLGA_DA_LIGACAO))
         .map(|e| e.id.clone())
+}
+
+/// Uma ponta de seta em `p`, a até `folga` da caixa de `e`, pode se prender nele.
+fn alcanca(e: &Elemento, p: Ponto, folga: f64) -> bool {
+    let c = envoltoria(&e.geo);
+    let perto = Caixa {
+        x0: c.x0 - folga,
+        y0: c.y0 - folga,
+        x1: c.x1 + folga,
+        y1: c.y1 + folga,
+    };
+    alcancavel(e) && e.geo.container.is_none() && ligacoes::ligavel(&e.geo.tipo) && perto.contem(p)
 }
 
 fn refs(ids: &[String]) -> Vec<&str> {
@@ -2214,10 +2263,27 @@ fn puxar_ponto(
         &e.geo.ligacao_inicio
     };
     let outra = outra.as_ref().map(|l| l.elemento_id.clone());
+    let desta = if indice == 0 {
+        e.geo.ligacao_inicio.clone()
+    } else {
+        e.geo.ligacao_fim.clone()
+    };
     cena.definir_pontos(id, &pontos)?;
     if seta && (indice == 0 || indice == n - 1) {
-        // As duas pontas na mesma forma não se prendem: não haveria caminho.
-        let forma = forma_em(cena.cena(), p).filter(|f| outra.as_ref() != Some(f));
+        // Fora de toda forma, a ligação que já havia vale até a distância dela.
+        let forma = forma_em(cena.cena(), p)
+            .or_else(|| {
+                desta
+                    .filter(|l| {
+                        let folga = l.gap.map_or(0.0, |gap| gap + 1.0);
+                        cena.cena()
+                            .elemento(&l.elemento_id)
+                            .is_some_and(|e| alcanca(e, p, folga))
+                    })
+                    .map(|l| l.elemento_id)
+            })
+            // As duas pontas na mesma forma não se prendem: não haveria caminho.
+            .filter(|f| outra.as_ref() != Some(f));
         cena.ligar_ponta(id, indice == 0, forma.as_deref())?;
     }
     cena.acompanhar(&[id])

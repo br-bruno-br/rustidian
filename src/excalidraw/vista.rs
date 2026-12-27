@@ -339,6 +339,33 @@ impl Gerente {
             .is_some_and(|estado| estado.edicao.campo_aberto())
     }
 
+    /// Há texto escrito num campo que ainda não entrou no desenho (nem pôde ser gravado).
+    pub fn tem_texto_pendente(&self) -> bool {
+        self.abas
+            .values()
+            .chain(&self.orfaos)
+            .any(|estado| estado.edicao.texto_pendente())
+    }
+
+    /// Descarta o que estiver nos campos das abas `abas`; `None`: em todos.
+    pub fn largar_campos(&mut self, abas: Option<&[u64]>) {
+        match abas {
+            Some(abas) => {
+                for aba in abas {
+                    if let Some(estado) = self.abas.get_mut(aba) {
+                        estado.edicao.largar_campo();
+                    }
+                }
+            }
+            None => {
+                for estado in self.abas.values_mut() {
+                    estado.edicao.largar_campo();
+                }
+                self.orfaos.clear();
+            }
+        }
+    }
+
     /// Os textos do desenho da aba, um por linha.
     pub fn textos(&self, aba: u64) -> Option<String> {
         let estado = self.abas.get(&aba)?;
