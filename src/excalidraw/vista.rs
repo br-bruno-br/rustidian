@@ -561,6 +561,7 @@ fn tela(
             .edicao
             .pintar_sobre(&pintor, camera, &lido.cena, cor, miolo);
         if estado.edicao.dono(resposta.id) {
+            estado.edicao.painel_de_estilo(ui, area, base);
             estado.edicao.campo_de_texto(ui, camera, area, base);
             let centro = camera.desenho(area.center());
             estado.edicao.escolher_imagem(ui.ctx(), centro, base);

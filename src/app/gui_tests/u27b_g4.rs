@@ -278,3 +278,187 @@ fn com_a_opcao_desligada_nada_edita() {
     assert_eq!(session.active_text(), AMOSTRA);
     assert_eq!(no_disco(&session, ARQUIVO), AMOSTRA);
 }
+
+// ---------------------------------------------------------------------------------------------
+// G4d: setas presas, rótulo, grupos e estilo; mais o que faltava da G4b
+// ---------------------------------------------------------------------------------------------
+
+const DESTINO: &str = "Bx2destn";
+const SETA: &str = "setaLigaCaixas_0001ab";
+
+/// Faz `gesto` com o Shift apertado.
+fn com_shift(session: &mut Session, gesto: impl FnOnce(&mut Session)) {
+    let shift = egui::Event::ModifiersChanged(egui::Modifiers::SHIFT);
+    session.harness.event(shift);
+    session.harness.step();
+    gesto(session);
+    let solto = egui::Event::ModifiersChanged(egui::Modifiers::NONE);
+    session.harness.event(solto);
+    session.harness.step();
+}
+
+/// Um retângulo de seleção em volta das duas caixas (e da seta entre elas).
+fn lacar_as_caixas(session: &mut Session) {
+    arrastar(session, [20.0, 30.0], [620.0, 140.0]);
+    let selecao = estado(session).selecao();
+    for id in [CAIXA, DESTINO] {
+        assert!(selecao.iter().any(|s| s == id), "{id}: {selecao:?}");
+    }
+}
+
+#[test]
+fn a_seta_presa_segue_a_caixa_arrastada() {
+    let mut session = cofre();
+    abrir(&mut session);
+    arrastar(&mut session, NA_CAIXA, [0.0, 60.0]);
+    let novo = esperar_gravar(&mut session, ARQUIVO, AMOSTRA);
+    let depois = cena(&novo);
+    let seta = &depois.elemento(SETA).expect("seta").geo;
+    assert!((seta.x - 264.0).abs() < 0.5, "{}", seta.x);
+    assert!((seta.y - 146.5).abs() < 0.5, "{}", seta.y);
+    let fim = seta.pontos[1];
+    assert!((seta.x + fim.0 - 416.0).abs() < 0.5);
+    assert!((seta.y + fim.1 - 121.9).abs() < 0.5);
+}
+
+#[test]
+fn uma_seta_nova_se_prende_nas_duas_caixas() {
+    let mut session = cofre();
+    abrir(&mut session);
+    session.click_label("Seta");
+    arrastar(&mut session, NA_CAIXA, [370.0, 0.0]);
+    let novo = esperar_gravar(&mut session, ARQUIVO, AMOSTRA);
+    let depois = cena(&novo);
+    let [id] = estado(&session).selecao() else {
+        panic!("a seta nova fica selecionada");
+    };
+    let seta = depois.elemento(id).expect("seta");
+    assert_eq!(seta.bruto["startBinding"]["elementId"], CAIXA);
+    assert_eq!(seta.bruto["endBinding"]["elementId"], DESTINO);
+    assert!((seta.geo.x - 264.0).abs() < 0.5, "{}", seta.geo.x);
+}
+
+#[test]
+fn a_seta_ganha_um_rotulo() {
+    let mut session = cofre();
+    abrir(&mut session);
+    clicar(&mut session, [340.0, 105.0]);
+    assert_eq!(estado(&session).selecao(), [SETA]);
+    session.key(egui::Modifiers::NONE, egui::Key::Enter);
+    session.type_text("liga");
+    session.key(egui::Modifiers::NONE, egui::Key::Enter);
+    let novo = esperar_gravar(&mut session, ARQUIVO, AMOSTRA);
+    let depois = cena(&novo);
+    let rotulo = depois
+        .vivos()
+        .find(|e| e.geo.container.as_deref() == Some(SETA))
+        .expect("o rótulo");
+    assert_eq!(rotulo.geo.texto, "liga");
+    let presos = &depois.elemento(SETA).expect("seta").bruto["boundElements"];
+    assert_eq!(presos[0]["id"], rotulo.id.as_str());
+    let meio = rotulo.geo.x + rotulo.geo.largura / 2.0;
+    assert!((meio - 340.0).abs() < 1.0, "{meio}");
+}
+
+#[test]
+fn ctrl_g_agrupa_o_clique_pega_o_grupo_e_ctrl_shift_g_desfaz() {
+    let mut session = cofre();
+    abrir(&mut session);
+    lacar_as_caixas(&mut session);
+    session.key(CTRL, egui::Key::G);
+    let agrupado = esperar_gravar(&mut session, ARQUIVO, AMOSTRA);
+    let depois = cena(&agrupado);
+    let grupos = |id: &str| depois.elemento(id).expect("elemento").geo.grupos.clone();
+    assert_eq!(grupos(CAIXA).len(), 1);
+    assert_eq!(grupos(CAIXA), grupos(DESTINO));
+    assert_eq!(grupos(CAIXA), grupos(TEXTO_NA_CAIXA));
+
+    clicar(&mut session, NO_VAZIO);
+    assert!(estado(&session).selecao().is_empty());
+    clicar(&mut session, NA_CAIXA);
+    let selecao = estado(&session).selecao();
+    assert!(selecao.iter().any(|s| s == DESTINO), "{selecao:?}");
+
+    let ctrl_shift = egui::Modifiers {
+        shift: true,
+        ..CTRL
+    };
+    session.key(ctrl_shift, egui::Key::G);
+    let solto = esperar_gravar(&mut session, ARQUIVO, &agrupado);
+    let depois = cena(&solto);
+    for id in [CAIXA, DESTINO] {
+        assert!(depois.elemento(id).expect("elemento").geo.grupos.is_empty());
+    }
+}
+
+#[test]
+fn o_painel_de_estilo_muda_a_selecao() {
+    let mut session = cofre();
+    abrir(&mut session);
+    clicar(&mut session, NA_CAIXA);
+    session.click_label("Tracejado");
+    let um = esperar_gravar(&mut session, ARQUIVO, AMOSTRA);
+    assert_eq!(
+        cena(&um).elemento(CAIXA).expect("caixa").bruto["strokeStyle"],
+        "dashed"
+    );
+
+    session.click_label("Fundo #ffc9c9");
+    let dois = esperar_gravar(&mut session, ARQUIVO, &um);
+    assert_eq!(
+        cena(&dois).elemento(CAIXA).expect("caixa").bruto["backgroundColor"],
+        "#ffc9c9"
+    );
+
+    // A cor do traço vale também para o texto preso.
+    session.click_label("Traço #e03131");
+    let tres = esperar_gravar(&mut session, ARQUIVO, &dois);
+    let depois = cena(&tres);
+    for id in [CAIXA, TEXTO_NA_CAIXA] {
+        assert_eq!(
+            depois.elemento(id).expect("elemento").bruto["strokeColor"],
+            "#e03131"
+        );
+    }
+}
+
+#[test]
+fn o_retangulo_de_selecao_com_shift_soma() {
+    let mut session = cofre();
+    abrir(&mut session);
+    clicar(&mut session, NA_CAIXA);
+    com_shift(&mut session, |session| {
+        arrastar(session, [20.0, 180.0], [160.0, 90.0]);
+    });
+    let selecao = estado(&session).selecao();
+    assert_eq!(selecao, [CAIXA, TEXTO_SOLTO], "{selecao:?}");
+    assert_eq!(session.active_text(), AMOSTRA);
+}
+
+#[test]
+fn a_alca_do_canto_redimensiona() {
+    let mut session = cofre();
+    abrir(&mut session);
+    clicar(&mut session, NA_CAIXA);
+    arrastar(&mut session, [260.0, 150.0], [40.0, 30.0]);
+    let novo = esperar_gravar(&mut session, ARQUIVO, AMOSTRA);
+    let depois = cena(&novo);
+    assert!((numero(&depois, CAIXA, "width") - 260.0).abs() < 0.5);
+    assert!((numero(&depois, CAIXA, "height") - 120.0).abs() < 0.5);
+    assert!((numero(&depois, CAIXA, "x") - 40.0).abs() < 0.5);
+    assert!((numero(&depois, CAIXA, "y") - 60.0).abs() < 0.5);
+}
+
+#[test]
+fn alinhar_a_esquerda_pelo_menu_de_acoes() {
+    let mut session = cofre();
+    abrir(&mut session);
+    lacar_as_caixas(&mut session);
+    session.click_label("Ações");
+    session.click_label("Alinhar");
+    session.click_label("Alinhar à esquerda");
+    let novo = esperar_gravar(&mut session, ARQUIVO, AMOSTRA);
+    let depois = cena(&novo);
+    assert!((numero(&depois, CAIXA, "x") - 40.0).abs() < 0.5);
+    assert!((numero(&depois, DESTINO, "x") - 40.0).abs() < 0.5);
+}

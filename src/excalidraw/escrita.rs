@@ -31,11 +31,11 @@
 //! - Antes de devolver, o texto novo é relido e comparado; se não bater, é erro e nada se grava.
 //! - `appState`, `files`, `source` e o frontmatter nunca são tocados (o modo `raw` continua `raw`).
 
-use super::cena::{Alinhamento, AlinhamentoVertical, Cena, Elemento, Geometria, Tipo};
-use super::desenho::sem_marcacao_de_link;
+use super::cena::{Alinhamento, AlinhamentoVertical, Cena, Elemento, Geometria, Ligacao, Tipo};
+use super::desenho::{self, Ponto, sem_marcacao_de_link};
 use super::envelope::{Envelope, FimDeLinha, TipoBloco};
 use super::secoes::{self, ArquivoEmbutido};
-use super::{ErroDesenho, ModoTexto, lz};
+use super::{ErroDesenho, ModoTexto, ligacoes, lz};
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 use std::collections::{HashMap, HashSet};
@@ -601,6 +601,15 @@ impl CenaEditavel {
                         }
                     }
                 }
+                for chave in ["startBinding", "endBinding"] {
+                    if linear
+                        && let Some(Value::Object(ligacao)) = bruto.get_mut(chave)
+                        && let Some(desvio) = ligacao.get("focus").and_then(Value::as_f64)
+                        && desvio != 0.0
+                    {
+                        ligacao.insert("focus".to_owned(), numero_json(-desvio));
+                    }
+                }
                 if imagem {
                     let (sx, sy) = if horizontal {
                         (-escala.0, escala.1)
@@ -798,6 +807,448 @@ impl CenaEditavel {
             });
         }
         self.cena.revisao += 1;
+        Ok(())
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // Setas presas e rótulos
+    // -----------------------------------------------------------------------------------------
+
+    /// Depois de mexer nas formas ou linhas `ids`: as setas presas nelas refazem as pontas presas
+    /// (por `focus` e `gap`) e os rótulos voltam para o meio do caminho. Seta de cotovelo não é
+    /// recalculada.
+    pub fn acompanhar(&mut self, ids: &[&str]) -> Result<(), ErroEscrita> {
+        let pedidos: HashSet<&str> = ids.iter().copied().collect();
+        let alvos: Vec<usize> = self
+            .cena
+            .elementos
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| {
+                let g = &e.geo;
+                !g.apagado
+                    && matches!(g.tipo, Tipo::Linha | Tipo::Seta)
+                    && (pedidos.contains(e.id.as_str())
+                        || [&g.ligacao_inicio, &g.ligacao_fim]
+                            .into_iter()
+                            .flatten()
+                            .any(|l| pedidos.contains(l.elemento_id.as_str())))
+            })
+            .map(|(posicao, _)| posicao)
+            .collect();
+        for posicao in alvos {
+            self.ajustar_pontas(posicao);
+            self.centrar_rotulo(posicao);
+        }
+        Ok(())
+    }
+
+    fn ajustar_pontas(&mut self, posicao: usize) {
+        let g = self.cena.elementos[posicao].geo.clone();
+        if g.cotovelo || g.pontos.len() < 2 {
+            return;
+        }
+        let presa = |ligacao: &Option<Ligacao>| -> Option<(Ligacao, Geometria)> {
+            let ligacao = ligacao.as_ref()?;
+            let forma = self.cena.elemento(&ligacao.elemento_id)?;
+            (!forma.geo.apagado && ligacoes::ligavel(&forma.geo.tipo))
+                .then(|| (ligacao.clone(), forma.geo.clone()))
+        };
+        let (inicio, fim) = (presa(&g.ligacao_inicio), presa(&g.ligacao_fim));
+        if inicio.is_none() && fim.is_none() {
+            return;
+        }
+        let mut pontos = desenho::pontos_absolutos(&g);
+        let n = pontos.len();
+        let (segundo, penultimo) = (pontos[1], pontos[n - 2]);
+        let centro = |f: &Geometria| [f.x + f.largura / 2.0, f.y + f.altura / 2.0];
+        // Numa seta de dois pontos, cada ponta olha para o alvo da outra.
+        let foco_inicio = inicio.as_ref().map(|(l, f)| {
+            let de_la = match &fim {
+                Some((_, outra)) if n == 2 => centro(outra),
+                _ => segundo,
+            };
+            ligacoes::foco(f, l, de_la)
+        });
+        let foco_fim = fim.as_ref().map(|(l, f)| {
+            let de_la = match &inicio {
+                Some((_, outra)) if n == 2 => centro(outra),
+                _ => penultimo,
+            };
+            ligacoes::foco(f, l, de_la)
+        });
+        let ponta = |l: &Ligacao, f: &Geometria, de: Ponto, alvo: Ponto| {
+            if l.modo.as_deref() == Some("inside") {
+                return alvo;
+            }
+            ligacoes::entrada(f, de, alvo, l.gap.unwrap_or(1.0)).unwrap_or(alvo)
+        };
+        if let Some((l, f)) = &inicio
+            && let Some(alvo) = foco_inicio
+        {
+            let de = foco_fim.filter(|_| n == 2).unwrap_or(segundo);
+            pontos[0] = ponta(l, f, de, alvo);
+        }
+        if let Some((l, f)) = &fim
+            && let Some(alvo) = foco_fim
+        {
+            let de = foco_inicio.filter(|_| n == 2).unwrap_or(penultimo);
+            pontos[n - 1] = ponta(l, f, de, alvo);
+        }
+        let origem = [duas_casas(pontos[0][0]), duas_casas(pontos[0][1])];
+        let relativos: Vec<Ponto> = pontos
+            .iter()
+            .map(|p| [duas_casas(p[0] - origem[0]), duas_casas(p[1] - origem[1])])
+            .collect();
+        let perto = |a: f64, b: f64| (a - b).abs() < 0.011;
+        let igual = perto(g.x, origem[0])
+            && perto(g.y, origem[1])
+            && g.angulo == 0.0
+            && g.pontos
+                .iter()
+                .zip(&relativos)
+                .all(|(a, b)| perto(a.0, b[0]) && perto(a.1, b[1]));
+        if igual {
+            return;
+        }
+        let faixa = |eixo: usize| {
+            let (mut menor, mut maior) = (0.0f64, 0.0f64);
+            for p in &relativos {
+                menor = menor.min(p[eixo]);
+                maior = maior.max(p[eixo]);
+            }
+            duas_casas(maior - menor)
+        };
+        let (largura, altura) = (faixa(0), faixa(1));
+        let lista: Vec<Value> = relativos
+            .iter()
+            .map(|p| Value::Array(vec![numero_json(p[0]), numero_json(p[1])]))
+            .collect();
+        self.mudar(posicao, |bruto| {
+            for (chave, valor) in [
+                ("x", origem[0]),
+                ("y", origem[1]),
+                ("width", largura),
+                ("height", altura),
+                // Os pontos já saem girados.
+                ("angle", 0.0),
+            ] {
+                bruto.insert(chave.to_owned(), numero_json(valor));
+            }
+            bruto.insert("points".to_owned(), Value::Array(lista));
+        });
+    }
+
+    /// O rótulo de uma linha ou seta fica no meio do caminho, sem girar.
+    fn centrar_rotulo(&mut self, posicao: usize) {
+        let linha = &self.cena.elementos[posicao];
+        let Some(meio) = ligacoes::meio(&desenho::pontos_absolutos(&linha.geo)) else {
+            return;
+        };
+        let id = linha.id.clone();
+        let rotulos: Vec<(usize, f64, f64)> = self
+            .cena
+            .elementos
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| {
+                !t.geo.apagado
+                    && t.geo.tipo == Tipo::Texto
+                    && t.geo.container.as_deref() == Some(id.as_str())
+            })
+            .filter_map(|(p, t)| {
+                let x = duas_casas(meio[0] - t.geo.largura / 2.0);
+                let y = duas_casas(meio[1] - t.geo.altura / 2.0);
+                let mudou = (t.geo.x - x).abs() >= 0.011
+                    || (t.geo.y - y).abs() >= 0.011
+                    || t.geo.angulo != 0.0;
+                mudou.then_some((p, x, y))
+            })
+            .collect();
+        for (p, x, y) in rotulos {
+            self.mudar(p, |bruto| {
+                for (chave, valor) in [("x", x), ("y", y), ("angle", 0.0)] {
+                    bruto.insert(chave.to_owned(), numero_json(valor));
+                }
+            });
+        }
+    }
+
+    /// Prende uma ponta da seta numa forma, na forma de ligação que o arquivo já usa.
+    pub fn ligar_seta(
+        &mut self,
+        seta: &str,
+        no_inicio: bool,
+        forma: &str,
+    ) -> Result<(), ErroEscrita> {
+        let posicao = self.posicao(seta)?;
+        let alvo = self.posicao(forma)?;
+        if self.cena.elementos[posicao].geo.tipo != Tipo::Seta {
+            return Err(ErroEscrita::ValorInvalido("só uma seta se prende"));
+        }
+        if !ligacoes::ligavel(&self.cena.elementos[alvo].geo.tipo) {
+            return Err(ErroEscrita::ValorInvalido("a seta não se prende nisso"));
+        }
+        let forma_nova = self
+            .cena
+            .elementos
+            .iter()
+            .flat_map(|e| [&e.geo.ligacao_inicio, &e.geo.ligacao_fim])
+            .flatten()
+            .any(|l| l.focus.is_none() && l.ponto_fixo.is_some());
+        let ligacao = if forma_nova {
+            json!({"elementId": forma, "fixedPoint": [0.5001, 0.5001], "mode": "orbit"})
+        } else {
+            json!({"elementId": forma, "focus": 0, "gap": 4})
+        };
+        let chave = if no_inicio {
+            "startBinding"
+        } else {
+            "endBinding"
+        };
+        self.mudar(posicao, |bruto| {
+            bruto.insert(chave.to_owned(), ligacao);
+        });
+        self.prender(alvo, seta, "arrow");
+        Ok(())
+    }
+
+    /// As linhas entre `ids` que se moveram soltam as pontas presas em quem ficou parado.
+    pub fn soltar_pontas(&mut self, ids: &[&str]) -> Result<(), ErroEscrita> {
+        let pedidos: HashSet<&str> = ids.iter().copied().collect();
+        for &id in ids {
+            let posicao = self.posicao(id)?;
+            let g = &self.cena.elementos[posicao].geo;
+            if !matches!(g.tipo, Tipo::Linha | Tipo::Seta) {
+                continue;
+            }
+            let pontas = [
+                ("startBinding", &g.ligacao_inicio),
+                ("endBinding", &g.ligacao_fim),
+            ];
+            let soltas: Vec<(&str, String)> = pontas
+                .iter()
+                .filter_map(|&(chave, ligacao)| {
+                    let forma = &ligacao.as_ref()?.elemento_id;
+                    (!pedidos.contains(forma.as_str())).then(|| (chave, forma.clone()))
+                })
+                .collect();
+            let ficam: Vec<String> = pontas
+                .iter()
+                .filter_map(|&(_, ligacao)| {
+                    let forma = &ligacao.as_ref()?.elemento_id;
+                    pedidos.contains(forma.as_str()).then(|| forma.clone())
+                })
+                .collect();
+            for (chave, forma) in soltas {
+                self.mudar(posicao, |bruto| {
+                    bruto.insert(chave.to_owned(), Value::Null);
+                });
+                if !ficam.contains(&forma) {
+                    self.despregar(&forma, id);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Acrescenta `{id, type}` ao `boundElements` do elemento.
+    fn prender(&mut self, posicao: usize, id: &str, tipo: &str) {
+        let ja = self.cena.elementos[posicao]
+            .bruto
+            .get("boundElements")
+            .and_then(Value::as_array)
+            .is_some_and(|lista| lista.iter().any(|item| item["id"] == id));
+        if ja {
+            return;
+        }
+        let item = json!({"id": id, "type": tipo});
+        self.mudar(posicao, |bruto| match bruto.get_mut("boundElements") {
+            Some(Value::Array(lista)) => lista.push(item),
+            _ => {
+                bruto.insert("boundElements".to_owned(), Value::Array(vec![item]));
+            }
+        });
+    }
+
+    fn despregar(&mut self, forma: &str, id: &str) {
+        let Ok(posicao) = self.posicao(forma) else {
+            return;
+        };
+        let preso = self.cena.elementos[posicao]
+            .bruto
+            .get("boundElements")
+            .and_then(Value::as_array)
+            .is_some_and(|lista| lista.iter().any(|item| item["id"] == id));
+        if preso {
+            self.mudar(posicao, |bruto| {
+                if let Some(Value::Array(lista)) = bruto.get_mut("boundElements") {
+                    lista.retain(|item| item["id"] != id);
+                }
+            });
+        }
+    }
+
+    /// Cria o texto preso numa forma ou o rótulo de uma linha, centrado. Devolve o id do texto.
+    pub fn inserir_texto_em(
+        &mut self,
+        forma: &str,
+        cru: &str,
+        medido: &TextoMedido,
+    ) -> Result<String, ErroEscrita> {
+        let posicao = self.posicao(forma)?;
+        let g = self.cena.elementos[posicao].geo.clone();
+        let linha = matches!(g.tipo, Tipo::Linha | Tipo::Seta);
+        let centro = if linha {
+            ligacoes::meio(&desenho::pontos_absolutos(&g)).unwrap_or([g.x, g.y])
+        } else {
+            [g.x + g.largura / 2.0, g.y + g.altura / 2.0]
+        };
+        let cor = if g.traco.is_empty() || g.traco == "transparent" {
+            "#1e1e1e"
+        } else {
+            g.traco.as_str()
+        };
+        let Value::Object(dados) = json!({
+            "type": "text",
+            "x": numero_json(duas_casas(centro[0] - medido.largura / 2.0)),
+            "y": numero_json(duas_casas(centro[1] - medido.altura / 2.0)),
+            "width": numero_json(duas_casas(medido.largura)),
+            "height": numero_json(duas_casas(medido.altura)),
+            "angle": numero_json(if linha { 0.0 } else { g.angulo }),
+            "strokeColor": cor,
+            "groupIds": g.grupos,
+            "frameId": g.moldura,
+            "text": cru,
+            "textAlign": "center",
+            "verticalAlign": "middle",
+            "containerId": forma,
+        }) else {
+            return Err(ErroEscrita::ValorInvalido("texto"));
+        };
+        let id = self.inserir(dados)?;
+        let novo = self.posicao(&id)?;
+        let quebrado = medido.quebrado.clone();
+        self.mudar(novo, |bruto| {
+            bruto.insert("text".to_owned(), Value::String(quebrado));
+        });
+        self.prender(posicao, &id, "text");
+        Ok(id)
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // Grupos e estilo
+    // -----------------------------------------------------------------------------------------
+
+    /// Junta os elementos (e o texto preso neles) num grupo novo, por fora dos que já têm.
+    pub fn agrupar(&mut self, ids: &[&str]) -> Result<(), ErroEscrita> {
+        let posicoes = self.com_textos_presos(ids)?;
+        if ids.len() < 2 {
+            return Ok(());
+        }
+        let primeiro = posicoes
+            .first()
+            .and_then(|&p| self.cena.elementos[p].geo.grupos.last());
+        // Já são um grupo só.
+        if primeiro.is_some()
+            && posicoes
+                .iter()
+                .all(|&p| self.cena.elementos[p].geo.grupos.last() == primeiro)
+        {
+            return Ok(());
+        }
+        let grupo = self.id_novo(21);
+        for posicao in posicoes {
+            let grupo = Value::String(grupo.clone());
+            self.mudar(posicao, |bruto| match bruto.get_mut("groupIds") {
+                Some(Value::Array(lista)) => lista.push(grupo),
+                _ => {
+                    bruto.insert("groupIds".to_owned(), Value::Array(vec![grupo]));
+                }
+            });
+        }
+        Ok(())
+    }
+
+    /// Desfaz o grupo de fora dos elementos dados.
+    pub fn desagrupar(&mut self, ids: &[&str]) -> Result<(), ErroEscrita> {
+        let mut fora: HashSet<String> = HashSet::new();
+        for &id in ids {
+            let posicao = self.posicao(id)?;
+            fora.extend(self.cena.elementos[posicao].geo.grupos.last().cloned());
+        }
+        for posicao in 0..self.cena.elementos.len() {
+            let g = &self.cena.elementos[posicao].geo;
+            if g.apagado || !g.grupos.iter().any(|grupo| fora.contains(grupo)) {
+                continue;
+            }
+            self.mudar(posicao, |bruto| {
+                if let Some(Value::Array(lista)) = bruto.get_mut("groupIds") {
+                    lista.retain(|grupo| grupo.as_str().is_none_or(|g| !fora.contains(g)));
+                }
+            });
+        }
+        Ok(())
+    }
+
+    /// Troca uma chave de estilo. A cor do traço e a opacidade valem também para o texto preso.
+    pub fn definir_estilo(
+        &mut self,
+        ids: &[&str],
+        chave: &str,
+        valor: Value,
+    ) -> Result<(), ErroEscrita> {
+        const ESTILOS: [&str; 6] = [
+            "strokeColor",
+            "backgroundColor",
+            "fillStyle",
+            "strokeWidth",
+            "strokeStyle",
+            "opacity",
+        ];
+        if !ESTILOS.contains(&chave) {
+            return Err(ErroEscrita::ValorInvalido("estilo"));
+        }
+        let posicoes = if matches!(chave, "strokeColor" | "opacity") {
+            self.com_textos_presos(ids)?
+        } else {
+            ids.iter()
+                .map(|id| self.posicao(id))
+                .collect::<Result<Vec<usize>, _>>()?
+        };
+        for posicao in posicoes {
+            if self.cena.elementos[posicao].bruto.get(chave) != Some(&valor) {
+                let valor = valor.clone();
+                self.mudar(posicao, |bruto| {
+                    bruto.insert(chave.to_owned(), valor);
+                });
+            }
+        }
+        Ok(())
+    }
+
+    /// Liga ou desliga os cantos arredondados (`roundness`), com o tipo que cada forma usa.
+    pub fn arredondar(&mut self, ids: &[&str], redondo: bool) -> Result<(), ErroEscrita> {
+        for id in ids {
+            let posicao = self.posicao(id)?;
+            let g = &self.cena.elementos[posicao].geo;
+            let tipo = match g.tipo {
+                Tipo::Retangulo | Tipo::Imagem => 3,
+                Tipo::Losango | Tipo::Linha | Tipo::Seta => 2,
+                _ => continue,
+            };
+            if g.arredondamento.is_some() == redondo {
+                continue;
+            }
+            let valor = if redondo {
+                json!({ "type": tipo })
+            } else {
+                Value::Null
+            };
+            self.mudar(posicao, |bruto| {
+                bruto.insert("roundness".to_owned(), valor);
+            });
+        }
         Ok(())
     }
 
@@ -1067,6 +1518,11 @@ fn numero_json(valor: f64) -> Value {
     } else {
         Value::from(valor)
     }
+}
+
+/// Duas casas, como o Excalidraw grava as contas de geometria.
+fn duas_casas(valor: f64) -> f64 {
+    (valor * 100.0).round() / 100.0
 }
 
 fn somar(bruto: &mut Map<String, Value>, chave: &str, delta: f64) {
@@ -2920,6 +3376,32 @@ mod tests {
         let depois = reler(&gravar(&original, &cena));
         assert_eq!(depois.elementos.len(), 1);
         assert_eq!(depois.textos_md.len(), 1);
+    }
+
+    #[test]
+    fn a_seta_presa_segue_a_forma_e_solta_quando_anda_sozinha() {
+        let original = amostra!("amostra-completa.excalidraw.md");
+        let mut cena = abrir(original);
+        cena.mover(&[CAIXA], 0.0, 60.0).unwrap();
+        cena.acompanhar(&[CAIXA]).unwrap();
+        let depois = reler(&gravar(original, &cena));
+        let seta = &depois.elemento(SETA).unwrap().geo;
+        assert!((seta.x - 264.0).abs() < 0.05, "{}", seta.x);
+        assert!((seta.y - 146.49).abs() < 0.05, "{}", seta.y);
+        let fim = seta.pontos[1];
+        assert!((seta.x + fim.0 - 416.0).abs() < 0.05);
+        assert!((seta.y + fim.1 - 121.86).abs() < 0.05);
+        assert!(cena.desfazer());
+
+        cena.mover(&[SETA], 0.0, 30.0).unwrap();
+        cena.soltar_pontas(&[SETA]).unwrap();
+        let depois = reler(&gravar(original, &cena));
+        assert_eq!(bruto(&depois, SETA)["startBinding"], Value::Null);
+        assert_eq!(bruto(&depois, SETA)["endBinding"], Value::Null);
+        assert_eq!(
+            bruto(&depois, CAIXA)["boundElements"],
+            json!([{"id": TEXTO_NA_CAIXA, "type": "text"}])
+        );
     }
 
     #[test]

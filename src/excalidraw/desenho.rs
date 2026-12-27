@@ -464,6 +464,19 @@ fn prims_do_elemento(elemento: &Elemento, cena: &Cena, modo: ModoTexto) -> Vec<P
         Tipo::Linha | Tipo::Seta => linear(&mut prims, g, fundo, traco),
         Tipo::TracoLivre => livre(&mut prims, g, traco),
         Tipo::Texto => {
+            // O rótulo de uma linha ou seta tapa o traço que passa por baixo dele.
+            let rotulo = g
+                .container
+                .as_deref()
+                .and_then(|id| cena.elemento(id))
+                .is_some_and(|c| matches!(c.geo.tipo, Tipo::Linha | Tipo::Seta));
+            if rotulo {
+                let pontos = retangulo(g.x, g.y, g.largura, g.altura, 0.0);
+                prims.push(Prim::Area {
+                    pontos: girados(pontos, centro, g.angulo),
+                    cor: cor_de_fundo(cena),
+                });
+            }
             if let Some(cor) = traco {
                 texto(&mut prims, elemento, cena, modo, cor);
             }
@@ -1170,6 +1183,7 @@ fn texto(prims: &mut Vec<Prim>, elemento: &Elemento, cena: &Cena, modo: ModoText
     // O texto da seção não vem quebrado nem posicionado: quebramos e centralizamos no contêiner.
     if da_secao
         && let Some(c) = container
+        && !matches!(c.tipo, Tipo::Linha | Tipo::Seta)
         && c.largura > 10.0
     {
         linhas = quebrar(&mostrado, c.largura - 10.0, tamanho);

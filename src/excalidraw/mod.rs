@@ -33,6 +33,8 @@ pub mod escrita;
 /// Exportar o desenho para um arquivo escolhido pelo dono (diálogo do sistema): coisa de tela.
 #[cfg(feature = "desktop")]
 pub mod exportar;
+/// Onde as pontas das setas presas encostam.
+mod ligacoes;
 pub mod lz;
 pub mod secoes;
 pub mod svg;
