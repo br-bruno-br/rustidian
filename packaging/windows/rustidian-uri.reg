@@ -1,0 +1,20 @@
+Windows Registry Editor Version 5.00
+
+; Opcional: faz os links rustidian://open?vault=Nome&file=caminho abrirem no Rustidian.
+; Nada registra isto sozinho. Antes de importar (dois cliques neste arquivo):
+;   1. troque C:\\Rustidian\\rustidian.exe, nas duas linhas abaixo, pelo caminho do seu
+;      rustidian.exe (no .reg cada barra invertida e escrita duas vezes);
+;   2. so o usuario atual e afetado (HKEY_CURRENT_USER).
+; O protocolo obsidian:// NAO e registrado, de proposito: continua sendo do Obsidian.
+; Dentro do Rustidian os links obsidian:// ja abrem sem registro nenhum.
+; Para desfazer, apague a chave HKEY_CURRENT_USER\Software\Classes\rustidian no Editor do Registro.
+
+[HKEY_CURRENT_USER\Software\Classes\rustidian]
+@="URL:Rustidian"
+"URL Protocol"=""
+
+[HKEY_CURRENT_USER\Software\Classes\rustidian\DefaultIcon]
+@="\"C:\\Rustidian\\rustidian.exe\",0"
+
+[HKEY_CURRENT_USER\Software\Classes\rustidian\shell\open\command]
+@="\"C:\\Rustidian\\rustidian.exe\" \"%1\""
