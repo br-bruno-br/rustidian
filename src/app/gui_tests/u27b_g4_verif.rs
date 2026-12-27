@@ -267,6 +267,7 @@ fn texto_digitado_no_campo_nao_se_perde_ao_fechar_a_aba() {
     session.type_text("Nunca perder");
     session.key(CTRL, egui::Key::W);
     passar(&mut session, 1200);
+    assert!(session.app().tabs.is_empty(), "o Ctrl+W fechou a aba");
     assert!(
         no_disco(&session, ARQUIVO).contains("Nunca perder"),
         "o texto digitado sumiu ao fechar a aba, sem pergunta nem gravação"
@@ -782,4 +783,30 @@ fn mover_a_moldura_leva_o_que_esta_dentro() {
         (x - 850.0).abs() < 0.5,
         "a moldura andou 800 e o filho ficou em x={x}, fora dela"
     );
+}
+
+#[test]
+fn em_modo_raw_editar_texto_e_mover_preserva_o_resto() {
+    const RAW: &str = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/excalidraw/raw.excalidraw.md"
+    ));
+    let original = RAW.replace("\r\n", "\n");
+    let mut cena = CenaEditavel::ler(&original).expect("cena");
+    cena.alterar_texto("Tq7mW2xa", "leite [[Mercado]]", None)
+        .expect("alterar");
+    cena.mover(&["Bx81kLmZ"], 30.0, 20.0).expect("mover");
+    cena.concluir_passo();
+    let novo = texto_novo(&original, &cena).expect("grava").expect("mudou");
+    let fim = original.find("## Text Elements").expect("seção");
+    assert_eq!(&novo[..fim], &original[..fim]);
+    assert!(novo.contains("## Text Elements\nleite [[Mercado]] ^Tq7mW2xa\n"));
+    assert!(novo.contains("Bx81kLmZ: [[Lista de compras]]\n"));
+    assert!(novo.contains("9f3e0c7a51d2: [[Anexos/recibo.png]]\n"));
+    let lida = cena_de(&novo);
+    let texto = &lida.elemento("Tq7mW2xa").expect("texto").bruto;
+    assert_eq!(texto["rawText"], "leite [[Mercado]]");
+    assert_eq!(texto["originalText"], "leite [[Mercado]]");
+    assert_eq!(numero(&lida, "Im5cV3bn", "version"), 1.0);
+    assert!(numero(&lida, "Ar9pQ0zN", "version") > 5.0);
 }
