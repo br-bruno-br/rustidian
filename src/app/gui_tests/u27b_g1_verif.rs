@@ -166,7 +166,57 @@ fn adicionar_propriedade_nao_mexe_na_aba_travada() {
     let texto = session.active_text();
     drop(portao);
     terminar(&mut session);
-    assert_eq!(texto, HOME, "Ctrl+; mudou uma aba só para leitura");
+    session.wait_for(|app| {
+        let tab = &app.tabs[app.active];
+        !tab.document.dirty() || tab.autosave_failed || app.has_conflict(tab.id())
+    });
+    let disco = ler(&session, "Home.md");
+    let app = session.app();
+    assert_eq!(
+        texto,
+        HOME,
+        "Ctrl+; mudou uma aba só para leitura; depois: conflito={} erro={:?} disco={disco:?}",
+        app.has_conflict(app.tabs[app.active].id()),
+        app.error,
+    );
+}
+
+/// Controle do teste de digitação: o editor tem o foco (o que se digita entra) e o renomear começa
+/// sem diálogo, como pelo título na própria nota.
+#[test]
+fn o_editor_que_ja_tinha_o_foco_fica_so_leitura() {
+    let mut session = Session::open();
+    session.edit("Home", "Source editing");
+    session.type_text("antes");
+    session.key(CTRL, egui::Key::S);
+    let antes = session.active_text();
+    assert_eq!(antes, format!("{HOME}antes"), "o editor tem o foco");
+    session.app_mut().always_update_links = true;
+    session.app_mut().rename_wait = Duration::ZERO;
+    let portao = Portao::segurar();
+    assert!(
+        session
+            .app_mut()
+            .start_rename(PathBuf::from("Second.md"), PathBuf::from("Outra.md"))
+    );
+    let destino = session.path("Outra.md");
+    esperar_disco(|| destino.is_file());
+    session.settle();
+    assert!(session.app().rename_locked(Path::new("Home.md")));
+
+    session.type_text("DIGITADO");
+    let digitado = session.active_text();
+    session.key(CTRL, egui::Key::L);
+    let marcado = session.active_text();
+    session.key(egui::Modifiers::ALT, egui::Key::ArrowUp);
+    let movido = session.active_text();
+    drop(portao);
+    terminar(&mut session);
+    assert_eq!(
+        (digitado, marcado, movido),
+        (antes.clone(), antes.clone(), antes),
+        "digitar, Ctrl+L e Alt+seta numa aba só para leitura"
+    );
 }
 
 #[test]
