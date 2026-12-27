@@ -36,6 +36,11 @@ pub const EXPORT_PDF: &str = "Export note as PDF";
 pub fn is_export_command(name: &str) -> bool {
     matches!(name, EXPORT_HTML | EXPORT_PDF)
 }
+// Notas periódicas (Periodic Notes do Obsidian). Sem atalho: a paleta basta.
+pub const OPEN_WEEKLY_NOTE: &str = "Periodic notes: Open weekly note";
+pub const OPEN_MONTHLY_NOTE: &str = "Periodic notes: Open monthly note";
+pub const OPEN_QUARTERLY_NOTE: &str = "Periodic notes: Open quarterly note";
+pub const OPEN_YEARLY_NOTE: &str = "Periodic notes: Open yearly note";
 pub const UNDO_CLOSE_TAB: &str = "Undo close tab";
 pub const SPLIT_RIGHT: &str = "Split right";
 pub const SPLIT_DOWN: &str = "Split down";
@@ -452,6 +457,26 @@ pub const ALL: &[Command] = &[
         scope: Scope::Global,
     },
     Command {
+        name: OPEN_WEEKLY_NOTE,
+        shortcut: "",
+        scope: Scope::Global,
+    },
+    Command {
+        name: OPEN_MONTHLY_NOTE,
+        shortcut: "",
+        scope: Scope::Global,
+    },
+    Command {
+        name: OPEN_QUARTERLY_NOTE,
+        shortcut: "",
+        scope: Scope::Global,
+    },
+    Command {
+        name: OPEN_YEARLY_NOTE,
+        shortcut: "",
+        scope: Scope::Global,
+    },
+    Command {
         name: "Templates: Insert template",
         shortcut: "",
         scope: Scope::Document,
@@ -710,6 +735,10 @@ pub fn label(name: &str) -> &str {
         "New canvas" => "Novo quadro",
         "New folder" => "Nova pasta",
         "Daily notes: Open today's daily note" => "Notas diárias: Abrir a nota diária de hoje",
+        OPEN_WEEKLY_NOTE => "Notas periódicas: Abrir nota semanal",
+        OPEN_MONTHLY_NOTE => "Notas periódicas: Abrir nota mensal",
+        OPEN_QUARTERLY_NOTE => "Notas periódicas: Abrir nota trimestral",
+        OPEN_YEARLY_NOTE => "Notas periódicas: Abrir nota anual",
         "Templates: Insert template" => "Modelos: Inserir modelo",
         "Templates: Insert current date" => "Modelos: Inserir data atual",
         "Templates: Insert current time" => "Modelos: Inserir hora atual",
@@ -909,6 +938,20 @@ mod tests {
                         .all(|command| command.name != color.command())
                 );
             }
+        }
+    }
+
+    #[test]
+    fn os_comandos_das_notas_periodicas_valem_sem_aba_e_tem_nome_em_portugues() {
+        for (name, shown) in [
+            (OPEN_WEEKLY_NOTE, "Abrir nota semanal"),
+            (OPEN_MONTHLY_NOTE, "Abrir nota mensal"),
+            (OPEN_QUARTERLY_NOTE, "Abrir nota trimestral"),
+            (OPEN_YEARLY_NOTE, "Abrir nota anual"),
+        ] {
+            assert_eq!(ranked(name, Scope::Global)[0].name, name);
+            assert_eq!(ranked(shown, Scope::Global)[0].name, name, "{shown}");
+            assert_eq!(label(name), format!("Notas periódicas: {shown}"));
         }
     }
 

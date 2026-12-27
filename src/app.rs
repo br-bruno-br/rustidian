@@ -1047,6 +1047,7 @@ impl NotesApp {
                         self.editor_preferences = Default::default();
                         self.autosave_enabled = true;
                         ctx.set_zoom_factor(1.0);
+                        crate::file_tree::clear_clipboard(ctx);
                         self.show_bookmarks = false;
                         self.sort_descending = false;
                         self.collapse_epoch = 0;
@@ -3502,6 +3503,7 @@ impl NotesApp {
                         root.context_menu(|ui| {
                             theme::menu_style(ui);
                             crate::file_tree::creation_menu(ui, Path::new(""), &mut selected);
+                            crate::file_tree::paste_menu(ui, Path::new(""), &mut selected);
                             crate::file_tree::reveal_menu(ui, Path::new(""), &mut selected);
                         });
                     }
@@ -3616,6 +3618,12 @@ impl NotesApp {
                 selected = Some(FileAction::Open(path));
             }
         }
+        // Ctrl+C/X/V de arquivos: só na árvore, com o foco nela.
+        if navigation_enabled && !self.searching && !self.show_bookmarks {
+            // Roda em todo quadro: é ele que anota onde foi o último clique.
+            let keys = crate::file_tree::clipboard_keys(ui, pane.response.rect, list.has_focus());
+            selected = selected.or(keys);
+        }
         if let Some(action) = selected {
             match action {
                 // Ctrl+Alt+clique no explorador ou na busca abre no outro painel, como num link.
@@ -3668,6 +3676,8 @@ impl NotesApp {
                 FileAction::Trash(path) => self.ask_file(Dialog::TrashNote, path),
                 FileAction::Bookmark(path) => self.add_bookmark(&path),
                 FileAction::MoveInto { source, folder } => self.drop_into(&source, &folder),
+                FileAction::Clip { paths, cut } => self.clip_files(paths, cut),
+                FileAction::Paste(folder) => self.paste_files(folder),
             }
         }
     }
@@ -6993,6 +7003,7 @@ impl NotesApp {
             .collect();
         self.retarget_boards(source, destination);
         crate::explorer_selection::moved(&self.ctx, source, destination);
+        crate::file_tree::relocate_clipboard(&self.ctx, source, destination);
         self.page_preview.close();
         if let Some(vault) = &self.vault {
             crate::editor_ui::relocate_histories(&self.ctx, &vault.root, source, destination);
@@ -7356,6 +7367,135 @@ impl NotesApp {
         }
         if let Err(error) = self.write_session() {
             self.error = Some(error);
+        }
+    }
+
+    /// Copiar ou recortar no explorador: guarda os caminhos na área interna deste cofre.
+    fn clip_files(&mut self, paths: Vec<PathBuf>, cut: bool) {
+        let Some(vault) = &self.vault else {
+            return;
+        };
+        let root = vault.root.clone();
+        let paths: Vec<PathBuf> = paths
+            .into_iter()
+            .filter(|path| crate::file_tree::exists_in_vault(&root, path))
+            .collect();
+        if paths.is_empty() {
+            return;
+        }
+        // O texto na área de transferência do sistema é o que faz o Ctrl+V chegar como evento.
+        self.ctx.copy_text(
+            paths
+                .iter()
+                .map(|path| root.join(path).display().to_string())
+                .collect::<Vec<_>>()
+                .join("\n"),
+        );
+        self.status = format!(
+            "{}: {}",
+            rustidian::i18n::t(if cut { "Items cut" } else { "Items copied" }),
+            rustidian::i18n::contagem(paths.len(), "item", "itens")
+        );
+        crate::file_tree::set_clipboard(
+            &self.ctx,
+            crate::file_tree::Clipboard { root, paths, cut },
+        );
+    }
+
+    /// Colar no explorador. O recorte usa o mover (com os links); a cópia nunca sobrescreve.
+    fn paste_files(&mut self, folder: Option<PathBuf>) {
+        let Some(held) = crate::file_tree::clipboard(&self.ctx) else {
+            return;
+        };
+        let Some(vault) = &self.vault else {
+            return;
+        };
+        if held.root != vault.root {
+            crate::file_tree::clear_clipboard(&self.ctx);
+            return;
+        }
+        let folder = folder.unwrap_or_else(|| {
+            crate::file_tree::paste_target(
+                &vault.folders,
+                &crate::explorer_selection::roots(&self.ctx),
+            )
+        });
+        let root = held.root;
+        let sources: Vec<PathBuf> = held
+            .paths
+            .into_iter()
+            .filter(|path| crate::file_tree::exists_in_vault(&root, path))
+            .collect();
+        if sources.is_empty() {
+            crate::file_tree::clear_clipboard(&self.ctx);
+            self.error =
+                Some(rustidian::i18n::t("The copied items are no longer in the vault").into());
+            return;
+        }
+        if sources.iter().any(|source| folder.starts_with(source)) {
+            self.error = Some(rustidian::i18n::t("A folder cannot be pasted into itself").into());
+            return;
+        }
+        if held.cut {
+            let moving: Vec<PathBuf> = sources
+                .into_iter()
+                .filter(|source| source.parent() != Some(folder.as_path()))
+                .collect();
+            if moving.is_empty() {
+                self.status = rustidian::i18n::t("The items are already in this folder").into();
+                return;
+            }
+            self.error = None;
+            self.move_entries(&moving, &folder, false);
+            // Só o que não saiu do lugar continua recortado.
+            let paths: Vec<PathBuf> = moving
+                .into_iter()
+                .filter(|path| crate::file_tree::exists_in_vault(&root, path))
+                .collect();
+            if paths.is_empty() {
+                crate::file_tree::clear_clipboard(&self.ctx);
+            } else {
+                crate::file_tree::set_clipboard(
+                    &self.ctx,
+                    crate::file_tree::Clipboard {
+                        root,
+                        paths,
+                        cut: true,
+                    },
+                );
+            }
+            return;
+        }
+        // A cópia sai do disco: os rascunhos vão para lá antes.
+        if !self.save_all() {
+            return;
+        }
+        let mut pasted = 0;
+        let mut failures = Vec::new();
+        for source in &sources {
+            match crate::file_tree::copy_into(&root, source, &folder) {
+                Ok(_) => pasted += 1,
+                Err(error) => failures.push(format!("{}: {error}", source.display())),
+            }
+        }
+        self.error = (!failures.is_empty()).then(|| {
+            format!(
+                "{}: {}",
+                rustidian::i18n::t("Some items were not pasted"),
+                failures.join("; ")
+            )
+        });
+        if pasted > 0 {
+            if !folder.as_os_str().is_empty() {
+                self.reveal_folder = Some(folder);
+            }
+            self.status = format!(
+                "{}: {}",
+                rustidian::i18n::t("Items pasted"),
+                rustidian::i18n::contagem(pasted, "item", "itens")
+            );
+            self.sync.notify_saved();
+            self.queue_index(root);
         }
     }
 
@@ -7873,6 +8013,18 @@ impl NotesApp {
                 }
             }
             "Daily notes: Open today's daily note" => self.open_daily(),
+            rustidian::commands::OPEN_WEEKLY_NOTE => {
+                self.open_periodic(rustidian::note_aids::Period::Weekly)
+            }
+            rustidian::commands::OPEN_MONTHLY_NOTE => {
+                self.open_periodic(rustidian::note_aids::Period::Monthly)
+            }
+            rustidian::commands::OPEN_QUARTERLY_NOTE => {
+                self.open_periodic(rustidian::note_aids::Period::Quarterly)
+            }
+            rustidian::commands::OPEN_YEARLY_NOTE => {
+                self.open_periodic(rustidian::note_aids::Period::Yearly)
+            }
             "Unique note creator: Create new unique note" => {
                 self.open_created_note(rustidian::note_aids::Config::create_unique, false, false);
             }
@@ -8693,6 +8845,14 @@ impl NotesApp {
 
     fn open_daily(&mut self) {
         self.open_created_note(rustidian::note_aids::Config::create_daily, false, false);
+    }
+
+    fn open_periodic(&mut self, period: rustidian::note_aids::Period) {
+        self.open_created_note(
+            move |config, vault, now| config.create_periodic(vault, period, now),
+            false,
+            false,
+        );
     }
 
     /// Cria a nota com `create` e a abre no lugar, em aba nova ou no outro painel.
