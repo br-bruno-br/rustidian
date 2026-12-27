@@ -3566,7 +3566,10 @@ mod tests {
             assert!(mudados.contains(&alvo), "{nome}");
             for id in mudados {
                 let (a, d) = (bruto(&antes, &id), bruto(&depois, &id));
-                let preso = d.get("containerId").and_then(Value::as_str) == Some(alvo.as_str());
+                // O texto preso na forma e o que está na moldura andam junto.
+                let preso = ["containerId", "frameId"]
+                    .iter()
+                    .any(|chave| d.get(*chave).and_then(Value::as_str) == Some(alvo.as_str()));
                 assert!(id == alvo || preso, "{nome}: {id}");
                 assert_eq!(a.len(), d.len(), "{nome}: {id}");
                 for (chave, valor) in a {
@@ -3676,16 +3679,15 @@ mod tests {
     }
 
     #[test]
-    fn conferencia_recusa_texto_que_nao_rele_igual() {
-        // Uma linha `%%` dentro do texto cortaria a seção: melhor não gravar.
+    fn texto_que_parece_marca_grava_e_rele_igual() {
+        // Uma linha `%%` dentro do texto cortaria a seção: ela entra escapada.
         let original = amostra!("minimo-json.excalidraw.md");
         let mut cena = abrir(original);
         cena.alterar_texto("Tq7mW2xa", "antes\n%%\ndepois", None)
             .unwrap();
-        assert!(matches!(
-            tentar(original, &cena),
-            Err(ErroEscrita::Conferencia(_))
-        ));
+        let relida = reler(&gravar(original, &cena));
+        assert_eq!(relida.textos_md["Tq7mW2xa"], "antes\n%%\ndepois");
+        assert_eq!(bruto(&relida, "Tq7mW2xa")["rawText"], "antes\n%%\ndepois");
     }
 
     #[test]
