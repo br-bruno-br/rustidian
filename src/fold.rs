@@ -41,17 +41,17 @@ pub(crate) fn contains(text: &str, needle: &str) -> bool {
 /// `crate::paths::slashed(path).to_lowercase().contains(needle)`, for a `needle` already in
 /// lower case.
 pub(crate) fn path_contains(path: &Path, needle: &str) -> bool {
-    match path.to_str() {
-        Some(text) if text.is_ascii() => {
-            ascii_contains(text.as_bytes(), needle.as_bytes(), |&byte| {
-                if cfg!(windows) && byte == b'\\' {
-                    b'/'
-                } else {
-                    byte.to_ascii_lowercase()
-                }
-            })
-        }
-        _ => crate::paths::slashed(path).to_lowercase().contains(needle),
+    let bytes = path.as_os_str().as_encoded_bytes();
+    if bytes.is_ascii() {
+        ascii_contains(bytes, needle.as_bytes(), |&byte| {
+            if cfg!(windows) && byte == b'\\' {
+                b'/'
+            } else {
+                byte.to_ascii_lowercase()
+            }
+        })
+    } else {
+        crate::paths::slashed(path).to_lowercase().contains(needle)
     }
 }
 
@@ -73,12 +73,15 @@ fn ascii_contains(text: &[u8], needle: &[u8], fold: impl Fn(&u8) -> u8) -> bool 
 
 /// Whether the file name of `path` ends in `suffix`, ignoring ASCII case.
 pub(crate) fn name_ends_with(path: &Path, suffix: &str) -> bool {
-    path.file_name().is_some_and(|name| {
-        let name = name.as_encoded_bytes();
-        name.len()
-            .checked_sub(suffix.len())
-            .is_some_and(|start| name[start..].eq_ignore_ascii_case(suffix.as_bytes()))
-    })
+    path.file_name()
+        .is_some_and(|name| ends_with(name.as_encoded_bytes(), suffix))
+}
+
+/// Whether `text` ends in `suffix`, ignoring ASCII case.
+pub(crate) fn ends_with(text: &[u8], suffix: &str) -> bool {
+    text.len()
+        .checked_sub(suffix.len())
+        .is_some_and(|start| text[start..].eq_ignore_ascii_case(suffix.as_bytes()))
 }
 
 #[cfg(test)]

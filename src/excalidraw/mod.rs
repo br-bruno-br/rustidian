@@ -67,7 +67,13 @@ pub fn resolver_desenho(vault: &Vault, de: &Path, alvo: &str) -> Option<PathBuf>
 /// O texto sem o miolo do bloco `## Drawing` (o comprimido é lixo para a busca). O que não é
 /// desenho, ou não deu para partir, volta como veio.
 pub fn texto_sem_desenho<'a>(caminho: &Path, texto: &'a str) -> Cow<'a, str> {
-    if !e_nota_de_desenho(caminho, texto) || nome_de_desenho_puro(caminho) {
+    // A busca pergunta isto de cada nota: quase nenhuma tem o nome ou um frontmatter, e isso se
+    // decide sem desmontar o caminho.
+    let fim = caminho.as_os_str().as_encoded_bytes();
+    let pode_ser = crate::fold::ends_with(fim, ".excalidraw.md")
+        || crate::fold::ends_with(fim, ".excalidraw")
+        || faixa_do_frontmatter(texto).is_some();
+    if !pode_ser || !e_nota_de_desenho(caminho, texto) || nome_de_desenho_puro(caminho) {
         return Cow::Borrowed(texto);
     }
     match Envelope::ler(texto) {

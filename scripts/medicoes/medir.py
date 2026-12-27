@@ -148,6 +148,7 @@ def main():
     medidas = Medidas()
     memoria = {}
     falhas = set()
+    brutos = {}
     for rodada in range(args.rodadas):
         for nome, exemplo, extras, ler in execucoes:
             for lado in LADOS:
@@ -160,6 +161,8 @@ def main():
                     falhas.add((nome, lado))
                     continue
                 dados, pico = saida
+                if nome == "explorer" and rodada == 0:
+                    brutos[lado] = dados
                 ler(medidas, lado, dados)
                 if pico is not None:
                     memoria.setdefault(nome, {l: [] for l in LADOS})[lado].append(pico)
@@ -183,6 +186,8 @@ def main():
     )
 
     args.saida.mkdir(parents=True, exist_ok=True)
+    for lado, dados in brutos.items():
+        (args.saida / f"bruto-explorer-{lado}.json").write_text(json.dumps(dados), encoding="utf-8")
     cpu = next(
         (
             linha.split(":", 1)[1].strip()
