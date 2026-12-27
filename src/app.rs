@@ -1632,15 +1632,7 @@ impl NotesApp {
             self.focus_editor();
             return;
         }
-        if self
-            .tabs
-            .get(self.active)
-            .is_some_and(|t| t.document.dirty())
-            && !self.save(self.active)
-        {
-            return;
-        }
-        let Some(tab) = self.tabs.get_mut(self.active) else {
+        let Some(tab) = self.tabs.get(self.active) else {
             return;
         };
         let mut history = tab.history.clone();
@@ -1649,19 +1641,39 @@ impl NotesApp {
         } else {
             history.forward()
         };
-        if let Some(path) = path
-            && let Some(vault) = &self.vault
+        let Some(path) = path else {
+            return;
+        };
+        // Como em `open_note_at`: uma nota já aberta mostra a aba dela. O histórico das duas
+        // abas fica como está, e a posição de cada uma continua a valer para o que ela mostra.
+        let active = self.active;
+        if let Some(index) = self
+            .tabs
+            .iter()
+            .enumerate()
+            .position(|(index, tab)| index != active && tab.document.path == path)
         {
-            match vault.open_document(&path) {
-                Ok(document) => {
-                    tab.replace(document);
-                    tab.show_document();
-                    tab.history = history;
-                    self.cache = CommonMarkCache::default();
-                    self.focus_editor();
-                }
-                Err(error) => self.error = Some(error),
+            self.active = index;
+            self.tabs[index].show_document();
+            self.focus_editor();
+            return;
+        }
+        if self.tabs[active].document.dirty() && !self.save(active) {
+            return;
+        }
+        let Some(vault) = &self.vault else {
+            return;
+        };
+        match vault.open_document(&path) {
+            Ok(document) => {
+                let tab = &mut self.tabs[active];
+                tab.replace(document);
+                tab.show_document();
+                tab.history = history;
+                self.cache = CommonMarkCache::default();
+                self.focus_editor();
             }
+            Err(error) => self.error = Some(error),
         }
     }
 
@@ -2531,26 +2543,33 @@ impl NotesApp {
             return;
         };
         self.page_preview.close();
-        let existing = self
-            .tabs
-            .iter()
-            .find(|tab| tab.document.path == closed.path());
-        let from_existing = existing.is_some();
-        let document = existing
-            .map(|tab| Ok(tab.document.clone()))
-            .unwrap_or_else(|| {
-                if closed.path().as_os_str().is_empty() {
-                    return Ok(Document::blank());
-                }
-                self.vault
-                    .as_ref()
-                    .ok_or_else(|| "Abra um cofre antes de reabrir uma aba.".to_owned())
-                    .and_then(|vault| vault.open_document(closed.path()))
-            });
+        // Uma nota já aberta mostra a aba dela, nunca uma segunda cópia. A aba fechada não
+        // guarda texto (uma edição só some com ela pelo "Descartar"), então a aberta fica como
+        // está, com a edição que tiver.
+        if !closed.path().as_os_str().is_empty()
+            && let Some(index) = self
+                .tabs
+                .iter()
+                .position(|tab| tab.document.path == closed.path())
+        {
+            self.active = index;
+            self.tabs[index].show_document();
+            self.find = Default::default();
+            self.error = None;
+            self.focus_editor();
+            return;
+        }
+        let document = if closed.path().as_os_str().is_empty() {
+            Ok(Document::blank())
+        } else {
+            self.vault
+                .as_ref()
+                .ok_or_else(|| "Abra um cofre antes de reabrir uma aba.".to_owned())
+                .and_then(|vault| vault.open_document(closed.path()))
+        };
         match document {
             Ok(document) => {
-                if !from_existing
-                    && !closed.matches_saved_text(&document)
+                if !closed.matches_saved_text(&document)
                     && let Some(vault) = &self.vault
                 {
                     crate::editor_ui::clear_document_history(&self.ctx, &vault.root, closed.path());

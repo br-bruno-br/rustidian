@@ -712,6 +712,7 @@ impl Vault {
         if destination
             .try_exists()
             .map_err(|error| format!("Não foi possível conferir o destino: {error}"))?
+            && !differs_only_in_case(&original, &destination)
         {
             return Err("Já existe um arquivo ou uma pasta neste destino.".into());
         }
@@ -821,14 +822,20 @@ impl Vault {
                     });
                 }
             }
-            let parser = Parser::new(&note.text);
+            // O cabeçalho não é Markdown (uma cerca aberta nele engoliria o corpo): lê-se só o
+            // corpo, e `body` leva as posições de volta às da nota inteira.
+            let body = crate::metadata::frontmatter(&note.text)
+                .ok()
+                .flatten()
+                .map_or(0, |properties| properties.range.end);
+            let parser = Parser::new(&note.text[body..]);
             let mut markdown_links = Vec::new();
             for (_, definition) in parser.reference_definitions().iter() {
-                let raw = &note.text[definition.span.clone()];
+                let span = body + definition.span.start..body + definition.span.end;
+                let raw = &note.text[span.clone()];
                 if let Some(start) =
                     label_end(raw).filter(|end| raw.as_bytes().get(end + 1) == Some(&b':'))
-                    && let Some(range) =
-                        destination_range(&note.text, definition.span.clone(), start + 2)
+                    && let Some(range) = destination_range(&note.text, span, start + 2)
                 {
                     markdown_links.push((definition.dest.to_string(), range));
                 }
@@ -837,6 +844,7 @@ impl Vault {
                 if let Event::Start(Tag::Link { dest_url, .. } | Tag::Image { dest_url, .. }) =
                     event
                 {
+                    let range = body + range.start..body + range.end;
                     let raw = &note.text[range.clone()];
                     if let Some(start) =
                         label_end(raw).filter(|end| raw.as_bytes().get(end + 1) == Some(&b'('))
@@ -990,7 +998,12 @@ impl Vault {
             } else {
                 self.safe_path(&plan.to, true)?
             };
-            rename_noreplace(&original, &destination).map_err(|error| {
+            let renamed = if differs_only_in_case(&original, &destination) {
+                rename_through_temporary(&original, &destination)
+            } else {
+                rename_noreplace(&original, &destination)
+            };
+            renamed.map_err(|error| {
                 format!("Não foi possível renomear o arquivo ou a pasta: {error}")
             })?;
         }
@@ -1185,6 +1198,55 @@ fn rename_noreplace(from: &Path, to: &Path) -> std::io::Result<()> {
         return Err(std::io::ErrorKind::AlreadyExists.into());
     }
     std::fs::rename(from, to)
+}
+
+/// Se `to` é o próprio `from` (na mesma pasta) escrito com outras maiúsculas: num sistema que não
+/// distingue a caixa o destino "existe" sem haver colisão. O caminho canônico traz o nome como
+/// está no disco; onde a caixa distingue, são dois arquivos e os canônicos diferem.
+fn differs_only_in_case(from: &Path, to: &Path) -> bool {
+    let name = |path: &Path| {
+        path.file_name()
+            .map(|name| name.to_string_lossy().to_lowercase())
+    };
+    from.parent() == to.parent()
+        && name(from) == name(to)
+        && from
+            .canonicalize()
+            .ok()
+            .zip(to.canonicalize().ok())
+            .is_some_and(|(from, to)| from == to)
+}
+
+/// Troca só a caixa do nome passando por um nome temporário na mesma pasta. Nenhum passo substitui
+/// um arquivo (`rename_noreplace`); se o segundo falha, o primeiro é desfeito.
+fn rename_through_temporary(from: &Path, to: &Path) -> std::io::Result<()> {
+    // O ciclo de sincronização não pode ver o arquivo sumido no meio da troca.
+    let _gate = crate::sync::gate::global().hold();
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_nanos());
+    for attempt in 0..100_u32 {
+        // `.tmp`: o observador do cofre ignora.
+        let temporary = from.with_file_name(format!(
+            ".rustidian-{}-{stamp}-{attempt}.tmp",
+            std::process::id()
+        ));
+        match rename_noreplace(from, &temporary) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error),
+        }
+        return rename_noreplace(&temporary, to).map_err(|error| {
+            match rename_noreplace(&temporary, from) {
+                Ok(()) => error,
+                Err(_) => std::io::Error::new(
+                    error.kind(),
+                    format!("{error}; o arquivo ficou em {}", temporary.display()),
+                ),
+            }
+        });
+    }
+    Err(std::io::ErrorKind::AlreadyExists.into())
 }
 
 fn same_move_source(expected: &std::fs::Metadata, current: &std::fs::Metadata) -> bool {

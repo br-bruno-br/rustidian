@@ -20,8 +20,14 @@ fn parse_yaml(yaml: &str) -> Result<Value, String> {
     serde_saphyr::from_str_with_options(yaml, options).map_err(|error| error.to_string())
 }
 
+/// A marca de ordem de bytes que alguns editores do Windows põem no começo do arquivo.
+const BOM: char = '\u{feff}';
+
+/// O cabeçalho `---` do começo de `text`, com ou sem BOM antes. `range` começa sempre em 0 (inclui
+/// o BOM), então `&text[range.end..]` é o corpo.
 pub fn frontmatter(text: &str) -> Result<Option<Frontmatter>, String> {
-    let mut lines = text.split_inclusive('\n');
+    // As linhas são lidas sem o BOM; as posições abaixo contam sobre o texto inteiro.
+    let mut lines = text.strip_prefix(BOM).unwrap_or(text).split_inclusive('\n');
     if lines
         .next()
         .is_none_or(|line| line.trim_end_matches(['\r', '\n']) != "---")
@@ -95,7 +101,10 @@ fn rewrite_property(text: &mut String, name: &str, value: Option<Value>) -> Resu
             let value = value.as_ref().ok_or_else(source_only)?;
             let eol = if text.contains("\r\n") { "\r\n" } else { "\n" };
             let line = entry(name, value)?.replace('\n', eol);
-            format!("---{eol}{line}---{eol}{text}")
+            // O BOM continua sendo o primeiro byte do arquivo.
+            let body = text.strip_prefix(BOM).unwrap_or(text);
+            let bom = &text[..text.len() - body.len()];
+            format!("{bom}---{eol}{line}---{eol}{body}")
         }
     };
     match frontmatter(&candidate) {
