@@ -5444,6 +5444,60 @@ mod tests {
         }
     }
 
+    /// The vendored epaint keeps harfrust shape plans per face. A plan cached for one script
+    /// or direction must not reach a run with another: a text has to lay out the same after
+    /// other scripts filled the cache. A debug build also compares every shaped run with an
+    /// uncached shaping.
+    #[test]
+    fn cached_shape_plans_follow_the_script_of_each_run() {
+        use eframe::egui::{self, Color32, FontId, text::LayoutJob};
+        let new_ctx = || {
+            let ctx = egui::Context::default();
+            crate::theme::install_fonts(&ctx);
+            ctx.run_ui(egui::RawInput::default(), |_| {})
+                .drop_without_applying_deltas();
+            ctx
+        };
+        let glyphs = |ctx: &egui::Context, text: &str, size: f32| {
+            let job = LayoutJob::simple(
+                text.to_owned(),
+                FontId::proportional(size),
+                Color32::WHITE,
+                f32::INFINITY,
+            );
+            let galley = ctx.fonts_mut(|fonts| fonts.layout_job(job));
+            galley
+                .rows
+                .iter()
+                .flat_map(|row| row.glyphs.iter())
+                .map(|glyph| {
+                    (
+                        glyph.chr,
+                        glyph.pos.x.to_bits(),
+                        glyph.advance_width.to_bits(),
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        let texts = [
+            "office -> 1/2 AVATAR",
+            "Ελληνικά σοφίας",
+            "Привет, мир",
+            "abc שלום abc",
+            "office -> 1/2 AVATAR",
+        ];
+        let warmed = new_ctx();
+        for text in texts {
+            // Another size, so the second pass shapes again instead of reusing a galley.
+            let _ = glyphs(&warmed, text, 11.0);
+        }
+        for text in texts {
+            let fresh = glyphs(&new_ctx(), text, 14.0);
+            assert!(!fresh.is_empty());
+            assert_eq!(glyphs(&warmed, text, 14.0), fresh, "{text}");
+        }
+    }
+
     #[test]
     fn the_image_list_follows_the_text_it_was_read_from() {
         use super::{Editor, Find};
