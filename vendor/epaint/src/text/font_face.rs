@@ -376,7 +376,7 @@ pub struct FontFace {
     shaper_data: harfrust::ShaperData,
 
     /// Rustidian: compiled shape plans, see [`Self::shape_plan`].
-    shape_plans: crate::mutex::Mutex<Vec<(ShapePlanFor, Arc<harfrust::ShapePlan>)>>,
+    shape_plans: crate::mutex::Mutex<Vec<(ShapePlanFor, alloc::sync::Arc<harfrust::ShapePlan>)>>,
 
     /// Location-independent: `char → GlyphId | Invisible`.
     ///
@@ -692,13 +692,13 @@ impl FontFace {
         &self,
         key: ShapePlanFor,
         compile: impl FnOnce(&ShapePlanFor) -> harfrust::ShapePlan,
-    ) -> Arc<harfrust::ShapePlan> {
+    ) -> alloc::sync::Arc<harfrust::ShapePlan> {
         let mut plans = self.shape_plans.lock();
         if let Some((_, plan)) = plans.iter().find(|(cached, _)| *cached == key) {
-            return Arc::clone(plan);
+            return alloc::sync::Arc::clone(plan);
         }
-        let plan = Arc::new(compile(&key));
-        plans.push((key, Arc::clone(&plan)));
+        let plan = alloc::sync::Arc::new(compile(&key));
+        plans.push((key, alloc::sync::Arc::clone(&plan)));
         plan
     }
 
