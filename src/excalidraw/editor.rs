@@ -1719,6 +1719,10 @@ impl Edicao {
         fundo: Color32,
     ) {
         let cena = self.cena(lido);
+        // Com o campo de texto aberto, as alças ficariam por cima dele.
+        if self.campo.is_some() {
+            return;
+        }
         let traco = Stroke::new(1.0, cor);
         let contorno = |q: &Quadro| {
             let cantos = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)]

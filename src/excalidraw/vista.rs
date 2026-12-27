@@ -274,8 +274,8 @@ pub struct Gerente {
     pub exportacao: Exportacao,
     /// O minimapa no canto do desenho, ligado na barra.
     pub minimapa: bool,
-    /// A coluna de estilo recolhida.
-    painel_recolhido: bool,
+    /// A coluna de estilo recolhida (`Some`: a pessoa escolheu; senão, depende da largura).
+    painel_recolhido: Option<bool>,
     /// Estados que saíram de uma aba com o campo de texto ainda aberto.
     orfaos: Vec<Estado>,
 }
@@ -409,37 +409,42 @@ impl Gerente {
 
         let pronta = matches!(estado.carga, Carga::Pronta(_));
         let mut exportar = false;
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing.x = 2.0;
-            ui.add_space(8.0);
-            let ajustar = icones::botao(ui, Icone::Ajustar, t("Fit"), false, pronta);
-            saida.marcas.push(("excalidraw-ajustar", ajustar.rect));
-            if ajustar.clicked() && pronta {
-                estado.ajustar = true;
-                ui.ctx().request_repaint();
-            }
-            let markdown = icones::botao(ui, Icone::Markdown, t("View as Markdown"), false, true);
-            saida.marcas.push(("excalidraw-markdown", markdown.rect));
-            saida.ver_markdown = markdown.clicked();
-            let pode = pronta && !ocupada;
-            let botao = icones::botao(ui, Icone::Exportar, t("Export SVG…"), false, pode);
-            saida.marcas.push(("excalidraw-exportar", botao.rect));
-            exportar = botao.clicked() && pode;
-            let mapa = icones::botao(ui, Icone::Minimapa, t("Minimap"), minimapa, true);
-            saida.marcas.push(("excalidraw-botao-minimapa", mapa.rect));
-            if mapa.clicked() {
-                minimapa = !minimapa;
-            }
-            if editar && pronta {
-                ui.separator();
-                estado
-                    .edicao
-                    .barra(ui, nome_de_desenho_puro(caminho), &mut saida.marcas);
-            }
-            if pronta {
-                ui.add_space(6.0);
-                ui.weak(format!("{:.0}%", estado.zoom * 100.0));
-            }
+        ui.scope(|ui| {
+            // Os botões de texto têm a altura dos de ícone: tudo alinhado.
+            ui.spacing_mut().interact_size.y = 24.0;
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
+                ui.add_space(8.0);
+                let ajustar = icones::botao(ui, Icone::Ajustar, t("Fit"), false, pronta);
+                saida.marcas.push(("excalidraw-ajustar", ajustar.rect));
+                if ajustar.clicked() && pronta {
+                    estado.ajustar = true;
+                    ui.ctx().request_repaint();
+                }
+                let markdown =
+                    icones::botao(ui, Icone::Markdown, t("View as Markdown"), false, true);
+                saida.marcas.push(("excalidraw-markdown", markdown.rect));
+                saida.ver_markdown = markdown.clicked();
+                let pode = pronta && !ocupada;
+                let botao = icones::botao(ui, Icone::Exportar, t("Export SVG…"), false, pode);
+                saida.marcas.push(("excalidraw-exportar", botao.rect));
+                exportar = botao.clicked() && pode;
+                let mapa = icones::botao(ui, Icone::Minimapa, t("Minimap"), minimapa, true);
+                saida.marcas.push(("excalidraw-botao-minimapa", mapa.rect));
+                if mapa.clicked() {
+                    minimapa = !minimapa;
+                }
+                if editar && pronta {
+                    ui.separator();
+                    estado
+                        .edicao
+                        .barra(ui, nome_de_desenho_puro(caminho), &mut saida.marcas);
+                }
+                if pronta {
+                    ui.add_space(6.0);
+                    ui.weak(format!("{:.0}%", estado.zoom * 100.0));
+                }
+            });
         });
         ui.add_space(4.0);
 
@@ -549,7 +554,7 @@ fn tela(
     vault: Option<&Vault>,
     saida: &mut Saida,
     (aba, editar): (u64, bool),
-    (minimapa, recolhido): (bool, &mut bool),
+    (minimapa, recolhido): (bool, &mut Option<bool>),
 ) {
     let escuro = ui.visuals().dark_mode;
     let Carga::Pronta(lido) = &estado.carga else {
@@ -570,12 +575,14 @@ fn tela(
     let id = ui.scope_id().with(("excalidraw-canvas", aba));
     // Com algo selecionado, a coluna de estilo toma o lado direito: nada fica coberto.
     let com_coluna = editar && estado.edicao.dono(id) && !estado.edicao.selecao.is_empty();
+    // Num painel estreito (tela dividida) ela começa recolhida, para sobrar desenho.
+    let recolhida = recolhido.unwrap_or(tudo.width() < PAINEL_ESTREITO);
     let largura_da_coluna = if !com_coluna {
         0.0
-    } else if *recolhido || tudo.width() < 2.0 * LARGURA_DA_COLUNA {
+    } else if recolhida {
         40.0
     } else {
-        LARGURA_DA_COLUNA
+        LARGURA_DA_COLUNA.min(tudo.width() * 0.6)
     };
     let area = Rect::from_min_max(tudo.min, tudo.max - Vec2::new(largura_da_coluna, 0.0));
     let resposta = ui.interact(area, id, Sense::click_and_drag());
@@ -771,7 +778,8 @@ fn tela(
         if estado.edicao.dono(resposta.id) {
             if com_coluna {
                 let coluna = Rect::from_min_max(Pos2::new(area.max.x, tudo.min.y), tudo.max);
-                coluna_de_estilo(ui, coluna, (aba, recolhido), &mut estado.edicao, base);
+                let estado_da_coluna = (recolhido, recolhida);
+                coluna_de_estilo(ui, coluna, aba, estado_da_coluna, &mut estado.edicao, base);
             }
             estado.edicao.campo_de_texto(ui, camera, area, base);
             let centro = camera.desenho(area.center());
@@ -824,12 +832,15 @@ fn tela(
 }
 
 const LARGURA_DA_COLUNA: f32 = 200.0;
+/// Abaixo desta largura do desenho a coluna de estilo começa recolhida.
+const PAINEL_ESTREITO: f32 = 520.0;
 
 /// A coluna de estilo, com o botão de recolher.
 fn coluna_de_estilo(
     ui: &mut egui::Ui,
     coluna: Rect,
-    (aba, recolhido): (u64, &mut bool),
+    aba: u64,
+    (recolhido, recolhida): (&mut Option<bool>, bool),
     edicao: &mut Edicao,
     base: &Base,
 ) {
@@ -843,18 +854,16 @@ fn coluna_de_estilo(
             .layout(egui::Layout::top_down(egui::Align::Min)),
     );
     filho.set_clip_rect(coluna.intersect(ui.clip_rect()));
-    // Painel estreito demais fica recolhido.
-    let estreita = coluna.width() < LARGURA_DA_COLUNA;
-    let (icone, nome) = if estreita {
+    let (icone, nome) = if recolhida {
         (Icone::Mostrar, "Show style panel")
     } else {
         (Icone::Recolher, "Hide style panel")
     };
     if icones::botao(&mut filho, icone, t(nome), false, true).clicked() {
-        *recolhido = !*recolhido;
+        *recolhido = Some(!recolhida);
         filho.ctx().request_repaint();
     }
-    if !estreita {
+    if !recolhida {
         egui::ScrollArea::vertical()
             .id_salt(("excalidraw-estilo-rolagem", aba))
             .auto_shrink(false)
