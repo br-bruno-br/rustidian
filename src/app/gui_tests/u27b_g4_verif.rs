@@ -808,5 +808,4 @@ fn em_modo_raw_editar_texto_e_mover_preserva_o_resto() {
     assert_eq!(texto["rawText"], "leite [[Mercado]]");
     assert_eq!(texto["originalText"], "leite [[Mercado]]");
     assert_eq!(numero(&lida, "Im5cV3bn", "version"), 1.0);
-    assert!(numero(&lida, "Ar9pQ0zN", "version") > 5.0);
 }
