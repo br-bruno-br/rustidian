@@ -1,12 +1,14 @@
 //! A aba de desenho e o desenho embutido numa nota (`![[x.excalidraw]]`).
 //! Zoom com Ctrl+roda (ou pinça) no ponteiro, roda para rolar, botão do meio ou Espaço+arrastar
 //! para mover, "Ajustar", "Ver como Markdown" e "Exportar SVG…". Com a edição ligada, a aba
-//! também edita (`editor.rs`); o desenho embutido é só para ver.
+//! também edita (`editor.rs`); o desenho embutido é só para ver. Com o foco no desenho, Ctrl+F
+//! procura nos textos (`busca.rs`); o minimapa é ligado na barra.
 //!
 //! Nada aqui toca no documento: a vista recebe o texto emprestado (`&str`) e devolve pedidos
 //! (`Saida`) para o app, entre eles o texto novo ao fim de um gesto. A câmera vive na memória,
 //! por aba, e nunca vai para o arquivo.
 
+use super::busca::{self, Busca, Pedido};
 use super::cena::{Alinhamento, Cena};
 use super::desenho::{self, Caixa, Cor, Fonte, Imagem, Pintura, Ponto, Prim, Texto};
 use super::editor::{Base, Edicao, Ferramenta};
@@ -91,6 +93,10 @@ pub struct Estado {
     /// Caminho do `[[...]]` → URI do arquivo do cofre.
     uris: HashMap<String, String>,
     edicao: Edicao,
+    /// A busca aberta, e os ids do desenho e do campo dela (para o foco).
+    busca: Option<Busca>,
+    tela_id: Option<egui::Id>,
+    busca_id: Option<egui::Id>,
 }
 
 impl Estado {
@@ -126,6 +132,9 @@ impl Estado {
             area: Rect::NOTHING,
             uris: HashMap::new(),
             edicao: Edicao::default(),
+            busca: None,
+            tela_id: None,
+            busca_id: None,
         }
     }
 
@@ -179,10 +188,24 @@ impl Estado {
         &self.edicao.selecao
     }
 
+    /// O achado atual (a partir de 1) e quantos há, com a busca aberta.
+    pub fn busca(&self) -> Option<(usize, usize)> {
+        let busca = self.busca.as_ref()?;
+        Some(((busca.atual + 1).min(busca.total), busca.total))
+    }
+
+    /// Se o duplo clique entrou num grupo.
+    pub fn no_grupo(&self) -> bool {
+        self.edicao.dentro.is_some()
+    }
+
     /// Fecha o gesto de edição: o texto novo sai em `saida` para o app salvar.
     fn gravar(&mut self, saida: &mut Saida) {
         if let Some(erro) = self.edicao.erro.take() {
             saida.erro = Some(erro);
+        }
+        if let Some(aviso) = self.edicao.aviso.take() {
+            saida.aviso = Some(aviso);
         }
         if !std::mem::take(&mut self.edicao.pendente) {
             return;
@@ -239,11 +262,23 @@ impl Estado {
 pub struct Gerente {
     abas: HashMap<u64, Estado>,
     pub exportacao: Exportacao,
+    /// O minimapa no canto do desenho, ligado na barra.
+    pub minimapa: bool,
 }
 
 impl Gerente {
     pub fn estado(&self, aba: u64) -> Option<&Estado> {
         self.abas.get(&aba)
+    }
+
+    /// O foco está no desenho da aba `aba` (ou no campo da busca dele): o Ctrl+F é do desenho.
+    pub fn quer_ctrl_f(&self, ctx: &egui::Context, aba: u64) -> bool {
+        self.abas.get(&aba).is_some_and(|estado| {
+            [estado.tela_id, estado.busca.as_ref().and(estado.busca_id)]
+                .into_iter()
+                .flatten()
+                .any(|id| ctx.memory(|m| m.has_focus(id)))
+        })
     }
 
     /// Uma vez por quadro do app: o fim de uma exportação.
@@ -280,6 +315,7 @@ impl Gerente {
         }
         let mut saida = Saida::default();
         let ocupada = self.exportacao.ocupada();
+        let mut minimapa = self.minimapa;
         let Some(estado) = self.abas.get_mut(&aba) else {
             return saida;
         };
@@ -305,6 +341,11 @@ impl Gerente {
             let botao = ui.add_enabled(pronta && !ocupada, egui::Button::new(t("Export SVG…")));
             saida.marcas.push(("excalidraw-exportar", botao.rect));
             exportar = botao.clicked();
+            let mapa = ui.selectable_label(minimapa, t("Minimap"));
+            saida.marcas.push(("excalidraw-botao-minimapa", mapa.rect));
+            if mapa.clicked() {
+                minimapa = !minimapa;
+            }
             if pronta {
                 ui.weak(format!("{:.0}%", estado.zoom * 100.0));
             }
@@ -331,10 +372,11 @@ impl Gerente {
                 ui.label(t("Opening drawing…"));
             });
         } else {
-            tela(ui, estado, vault, &mut saida, editar.then_some(aba));
+            tela(ui, estado, vault, &mut saida, (aba, editar), minimapa);
             estado.gravar(&mut saida);
         }
 
+        self.minimapa = minimapa;
         if exportar && let Some(trabalho) = estado.trabalho(vault) {
             match self.exportacao.iniciar(&ctx, trabalho) {
                 Ok(()) => saida.aviso = Some(t("Exporting the drawing as SVG…").to_owned()),
@@ -406,13 +448,14 @@ fn pintura_de(
     }
 }
 
-/// A tela do desenho: câmera, gestos e pintura. `editar` traz o id da aba quando se pode editar.
+/// A tela do desenho: câmera, gestos, busca e pintura.
 fn tela(
     ui: &mut egui::Ui,
     estado: &mut Estado,
     vault: Option<&Vault>,
     saida: &mut Saida,
-    editar: Option<u64>,
+    (aba, editar): (u64, bool),
+    minimapa: bool,
 ) {
     let escuro = ui.visuals().dark_mode;
     let Carga::Pronta(lido) = &estado.carga else {
@@ -429,14 +472,14 @@ fn tela(
 
     let area = ui.available_rect_before_wrap();
     // O id é fixo para o foco (e o teclado) ficar no desenho entre os quadros.
-    let resposta = match editar {
-        Some(aba) => {
-            ui.advance_cursor_after_rect(area);
-            let id = ui.scope_id().with(("excalidraw-canvas", aba));
-            ui.interact(area, id, Sense::click_and_drag())
-        }
-        None => ui.allocate_rect(area, Sense::click_and_drag()),
-    };
+    ui.advance_cursor_after_rect(area);
+    let id = ui.scope_id().with(("excalidraw-canvas", aba));
+    let resposta = ui.interact(area, id, Sense::click_and_drag());
+    estado.tela_id = Some(id);
+    // Só para ver, o clique também dá o foco (para o Ctrl+F).
+    if !editar && resposta.clicked() {
+        resposta.request_focus();
+    }
     resposta.widget_info(|| {
         egui::WidgetInfo::labeled(egui::Role::Image, true, t("Excalidraw drawing"))
     });
@@ -476,6 +519,44 @@ fn tela(
         }
     }
 
+    let id_da_busca = ui.scope_id().with(("excalidraw-busca", aba));
+    estado.busca_id = Some(id_da_busca);
+    let focado =
+        ui.memory(|m| m.has_focus(id) || (estado.busca.is_some() && m.has_focus(id_da_busca)));
+    if focado && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::F)) {
+        estado.busca.get_or_insert_with(Busca::nova).focar = 2;
+        ui.ctx().request_repaint();
+    }
+    let mut achados = Vec::new();
+    if let Some(busca) = estado.busca.as_mut() {
+        let total = busca::achados(estado.edicao.cena(&lido.cena), &busca.termo).len();
+        busca.contar(total);
+        if matches!(busca.campo(ui, id_da_busca, area), Pedido::Fechar) {
+            estado.busca = None;
+            resposta.request_focus();
+            ui.ctx().request_repaint();
+        }
+    }
+    if let Some(busca) = estado.busca.as_mut() {
+        // O termo mudou neste quadro: conta de novo.
+        achados = busca::achados(estado.edicao.cena(&lido.cena), &busca.termo);
+        busca.contar(achados.len());
+        if std::mem::take(&mut busca.centralizar)
+            && let Some(cantos) = achados.get(busca.atual)
+        {
+            let meio = [
+                (cantos[0][0] + cantos[2][0]) / 2.0,
+                (cantos[0][1] + cantos[2][1]) / 2.0,
+            ];
+            estado.pan = [
+                meio[0] - f64::from(area.width() / 2.0 / estado.zoom),
+                meio[1] - f64::from(area.height() / 2.0 / estado.zoom),
+            ];
+            estado.ajustar = false;
+            ui.ctx().request_repaint();
+        }
+    }
+
     // Mover: botão do meio, ou Espaço+arrastar.
     let espaco =
         !ui.ctx().text_edit_focused() && ui.input(|input| input.key_down(egui::Key::Space));
@@ -505,7 +586,7 @@ fn tela(
             .find_map(|item| item.link.as_deref())
     };
     // Com uma ferramenta de criar na mão, o clique não segue link.
-    let selecionando = editar.is_none() || estado.edicao.ferramenta == Ferramenta::Selecao;
+    let selecionando = !editar || estado.edicao.ferramenta == Ferramenta::Selecao;
     if !espaco && selecionando && resposta.hovered() && ponteiro.and_then(link_em).is_some() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
@@ -517,7 +598,7 @@ fn tela(
         saida.seguir = Some(destino_do_link(link).to_owned());
     }
 
-    let base = editar.map(|aba| Base {
+    let base = editar.then(|| Base {
         lido: &lido.cena,
         fonte: &estado.fonte,
         vault,
@@ -554,6 +635,18 @@ fn tela(
         uri_da_imagem(vault, caminho, fonte)
     };
     pintar_itens(ui.ctx(), &pintor, camera, &pintura, area, &mut resolver);
+    if let Some(busca) = &estado.busca {
+        let cor = ui.visuals().hyperlink_color;
+        for (n, cantos) in achados.iter().enumerate() {
+            let tela: Vec<Pos2> = cantos.iter().map(|&p| camera.tela(p)).collect();
+            let (fundo, traco) = if n == busca.atual {
+                (cor.gamma_multiply(0.25), Stroke::new(2.0, cor))
+            } else {
+                (cor.gamma_multiply(0.10), Stroke::new(1.0, cor))
+            };
+            pintor.add(Shape::convex_polygon(tela, fundo, traco));
+        }
+    }
     if let Some(base) = &base {
         let visual = ui.visuals();
         let (cor, miolo) = (visual.hyperlink_color, visual.extreme_bg_color);
@@ -565,8 +658,103 @@ fn tela(
             estado.edicao.campo_de_texto(ui, camera, area, base);
             let centro = camera.desenho(area.center());
             estado.edicao.escolher_imagem(ui.ctx(), centro, base);
+            estado.edicao.janelas(ui.ctx(), centro, base);
         }
     }
+    if minimapa {
+        desenhar_minimapa(ui, estado, &pintura, area, aba, saida);
+    }
+}
+
+/// O desenho inteiro em miniatura no canto de baixo à esquerda, com a vista marcada; clicar (ou
+/// arrastar) leva a vista para lá.
+fn desenhar_minimapa(
+    ui: &mut egui::Ui,
+    estado: &mut Estado,
+    pintura: &Pintura,
+    area: Rect,
+    aba: u64,
+    saida: &mut Saida,
+) {
+    let tamanho = Vec2::new(160.0, 110.0);
+    let Some(mundo) = pintura.caixa else {
+        return;
+    };
+    if area.width() < 2.0 * tamanho.x || area.height() < 2.0 * tamanho.y {
+        return;
+    }
+    let quadro = Rect::from_min_size(
+        area.left_bottom() + Vec2::new(8.0, -8.0 - tamanho.y),
+        tamanho,
+    );
+    // Uma folga fixa em volta do conteúdo: o mapa não se mexe enquanto se arrasta nele.
+    let (largura, altura) = (mundo.largura().max(1.0), mundo.altura().max(1.0));
+    let escala = (f64::from(quadro.width()) / (largura * 1.3))
+        .min(f64::from(quadro.height()) / (altura * 1.3));
+    let meio = [(mundo.x0 + mundo.x1) / 2.0, (mundo.y0 + mundo.y1) / 2.0];
+    let no_mapa = |p: Ponto| {
+        quadro.center()
+            + Vec2::new(
+                ((p[0] - meio[0]) * escala) as f32,
+                ((p[1] - meio[1]) * escala) as f32,
+            )
+    };
+    let resposta = ui.interact(
+        quadro,
+        ui.scope_id().with(("excalidraw-minimapa", aba)),
+        Sense::click_and_drag(),
+    );
+    resposta.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, t("Drawing map")));
+    saida.marcas.push(("excalidraw-minimapa", quadro));
+    let vista = [
+        f64::from(area.width() / estado.zoom),
+        f64::from(area.height() / estado.zoom),
+    ];
+    if (resposta.clicked() || resposta.dragged())
+        && let Some(pos) = resposta.interact_pointer_pos()
+    {
+        let d = pos - quadro.center();
+        let alvo = [
+            meio[0] + f64::from(d.x) / escala,
+            meio[1] + f64::from(d.y) / escala,
+        ];
+        estado.pan = [alvo[0] - vista[0] / 2.0, alvo[1] - vista[1] / 2.0];
+        estado.ajustar = false;
+        ui.ctx().request_repaint();
+    }
+    let visual = ui.visuals();
+    let (fundo, fraco, forte) = (
+        visual.extreme_bg_color,
+        visual.weak_text_color(),
+        visual.hyperlink_color,
+    );
+    let pintor = ui.painter_at(quadro);
+    pintor.rect_filled(quadro, 4.0, fundo);
+    for item in &pintura.itens {
+        let c = item.caixa;
+        pintor.rect_filled(
+            Rect::from_min_max(no_mapa([c.x0, c.y0]), no_mapa([c.x1, c.y1])),
+            0.0,
+            fraco.gamma_multiply(0.4),
+        );
+    }
+    let contorno = |r: Rect, traco: Stroke| {
+        pintor.add(Shape::closed_line(
+            vec![
+                r.left_top(),
+                r.right_top(),
+                r.right_bottom(),
+                r.left_bottom(),
+            ],
+            traco,
+        ));
+    };
+    let visto = Rect::from_min_max(
+        no_mapa(estado.pan),
+        no_mapa([estado.pan[0] + vista[0], estado.pan[1] + vista[1]]),
+    );
+    contorno(visto, Stroke::new(1.5, forte));
+    contorno(quadro, Stroke::new(1.0, fraco));
 }
 
 /// `[[Nota]]` → `Nota`; um endereço fica como está.

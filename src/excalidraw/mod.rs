@@ -23,6 +23,12 @@ macro_rules! amostra {
     };
 }
 
+/// A biblioteca de formas do cofre.
+#[cfg(feature = "desktop")]
+mod biblioteca;
+/// A busca de texto dentro do desenho.
+#[cfg(feature = "desktop")]
+mod busca;
 pub mod cena;
 pub mod desenho;
 /// A edição na aba de desenho: ferramentas, gestos e teclado.

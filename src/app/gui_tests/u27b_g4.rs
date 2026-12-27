@@ -454,6 +454,9 @@ fn a_alca_do_canto_redimensiona() {
     assert!((numero(&depois, CAIXA, "height") - 120.0).abs() < 0.5);
     assert!((numero(&depois, CAIXA, "x") - 40.0).abs() < 0.5);
     assert!((numero(&depois, CAIXA, "y") - 60.0).abs() < 0.5);
+    // A seta presa acompanha a caixa maior.
+    assert!((numero(&depois, SETA, "x") - 304.0).abs() < 0.5);
+    assert!((numero(&depois, SETA, "y") - 114.3).abs() < 0.5);
 }
 
 #[test]
@@ -468,4 +471,268 @@ fn alinhar_a_esquerda_pelo_menu_de_acoes() {
     let depois = cena(&novo);
     assert!((numero(&depois, CAIXA, "x") - 40.0).abs() < 0.5);
     assert!((numero(&depois, DESTINO, "x") - 40.0).abs() < 0.5);
+}
+
+// ---------------------------------------------------------------------------------------------
+// G4e: laço, busca, minimapa, biblioteca, link, pontos, grupo por dentro e mais estilo
+// ---------------------------------------------------------------------------------------------
+
+/// Um clique num ponto da tela.
+fn clicar_na_tela(session: &mut Session, pos: egui::Pos2) {
+    mover(session, pos);
+    botao(session, pos, true);
+    botao(session, pos, false);
+    session.settle();
+}
+
+/// Dois cliques no mesmo quadro, depois de o clique anterior já ter passado.
+fn duplo_clique(session: &mut Session, ponto: [f32; 2]) {
+    let pos = na_tela(session, ponto);
+    mover(session, pos);
+    session.settle();
+    for pressed in [true, false, true, false] {
+        session.harness.event(egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+    }
+    session.settle();
+}
+
+/// Os pontos da seta, em coordenadas do desenho.
+fn pontos_da_seta(cena: &Cena) -> Vec<(f64, f64)> {
+    let g = &cena.elemento(SETA).expect("seta").geo;
+    g.pontos.iter().map(|&(x, y)| (g.x + x, g.y + y)).collect()
+}
+
+#[test]
+fn o_laco_cerca_so_o_que_esta_dentro() {
+    let mut session = cofre();
+    abrir(&mut session);
+    clicar(&mut session, NO_VAZIO);
+    session.key(egui::Modifiers::NONE, egui::Key::Q);
+    // O último canto fica embaixo do primeiro: um retângulo entre os dois não cercaria nada.
+    let inicio = na_tela(&session, [20.0, 40.0]);
+    mover(&mut session, inicio);
+    botao(&mut session, inicio, true);
+    for canto in [[290.0, 40.0], [290.0, 170.0], [20.0, 170.0]] {
+        let pos = na_tela(&session, canto);
+        mover(&mut session, pos);
+    }
+    let fim = na_tela(&session, [20.0, 170.0]);
+    botao(&mut session, fim, false);
+    session.settle();
+    assert_eq!(estado(&session).selecao(), [CAIXA]);
+    assert_eq!(session.active_text(), AMOSTRA);
+}
+
+#[test]
+fn ctrl_f_no_desenho_acha_os_textos_e_leva_a_vista() {
+    let mut session = cofre();
+    abrir(&mut session);
+    clicar(&mut session, NO_VAZIO);
+    session.key(CTRL, egui::Key::F);
+    assert!(!session.app().find.open, "a busca do editor não abre");
+    session.type_text("a");
+    assert_eq!(estado(&session).busca(), Some((1, 2)));
+    session.key(egui::Modifiers::NONE, egui::Key::Enter);
+    assert_eq!(estado(&session).busca(), Some((2, 2)));
+    // O segundo achado, o texto solto, fica no meio da vista.
+    let texto = cena(AMOSTRA)
+        .elemento(TEXTO_SOLTO)
+        .expect("texto")
+        .geo
+        .clone();
+    let meio = na_tela(
+        &session,
+        [
+            (texto.x + texto.largura / 2.0) as f32,
+            (texto.y + texto.altura / 2.0) as f32,
+        ],
+    );
+    let centro = estado(&session).area().center();
+    assert!(meio.distance(centro) < 2.0, "{meio:?} {centro:?}");
+    session.key(egui::Modifiers::SHIFT, egui::Key::Enter);
+    assert_eq!(estado(&session).busca(), Some((1, 2)));
+    session.key(egui::Modifiers::NONE, egui::Key::Escape);
+    assert_eq!(estado(&session).busca(), None);
+    assert_eq!(session.active_text(), AMOSTRA);
+}
+
+#[test]
+fn ctrl_f_numa_nota_continua_sendo_o_do_editor() {
+    let mut session = Session::open();
+    session.open_note("Home");
+    session.key(CTRL, egui::Key::F);
+    assert!(session.app().find.open);
+}
+
+#[test]
+fn o_minimapa_leva_a_vista() {
+    let mut session = cofre();
+    abrir(&mut session);
+    session.click_label("Minimapa");
+    let inicial = estado(&session).pan();
+    let mapa = session.harness.get_by_label("Mapa do desenho").rect();
+    clicar_na_tela(&mut session, mapa.left_center() + egui::vec2(10.0, 0.0));
+    let esquerda = estado(&session).pan();
+    assert!(esquerda[0] < inicial[0] - 20.0, "{esquerda:?} {inicial:?}");
+    clicar_na_tela(&mut session, mapa.center());
+    let voltou = estado(&session).pan();
+    assert!((voltou[0] - inicial[0]).abs() < 3.0, "{voltou:?}");
+    assert!((voltou[1] - inicial[1]).abs() < 3.0, "{voltou:?}");
+    assert_eq!(session.active_text(), AMOSTRA);
+}
+
+#[test]
+fn a_selecao_vai_para_a_biblioteca_e_volta_com_ids_novos() {
+    let mut session = cofre();
+    abrir(&mut session);
+    clicar(&mut session, NA_CAIXA);
+    session.click_label("Ações");
+    session.click_label("Salvar na biblioteca…");
+    session.settle();
+    session.key(egui::Modifiers::NONE, egui::Key::Enter);
+    let arquivo = session.path(".rustidian/biblioteca-excalidraw.json");
+    let guardado = std::fs::read_to_string(arquivo).expect("a biblioteca");
+    assert!(guardado.contains("\"excalidrawlib\""), "{guardado}");
+    assert!(guardado.contains("\"Item 1\""), "{guardado}");
+    assert!(guardado.contains(CAIXA) && guardado.contains(TEXTO_NA_CAIXA));
+    assert_eq!(session.active_text(), AMOSTRA);
+
+    session.click_label("Biblioteca");
+    session.click_label("Item 1");
+    let novo = esperar_gravar(&mut session, ARQUIVO, AMOSTRA);
+    let depois = cena(&novo);
+    assert_eq!(depois.vivos().count(), cena(AMOSTRA).vivos().count() + 2);
+    let [id] = estado(&session).selecao() else {
+        panic!("a caixa nova fica selecionada");
+    };
+    assert_ne!(id, CAIXA);
+    let preso = depois
+        .vivos()
+        .find(|e| e.geo.container.as_deref() == Some(id.as_str()))
+        .expect("o texto veio junto");
+    assert_ne!(preso.id, TEXTO_NA_CAIXA);
+}
+
+#[test]
+fn um_link_entra_em_element_links_e_sai() {
+    let mut session = cofre();
+    abrir(&mut session);
+    clicar(&mut session, NA_CAIXA);
+    session.click_label("Ações");
+    session.click_label("Adicionar link…");
+    session.settle();
+    session.type_text("[[Destino]]");
+    session.key(egui::Modifiers::NONE, egui::Key::Enter);
+    let com = esperar_gravar(&mut session, ARQUIVO, AMOSTRA);
+    let [id] = estado(&session).selecao() else {
+        panic!("o elemento com link fica selecionado");
+    };
+    let id = id.clone();
+    assert_eq!(id.chars().count(), 8, "{id}");
+    assert!(com.contains(&format!("{id}: [[Destino]]")), "{com}");
+    assert_eq!(
+        cena(&com).elemento(&id).expect("novo").bruto["link"],
+        "[[Destino]]"
+    );
+
+    session.click_label("Ações");
+    session.click_label("Remover link");
+    let sem = esperar_gravar(&mut session, ARQUIVO, &com);
+    assert!(!sem.contains("[[Destino]]"), "{sem}");
+}
+
+#[test]
+fn o_duplo_clique_acrescenta_um_ponto_que_se_puxa() {
+    let mut session = cofre();
+    abrir(&mut session);
+    clicar(&mut session, [340.0, 105.0]);
+    assert_eq!(estado(&session).selecao(), [SETA]);
+    duplo_clique(&mut session, [340.0, 105.0]);
+    let com = esperar_gravar(&mut session, ARQUIVO, AMOSTRA);
+    assert_eq!(pontos_da_seta(&cena(&com)).len(), 3);
+    arrastar(&mut session, [340.0, 105.0], [0.0, 60.0]);
+    let puxado = esperar_gravar(&mut session, ARQUIVO, &com);
+    let pontos = pontos_da_seta(&cena(&puxado));
+    assert_eq!(pontos.len(), 3);
+    assert!((pontos[1].0 - 340.0).abs() < 0.5, "{pontos:?}");
+    assert!((pontos[1].1 - 165.0).abs() < 0.5, "{pontos:?}");
+}
+
+#[test]
+fn puxar_a_ponta_solta_e_prende_a_seta() {
+    let mut session = cofre();
+    abrir(&mut session);
+    clicar(&mut session, [340.0, 105.0]);
+    arrastar(&mut session, [416.0, 105.0], [-76.0, 195.0]);
+    let solta = esperar_gravar(&mut session, ARQUIVO, AMOSTRA);
+    let depois = cena(&solta);
+    assert!(depois.elemento(SETA).expect("seta").bruto["endBinding"].is_null());
+    let presos = depois.elemento(DESTINO).expect("caixa").bruto["boundElements"].to_string();
+    assert!(!presos.contains(SETA), "{presos}");
+
+    arrastar(&mut session, [340.0, 300.0], [180.0, -195.0]);
+    let presa = esperar_gravar(&mut session, ARQUIVO, &solta);
+    let depois = cena(&presa);
+    let seta = depois.elemento(SETA).expect("seta");
+    assert_eq!(seta.bruto["endBinding"]["elementId"], DESTINO);
+    let fim = pontos_da_seta(&depois)[1];
+    assert!((fim.0 - 416.0).abs() < 0.5, "{fim:?}");
+}
+
+#[test]
+fn o_duplo_clique_entra_no_grupo() {
+    let mut session = cofre();
+    abrir(&mut session);
+    lacar_as_caixas(&mut session);
+    session.key(CTRL, egui::Key::G);
+    esperar_gravar(&mut session, ARQUIVO, AMOSTRA);
+    clicar(&mut session, NO_VAZIO);
+    clicar(&mut session, NA_CAIXA);
+    assert!(estado(&session).selecao().len() > 1);
+    duplo_clique(&mut session, NA_CAIXA);
+    assert_eq!(estado(&session).selecao(), [CAIXA]);
+    assert!(estado(&session).no_grupo());
+    clicar(&mut session, NO_VAZIO);
+    assert!(!estado(&session).no_grupo());
+}
+
+#[test]
+fn o_painel_muda_o_tamanho_do_texto_e_a_ponta_da_seta() {
+    let mut session = cofre();
+    abrir(&mut session);
+    clicar(&mut session, NA_CAIXA);
+    session.click_label("Texto G");
+    let um = esperar_gravar(&mut session, ARQUIVO, AMOSTRA);
+    assert!((numero(&cena(&um), TEXTO_NA_CAIXA, "fontSize") - 28.0).abs() < 0.01);
+
+    clicar(&mut session, [340.0, 105.0]);
+    session.click_label("Fim em triângulo");
+    let dois = esperar_gravar(&mut session, ARQUIVO, &um);
+    assert_eq!(
+        cena(&dois).elemento(SETA).expect("seta").bruto["endArrowhead"],
+        "triangle"
+    );
+}
+
+#[test]
+fn girar_a_forma_leva_a_seta_presa() {
+    let mut session = cofre();
+    abrir(&mut session);
+    clicar(&mut session, NA_CAIXA);
+    let alca = na_tela(&session, [150.0, 60.0]) - egui::vec2(0.0, 24.0);
+    let lado = na_tela(&session, [260.0, 105.0]);
+    mover(&mut session, alca);
+    botao(&mut session, alca, true);
+    mover(&mut session, lado);
+    botao(&mut session, lado, false);
+    session.settle();
+    let novo = esperar_gravar(&mut session, ARQUIVO, AMOSTRA);
+    let depois = cena(&novo);
+    assert!((numero(&depois, CAIXA, "angle") - std::f64::consts::FRAC_PI_2).abs() < 0.02);
+    assert!((numero(&depois, SETA, "x") - 199.0).abs() < 0.8);
 }

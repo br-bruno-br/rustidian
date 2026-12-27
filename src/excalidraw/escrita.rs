@@ -344,13 +344,19 @@ impl CenaEditavel {
         {
             return Err(ErroEscrita::ValorInvalido("posição ou tamanho"));
         }
+        // Texto e elemento com link `[[...]]` entram nas seções, que pedem ids de 8 caracteres.
+        let curto = e_texto
+            || dados
+                .get("link")
+                .and_then(Value::as_str)
+                .is_some_and(|link| link.contains("[["));
         let pedido = dados
             .get("id")
             .and_then(Value::as_str)
             .filter(|id| !id.is_empty() && self.id_livre(id))
-            .filter(|id| !e_texto || id.chars().count() == 8)
+            .filter(|id| !curto || id.chars().count() == 8)
             .map(str::to_owned);
-        let id = pedido.unwrap_or_else(|| self.id_novo(if e_texto { 8 } else { 21 }));
+        let id = pedido.unwrap_or_else(|| self.id_novo(if curto { 8 } else { 21 }));
         let ultimo = self
             .cena
             .elementos
@@ -642,7 +648,7 @@ impl CenaEditavel {
         }
         let mut posicoes = self.com_textos_presos(ids)?;
         posicoes.sort_unstable();
-        let originais: Vec<(String, Map<String, Value>, Option<String>)> = posicoes
+        let originais: Vec<Original> = posicoes
             .iter()
             .map(|&p| &self.cena.elementos[p])
             .filter(|e| !e.geo.apagado)
@@ -654,9 +660,64 @@ impl CenaEditavel {
                 )
             })
             .collect();
+        let novos = self.copiar(&originais, dx, dy)?;
+        Ok(ids
+            .iter()
+            .filter_map(|&id| novos.get(id).cloned())
+            .collect())
+    }
+
+    /// Põe na cena cópias de elementos de fora (um item da biblioteca), com ids novos. Imagem não
+    /// entra: o arquivo dela não vem junto. Devolve os ids novos.
+    pub fn inserir_copias(
+        &mut self,
+        elementos: &[Map<String, Value>],
+        dx: f64,
+        dy: f64,
+    ) -> Result<Vec<String>, ErroEscrita> {
+        if !dx.is_finite() || !dy.is_finite() {
+            return Err(ErroEscrita::ValorInvalido("deslocamento"));
+        }
+        let originais: Vec<Original> = elementos
+            .iter()
+            .enumerate()
+            .filter(|(_, bruto)| {
+                bruto
+                    .get("type")
+                    .and_then(Value::as_str)
+                    .is_some_and(|tipo| tipo != "image")
+                    && bruto.get("isDeleted").and_then(Value::as_bool) != Some(true)
+            })
+            .map(|(posicao, bruto)| {
+                let id = bruto
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .map_or_else(|| format!("~{posicao}"), str::to_owned);
+                let mut bruto = bruto.clone();
+                if bruto.contains_key("frameId") {
+                    bruto.insert("frameId".to_owned(), Value::Null);
+                }
+                (id, bruto, None)
+            })
+            .collect();
+        let novos = self.copiar(&originais, dx, dy)?;
+        Ok(originais
+            .iter()
+            .filter_map(|(id, _, _)| novos.get(id).cloned())
+            .collect())
+    }
+
+    /// Cópias deslocadas, com ids e grupos novos e as ligações refeitas entre elas. Devolve
+    /// `id antigo` → `id novo`.
+    fn copiar(
+        &mut self,
+        originais: &[Original],
+        dx: f64,
+        dy: f64,
+    ) -> Result<HashMap<String, String>, ErroEscrita> {
         let mut novos: HashMap<String, String> = HashMap::new();
         let mut grupos: HashMap<String, String> = HashMap::new();
-        for (antigo, bruto, cru) in &originais {
+        for (antigo, bruto, cru) in originais {
             let mut dados = bruto.clone();
             for chave in [
                 "id",
@@ -692,7 +753,7 @@ impl CenaEditavel {
             let novo = self.inserir(dados)?;
             novos.insert(antigo.clone(), novo);
         }
-        for (antigo, bruto, _) in &originais {
+        for (antigo, bruto, _) in originais {
             let posicao = self.posicao(&novos[antigo])?;
             let mapear = |valor: Option<&Value>| {
                 valor
@@ -746,10 +807,7 @@ impl CenaEditavel {
                 }
             });
         }
-        Ok(ids
-            .iter()
-            .filter_map(|&id| novos.get(id).cloned())
-            .collect())
+        Ok(novos)
     }
 
     /// Traz os elementos (e o texto preso neles) para a frente de todos, ou os manda para trás.
@@ -895,6 +953,13 @@ impl CenaEditavel {
             let de = foco_inicio.filter(|_| n == 2).unwrap_or(penultimo);
             pontos[n - 1] = ponta(l, f, de, alvo);
         }
+        self.escrever_pontos(posicao, &pontos);
+    }
+
+    /// Grava os pontos (em coordenadas do desenho) de uma linha ou seta, sem ângulo: os pontos já
+    /// saem girados. Não muda nada se o caminho é o mesmo.
+    fn escrever_pontos(&mut self, posicao: usize, pontos: &[Ponto]) {
+        let g = self.cena.elementos[posicao].geo.clone();
         let origem = [duas_casas(pontos[0][0]), duas_casas(pontos[0][1])];
         let relativos: Vec<Ponto> = pontos
             .iter()
@@ -904,6 +969,7 @@ impl CenaEditavel {
         let igual = perto(g.x, origem[0])
             && perto(g.y, origem[1])
             && g.angulo == 0.0
+            && g.pontos.len() == relativos.len()
             && g.pontos
                 .iter()
                 .zip(&relativos)
@@ -930,13 +996,115 @@ impl CenaEditavel {
                 ("y", origem[1]),
                 ("width", largura),
                 ("height", altura),
-                // Os pontos já saem girados.
                 ("angle", 0.0),
             ] {
                 bruto.insert(chave.to_owned(), numero_json(valor));
             }
             bruto.insert("points".to_owned(), Value::Array(lista));
         });
+    }
+
+    /// Troca o caminho de uma linha ou seta (em coordenadas do desenho). Não mexe nas ligações.
+    pub fn definir_pontos(&mut self, id: &str, pontos: &[Ponto]) -> Result<(), ErroEscrita> {
+        let posicao = self.posicao(id)?;
+        let g = &self.cena.elementos[posicao].geo;
+        if !matches!(g.tipo, Tipo::Linha | Tipo::Seta) || g.cotovelo {
+            return Err(ErroEscrita::ValorInvalido("sem pontos editáveis"));
+        }
+        if pontos.len() < 2 || pontos.iter().flatten().any(|v| !v.is_finite()) {
+            return Err(ErroEscrita::ValorInvalido("pontos"));
+        }
+        self.escrever_pontos(posicao, pontos);
+        Ok(())
+    }
+
+    /// Prende uma ponta da seta em `forma`, ou a solta (`None`). Se já está presa nela, fica
+    /// como está.
+    pub fn ligar_ponta(
+        &mut self,
+        seta: &str,
+        no_inicio: bool,
+        forma: Option<&str>,
+    ) -> Result<(), ErroEscrita> {
+        let posicao = self.posicao(seta)?;
+        let g = &self.cena.elementos[posicao].geo;
+        let presa = |l: &Option<Ligacao>| l.as_ref().map(|l| l.elemento_id.clone());
+        let (inicio, fim) = (presa(&g.ligacao_inicio), presa(&g.ligacao_fim));
+        let (atual, outra) = if no_inicio {
+            (inicio, fim)
+        } else {
+            (fim, inicio)
+        };
+        if atual.as_deref() == forma {
+            return Ok(());
+        }
+        if let Some(antiga) = atual {
+            let chave = if no_inicio {
+                "startBinding"
+            } else {
+                "endBinding"
+            };
+            self.mudar(posicao, |bruto| {
+                bruto.insert(chave.to_owned(), Value::Null);
+            });
+            if outra.as_ref() != Some(&antiga) {
+                self.despregar(&antiga, seta);
+            }
+        }
+        match forma {
+            Some(forma) => self.ligar_seta(seta, no_inicio, forma),
+            None => Ok(()),
+        }
+    }
+
+    /// Põe um link num elemento, como o menu faz: um `[[...]]` precisa do id de 8 caracteres
+    /// para entrar em `## Element Links`, então o elemento ganha um. Devolve o id que ficou.
+    pub fn dar_link(&mut self, id: &str, link: &str) -> Result<String, ErroEscrita> {
+        let id = if link.contains("[[") && id.chars().count() != 8 {
+            self.renomear(id)?
+        } else {
+            id.to_owned()
+        };
+        self.definir_link(&id, Some(link))?;
+        Ok(id)
+    }
+
+    /// Troca o id de um elemento, com todas as referências a ele. Para o arquivo, o antigo é
+    /// apagado e um igual nasce no lugar.
+    fn renomear(&mut self, id: &str) -> Result<String, ErroEscrita> {
+        let posicao = self.posicao(id)?;
+        let novo = self.id_novo(8);
+        for outra in 0..self.cena.elementos.len() {
+            if outra == posicao {
+                continue;
+            }
+            let mut bruto = self.cena.elementos[outra].bruto.clone();
+            if trocar_referencias(&mut bruto, id, &novo) {
+                self.mudar(outra, |atual| *atual = bruto);
+            }
+        }
+        self.anotar(posicao);
+        self.removidos.insert(id.to_owned());
+        let elemento = &mut self.cena.elementos[posicao];
+        elemento.id.clone_from(&novo);
+        elemento
+            .bruto
+            .insert("id".to_owned(), Value::String(novo.clone()));
+        elemento.reler_geometria();
+        if let Some(texto) = self.cena.textos_md.remove(id) {
+            self.cena.textos_md.insert(novo.clone(), texto);
+        }
+        if let Some(link) = self.cena.links_md.remove(id) {
+            self.cena.links_md.insert(novo.clone(), link);
+        }
+        self.aberto.elementos.push(Mudanca {
+            id: novo.clone(),
+            antes: None,
+            depois: None,
+        });
+        self.reindexar();
+        self.cena.revisao += 1;
+        Ok(novo)
     }
 
     /// O rótulo de uma linha ou seta fica no meio do caminho, sem girar.
@@ -1198,7 +1366,9 @@ impl CenaEditavel {
         chave: &str,
         valor: Value,
     ) -> Result<(), ErroEscrita> {
-        const ESTILOS: [&str; 6] = [
+        const ESTILOS: [&str; 8] = [
+            "startArrowhead",
+            "endArrowhead",
             "strokeColor",
             "backgroundColor",
             "fillStyle",
@@ -1212,9 +1382,17 @@ impl CenaEditavel {
         let posicoes = if matches!(chave, "strokeColor" | "opacity") {
             self.com_textos_presos(ids)?
         } else {
-            ids.iter()
+            let mut posicoes = ids
+                .iter()
                 .map(|id| self.posicao(id))
-                .collect::<Result<Vec<usize>, _>>()?
+                .collect::<Result<Vec<usize>, _>>()?;
+            // Só linha e seta têm ponta.
+            if chave.ends_with("Arrowhead") {
+                posicoes.retain(|&p| {
+                    matches!(self.cena.elementos[p].geo.tipo, Tipo::Linha | Tipo::Seta)
+                });
+            }
+            posicoes
         };
         for posicao in posicoes {
             if self.cena.elementos[posicao].bruto.get(chave) != Some(&valor) {
@@ -1498,6 +1676,38 @@ impl CenaEditavel {
             }
         }
     }
+}
+
+/// Um elemento a copiar: id, JSON e o texto com a marcação (se é um texto).
+type Original = (String, Map<String, Value>, Option<String>);
+
+/// Onde `bruto` aponta para `antigo`, passa a apontar para `novo`. `true` se mudou.
+fn trocar_referencias(bruto: &mut Map<String, Value>, antigo: &str, novo: &str) -> bool {
+    let mut mudou = false;
+    let mut trocar = |valor: &mut Value| {
+        if valor.as_str() == Some(antigo) {
+            *valor = Value::String(novo.to_owned());
+            mudou = true;
+        }
+    };
+    for chave in ["containerId", "frameId"] {
+        if let Some(valor) = bruto.get_mut(chave) {
+            trocar(valor);
+        }
+    }
+    for chave in ["startBinding", "endBinding"] {
+        if let Some(valor) = bruto.get_mut(chave).and_then(|l| l.get_mut("elementId")) {
+            trocar(valor);
+        }
+    }
+    if let Some(Value::Array(lista)) = bruto.get_mut("boundElements") {
+        for item in lista {
+            if let Some(valor) = item.get_mut("id") {
+                trocar(valor);
+            }
+        }
+    }
+    mudou
 }
 
 fn repor_entrada<V: Clone>(mapa: &mut HashMap<String, V>, chave: &str, valor: Option<&V>) {
@@ -3466,5 +3676,51 @@ mod tests {
             assert_eq!(bruto(&depois, DESTINO)["boundElements"], json!([]));
             amostra_intacta(&novo);
         }
+    }
+
+    #[test]
+    fn o_link_de_wiki_da_um_id_curto_e_o_desfazer_devolve_o_antigo() {
+        let original = amostra!("amostra-completa.excalidraw.md");
+        let mut cena = abrir(original);
+        let novo = cena.dar_link(CAIXA, "[[Destino]]").unwrap();
+        assert_eq!(novo.chars().count(), 8);
+        assert!(cena.concluir_passo());
+        let gravado = gravar(original, &cena);
+        assert!(
+            gravado.contains(&format!("{novo}: [[Destino]]")),
+            "{gravado}"
+        );
+        let depois = reler(&gravado);
+        assert_eq!(bruto(&depois, TEXTO_NA_CAIXA)["containerId"], novo.as_str());
+        assert_eq!(
+            bruto(&depois, SETA)["startBinding"]["elementId"],
+            novo.as_str()
+        );
+        assert!(depois.elemento(CAIXA).unwrap().geo.apagado);
+
+        assert!(cena.desfazer());
+        assert!(cena.elemento(CAIXA).is_some());
+        assert!(cena.elemento(&novo).is_none());
+    }
+
+    #[test]
+    fn um_ponto_a_mais_na_seta_e_uma_copia_de_fora() {
+        let original = amostra!("amostra-completa.excalidraw.md");
+        let mut cena = abrir(original);
+        let pontos = [[264.0, 105.0], [340.0, 160.0], [416.0, 105.0]];
+        cena.definir_pontos(SETA, &pontos).unwrap();
+        cena.ligar_ponta(SETA, false, None).unwrap();
+        let depois = reler(&gravar(original, &cena));
+        let seta = &depois.elemento(SETA).unwrap().geo;
+        assert_eq!(seta.pontos, [(0.0, 0.0), (76.0, 55.0), (152.0, 0.0)]);
+        assert_eq!(seta.altura, 55.0);
+        assert_eq!(bruto(&depois, SETA)["endBinding"], Value::Null);
+        assert_eq!(bruto(&depois, DESTINO)["boundElements"], json!([]));
+
+        let fora = [bruto(&depois, CAIXA).clone()];
+        let novos = cena.inserir_copias(&fora, 10.0, 0.0).unwrap();
+        assert_eq!(novos.len(), 1);
+        assert_ne!(novos[0], CAIXA);
+        assert_eq!(cena.elemento(&novos[0]).unwrap().geo.x, 50.0);
     }
 }

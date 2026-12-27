@@ -18,10 +18,14 @@ use eframe::egui::{
     self, Color32, CursorIcon, EventFilter, FontId, Id, Key, Modifiers, Pos2, Rect, Shape, Stroke,
     Vec2,
 };
+use janelas::{Biblioteca, CampoDeLink};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
 use std::path::{Path, PathBuf};
+
+mod estilo;
+mod janelas;
 
 /// Quanto o ponteiro anda (pontos da tela) para o aperto virar arrasto.
 const LIMIAR: f32 = 3.0;
@@ -47,6 +51,8 @@ const IMAGENS_NA_LISTA: usize = 200;
 pub enum Ferramenta {
     #[default]
     Selecao,
+    /// Seleção livre: o que o laço cercar.
+    Laco,
     Retangulo,
     Elipse,
     Losango,
@@ -57,8 +63,9 @@ pub enum Ferramenta {
 }
 
 /// Ferramenta, nome na barra, tecla (só com o foco no desenho) e nome para o teste de tela.
-const FERRAMENTAS: [(Ferramenta, &str, Key, &str); 8] = [
+const FERRAMENTAS: [(Ferramenta, &str, Key, &str); 9] = [
     (Ferramenta::Selecao, "Select", Key::V, "desenho-selecao"),
+    (Ferramenta::Laco, "Lasso", Key::Q, "desenho-laco"),
     (
         Ferramenta::Retangulo,
         "Rectangle",
@@ -100,6 +107,9 @@ enum Acao {
     Distribuir { horizontal: bool },
     Empurrar(f64, f64),
     EditarTexto,
+    PorLink,
+    TirarLink,
+    GuardarNaBiblioteca,
 }
 
 /// A caixa de um elemento (ou da seleção), com a rotação em torno do centro.
@@ -172,6 +182,17 @@ enum Gesto {
     Riscar {
         pontos: Vec<Ponto>,
     },
+    LacoLivre {
+        pontos: Vec<Ponto>,
+        antes: Vec<String>,
+    },
+    /// Um ponto de uma linha ou seta sendo puxado.
+    Ponto {
+        id: String,
+        indice: usize,
+        tela: Pos2,
+        arrastou: bool,
+    },
     Texto {
         em: Ponto,
     },
@@ -210,6 +231,11 @@ pub(super) struct Edicao {
     gesto: Option<Gesto>,
     campo: Option<CampoDeTexto>,
     imagens: Option<Imagens>,
+    link: Option<CampoDeLink>,
+    biblioteca: Option<Biblioteca>,
+    /// O grupo em que se entrou com o duplo clique: dentro dele o clique pega um elemento só.
+    pub(super) dentro: Option<String>,
+    pub(super) aviso: Option<String>,
     acao: Option<Acao>,
     /// Devolver o foco ao desenho (depois da barra, do menu, do campo de texto).
     focar: bool,
@@ -318,9 +344,20 @@ impl Edicao {
                     focar: true,
                 });
             }
+            let biblioteca = ui.button(t("Library"));
+            marcas.push(("desenho-biblioteca", biblioteca.rect));
+            if biblioteca.clicked() {
+                self.biblioteca = Some(Biblioteca::abrir());
+            }
             ui.separator();
             let escolhidos = self.selecao.len();
-            let acoes = ui.menu_button(t("Actions"), |ui| menu(ui, escolhidos));
+            // A barra não tem a cena lida: sem edição ainda, o menu oferece tirar o link e não faz
+            // nada se não há.
+            let com_link = self
+                .cena
+                .as_ref()
+                .is_none_or(|c| tem_link(c.cena(), &self.selecao));
+            let acoes = ui.menu_button(t("Actions"), |ui| menu(ui, escolhidos, com_link));
             marcas.push(("desenho-acoes", acoes.response.rect));
             if let Some(Some(acao)) = acoes.inner {
                 self.acao = Some(acao);
@@ -362,7 +399,11 @@ impl Edicao {
                     },
                 );
             });
-            if self.campo.is_none() && self.imagens.is_none() {
+            if self.campo.is_none()
+                && self.imagens.is_none()
+                && self.link.is_none()
+                && self.biblioteca.is_none()
+            {
                 self.teclado(ui, base);
             }
         }
@@ -376,12 +417,13 @@ impl Edicao {
             if let Some(alvo) = acertar(cena, camera.desenho(pos), tolerancia(camera))
                 && !self.selecao.contains(&alvo)
             {
-                self.selecao = do_grupo(cena, &alvo);
+                self.selecao = do_grupo(cena, &alvo, self.dentro.as_deref());
             }
         }
         let escolhidos = self.selecao.len();
+        let com_link = tem_link(self.cena(base.lido), &self.selecao);
         let mut escolha = None;
-        resposta.context_menu(|ui| escolha = menu(ui, escolhidos));
+        resposta.context_menu(|ui| escolha = menu(ui, escolhidos, com_link));
         if escolha.is_some() {
             self.acao = escolha;
             resposta.request_focus();
@@ -467,6 +509,7 @@ impl Edicao {
                 self.ferramenta = Ferramenta::Selecao;
             } else {
                 self.selecao.clear();
+                self.dentro = None;
             }
         }
         if let Some(ferramenta) = ferramenta {
@@ -521,9 +564,58 @@ impl Edicao {
             let ponto = camera.desenho(pos);
             let cena = self.cena(base.lido);
             match acertar(cena, ponto, tolerancia(camera)) {
-                Some(alvo) => self.editar_texto_de(&alvo, base),
+                Some(alvo) => self.duplo_clique(&alvo, ponto, camera, base),
                 None => self.texto_novo_em(ponto),
             }
+        }
+    }
+
+    /// Num grupo, o duplo clique entra nele; numa linha ou seta, acrescenta um ponto (no rótulo,
+    /// edita o texto); no resto, edita o texto.
+    fn duplo_clique(&mut self, alvo: &str, ponto: Ponto, camera: Camera, base: &Base) {
+        let cena = self.cena(base.lido);
+        let dentro = self.dentro.as_deref();
+        if self.selecao.len() > 1
+            && let Some(grupo) = grupo_da_vez(cena, alvo, dentro)
+        {
+            self.selecao = do_grupo(cena, alvo, Some(&grupo));
+            self.dentro = Some(grupo);
+            return;
+        }
+        let no_rotulo = texto_de(cena, alvo)
+            .and_then(|id| cena.elemento(&id))
+            .is_some_and(|texto| envoltoria(&texto.geo).contem(ponto));
+        let editavel = cena.elemento(alvo).filter(|e| pontos_editaveis(e));
+        let Some(e) = editavel.filter(|_| !no_rotulo) else {
+            self.editar_texto_de(alvo, base);
+            return;
+        };
+        let pontos = desenho::pontos_absolutos(&e.geo);
+        let perto = f64::from(FOLGA_DA_ALCA / camera.zoom);
+        // Em cima de um ponto que já existe não nasce outro.
+        if pontos
+            .iter()
+            .any(|p| (p[0] - ponto[0]).hypot(p[1] - ponto[1]) <= perto)
+        {
+            return;
+        }
+        let trecho = pontos
+            .windows(2)
+            .map(|par| ate_o_segmento(ponto, par[0], par[1]))
+            .enumerate()
+            .min_by(|a, b| a.1.total_cmp(&b.1));
+        let Some((n, _)) = trecho else {
+            return;
+        };
+        let mut pontos = pontos;
+        pontos.insert(n + 1, ponto);
+        let id = alvo.to_owned();
+        if self.aplicar(base.fonte, |cena| {
+            cena.definir_pontos(&id, &pontos)?;
+            cena.acompanhar(&[&id])
+        }) {
+            self.selecao = vec![id];
+            self.concluir();
         }
     }
 
@@ -531,6 +623,20 @@ impl Edicao {
         let ponto = camera.desenho(pos);
         match self.ferramenta {
             Ferramenta::Selecao => {}
+            Ferramenta::Laco => {
+                let antes = if shift {
+                    self.selecao.clone()
+                } else {
+                    Vec::new()
+                };
+                self.selecao.clone_from(&antes);
+                self.dentro = None;
+                self.gesto = Some(Gesto::LacoLivre {
+                    pontos: vec![ponto],
+                    antes,
+                });
+                return;
+            }
             Ferramenta::Lapis => {
                 self.gesto = Some(Gesto::Riscar {
                     pontos: vec![ponto],
@@ -552,6 +658,15 @@ impl Edicao {
             }
         }
         let cena = self.cena.as_ref().map_or(base.lido, CenaEditavel::cena);
+        if let Some((id, indice)) = ponto_em(cena, &self.selecao, camera, pos) {
+            self.gesto = Some(Gesto::Ponto {
+                id,
+                indice,
+                tela: pos,
+                arrastou: false,
+            });
+            return;
+        }
         if let Some(quadro) = quadro_da_selecao(cena, &self.selecao)
             && let Some(alca) = alca_em(cena, &self.selecao, quadro, camera, pos)
         {
@@ -581,9 +696,19 @@ impl Edicao {
             alvo,
             arrastou: false,
         };
-        match acertar(cena, ponto, tolerancia(camera)) {
+        let apertado = acertar(cena, ponto, tolerancia(camera));
+        // Fora do grupo em que se entrou, ele se fecha.
+        if let Some(grupo) = &self.dentro
+            && !apertado
+                .as_deref()
+                .and_then(|a| cena.elemento(a))
+                .is_some_and(|e| e.geo.grupos.contains(grupo))
+        {
+            self.dentro = None;
+        }
+        match apertado {
             Some(alvo) => {
-                let grupo = do_grupo(cena, &alvo);
+                let grupo = do_grupo(cena, &alvo, self.dentro.as_deref());
                 if shift {
                     if self.selecao.contains(&alvo) {
                         self.selecao.retain(|id| !grupo.contains(id));
@@ -724,6 +849,36 @@ impl Edicao {
                 }
             }
             Gesto::Texto { .. } => {}
+            Gesto::LacoLivre { pontos, antes } => {
+                let longe = pontos.last().is_none_or(|u| {
+                    (u[0] - ponto[0]).hypot(u[1] - ponto[1]) * f64::from(camera.zoom) >= 2.0
+                });
+                if longe {
+                    pontos.push(ponto);
+                }
+                let cena = self.cena(base.lido);
+                let mut escolhidos = antes.clone();
+                for e in cena.elementos.iter().filter(|e| selecionavel(cena, e)) {
+                    if cercado(pontos, &e.geo) && !escolhidos.contains(&e.id) {
+                        escolhidos.push(e.id.clone());
+                    }
+                }
+                self.selecao = escolhidos;
+            }
+            Gesto::Ponto {
+                id,
+                indice,
+                tela,
+                arrastou,
+            } => {
+                *arrastou |= pos.distance(*tela) > LIMIAR;
+                if *arrastou {
+                    certo = self.aplicar(base.fonte, |cena| {
+                        cena.cancelar_passo();
+                        puxar_ponto(cena, id, *indice, ponto)
+                    });
+                }
+            }
         }
         if certo {
             self.gesto = Some(gesto);
@@ -741,10 +896,13 @@ impl Edicao {
                 } else if let Some(alvo) = alvo
                     && !shift
                 {
-                    self.selecao = do_grupo(self.cena(base.lido), &alvo);
+                    let cena = self.cena(base.lido);
+                    self.selecao = do_grupo(cena, &alvo, self.dentro.as_deref());
                 }
             }
-            Gesto::Escalar { arrastou, .. } | Gesto::Girar { arrastou, .. } => {
+            Gesto::Escalar { arrastou, .. }
+            | Gesto::Girar { arrastou, .. }
+            | Gesto::Ponto { arrastou, .. } => {
                 if arrastou {
                     self.concluir();
                 }
@@ -772,19 +930,27 @@ impl Edicao {
                 self.ferramenta = Ferramenta::Selecao;
                 self.texto_novo_em(em);
             }
-            Gesto::Laco { .. } => {
-                let cena = self.cena(base.lido);
-                let mut todos = Vec::new();
-                for id in &self.selecao {
-                    for outro in do_grupo(cena, id) {
-                        if !todos.contains(&outro) {
-                            todos.push(outro);
-                        }
-                    }
-                }
-                self.selecao = todos;
+            Gesto::Laco { .. } => self.completar_grupos(base.lido),
+            // Depois do laço, a seleção: o que foi cercado já pode ser arrastado.
+            Gesto::LacoLivre { .. } => {
+                self.completar_grupos(base.lido);
+                self.ferramenta = Ferramenta::Selecao;
             }
         }
+    }
+
+    /// Quem veio pela metade de um grupo traz o grupo inteiro.
+    fn completar_grupos(&mut self, lido: &Cena) {
+        let cena = self.cena(lido);
+        let mut todos = Vec::new();
+        for id in &self.selecao {
+            for outro in do_grupo(cena, id, self.dentro.as_deref()) {
+                if !todos.contains(&outro) {
+                    todos.push(outro);
+                }
+            }
+        }
+        self.selecao = todos;
     }
 
     fn inserir(&mut self, fonte: &str, dados: Map<String, Value>) {
@@ -856,6 +1022,18 @@ impl Edicao {
                 }
                 return;
             }
+            Acao::PorLink => {
+                if let [id] = ids.as_slice() {
+                    self.link = CampoDeLink::novo(self.cena(base.lido), id);
+                }
+                return;
+            }
+            Acao::GuardarNaBiblioteca => {
+                if !ids.is_empty() {
+                    self.biblioteca = Some(Biblioteca::guardar());
+                }
+                return;
+            }
             _ => {}
         }
         if ids.is_empty() {
@@ -906,7 +1084,20 @@ impl Edicao {
             }),
             Acao::Agrupar => self.aplicar(fonte, |cena| cena.agrupar(&refs(&ids))),
             Acao::Desagrupar => self.aplicar(fonte, |cena| cena.desagrupar(&refs(&ids))),
-            Acao::Desfazer | Acao::Refazer | Acao::Tudo | Acao::EditarTexto => false,
+            Acao::TirarLink => self.aplicar(fonte, |cena| {
+                for id in &ids {
+                    if cena.elemento(id).is_some_and(|e| e.geo.link.is_some()) {
+                        cena.definir_link(id, None)?;
+                    }
+                }
+                Ok(())
+            }),
+            Acao::Desfazer
+            | Acao::Refazer
+            | Acao::Tudo
+            | Acao::EditarTexto
+            | Acao::PorLink
+            | Acao::GuardarNaBiblioteca => false,
         };
         if feito {
             self.concluir();
@@ -1126,67 +1317,6 @@ impl Edicao {
     }
 
     // -----------------------------------------------------------------------------------------
-    // Estilo
-    // -----------------------------------------------------------------------------------------
-
-    /// O painel flutuante com o estilo do primeiro selecionado; o que se escolhe vale para todos.
-    pub(super) fn painel_de_estilo(&mut self, ui: &egui::Ui, area: Rect, base: &Base) {
-        if self.selecao.is_empty() || self.gesto.is_some() || self.campo.is_some() {
-            return;
-        }
-        let cena = self.cena(base.lido);
-        let Some(atual) = self
-            .selecao
-            .first()
-            .and_then(|id| cena.elemento(id))
-            .map(|e| e.geo.clone())
-        else {
-            return;
-        };
-        let mut pedido = None;
-        egui::Area::new(ui.scope_id().with(("excalidraw-estilo", base.aba)))
-            .order(egui::Order::Middle)
-            .pivot(egui::Align2::RIGHT_TOP)
-            .fixed_pos(area.right_top() + Vec2::new(-8.0, 8.0))
-            .show(ui.ctx(), |ui| {
-                egui::Frame::popup(ui.style()).show(ui, |ui| {
-                    ui.set_max_width(230.0);
-                    pedido = estilos(ui, &atual);
-                });
-            });
-        if let Some(pedido) = pedido {
-            self.estilizar(pedido, base.fonte);
-            ui.ctx().request_repaint();
-        }
-    }
-
-    fn estilizar(&mut self, pedido: Estilo, fonte: &str) {
-        let ids = self.selecao.clone();
-        let (feito, fim) = match pedido {
-            Estilo::Valor(chave, valor) => (
-                self.aplicar(fonte, |cena| cena.definir_estilo(&refs(&ids), chave, valor)),
-                true,
-            ),
-            Estilo::Cantos(redondo) => (
-                self.aplicar(fonte, |cena| cena.arredondar(&refs(&ids), redondo)),
-                true,
-            ),
-            // Enquanto o controle é arrastado, só a tela muda.
-            Estilo::Opacidade { valor, fim } => (
-                self.aplicar(fonte, |cena| {
-                    cena.cancelar_passo();
-                    cena.definir_estilo(&refs(&ids), "opacity", numero(valor))
-                }),
-                fim,
-            ),
-        };
-        if feito && fim {
-            self.concluir();
-            self.focar = true;
-        }
-    }
-
-    // -----------------------------------------------------------------------------------------
     // Imagem
     // -----------------------------------------------------------------------------------------
 
@@ -1329,6 +1459,9 @@ impl Edicao {
         let Some(quadro) = quadro_da_selecao(cena, &self.selecao) else {
             return;
         };
+        if ponto_em(cena, &self.selecao, camera, pos).is_some() {
+            return ui.ctx().set_cursor_icon(CursorIcon::Grab);
+        }
         let icone = match alca_em(cena, &self.selecao, quadro, camera, pos) {
             Some(None) => CursorIcon::Grab,
             Some(Some((0, _))) => CursorIcon::ResizeVertical,
@@ -1389,6 +1522,14 @@ impl Edicao {
                         pintor.circle(centro, ALCA + 1.0, fundo, traco);
                     }
                 }
+            }
+        }
+        // Os pontos de uma linha ou seta, para puxar.
+        if let [id] = self.selecao.as_slice()
+            && let Some(e) = cena.elemento(id).filter(|e| pontos_editaveis(e))
+        {
+            for p in desenho::pontos_absolutos(&e.geo) {
+                pintor.circle(camera.tela(p), ALCA + 1.0, fundo, traco);
             }
         }
         match &self.gesto {
@@ -1458,6 +1599,10 @@ impl Edicao {
                 let tela = pontos.iter().map(|&p| camera.tela(p)).collect();
                 pintor.add(Shape::line(tela, Stroke::new(2.0, cor)));
             }
+            Some(Gesto::LacoLivre { pontos, .. }) => {
+                let tela: Vec<Pos2> = pontos.iter().map(|&p| camera.tela(p)).collect();
+                pintor.add(Shape::closed_line(tela, traco));
+            }
             _ => {}
         }
     }
@@ -1475,7 +1620,7 @@ fn item(ui: &mut egui::Ui, ligado: bool, nome: &str, acao: Acao, escolha: &mut O
 }
 
 /// O menu "Ações" da barra e o do botão direito.
-fn menu(ui: &mut egui::Ui, escolhidos: usize) -> Option<Acao> {
+fn menu(ui: &mut egui::Ui, escolhidos: usize, com_link: bool) -> Option<Acao> {
     let mut escolha = None;
     let um = escolhidos >= 1;
     item(
@@ -1520,154 +1665,24 @@ fn menu(ui: &mut egui::Ui, escolhidos: usize) -> Option<Acao> {
             item(ui, true, "Distribute vertically", v, &mut escolha);
         });
     });
-    escolha
-}
-
-// ---------------------------------------------------------------------------------------------
-// Estilo
-// ---------------------------------------------------------------------------------------------
-
-/// Uma mudança pedida no painel de estilo.
-enum Estilo {
-    Valor(&'static str, Value),
-    Cantos(bool),
-    Opacidade { valor: f64, fim: bool },
-}
-
-/// As cores do traço, como vão para o arquivo e como aparecem.
-const CORES_DO_TRACO: [(&str, Color32); 5] = [
-    ("#1e1e1e", Color32::from_rgb(0x1e, 0x1e, 0x1e)),
-    ("#e03131", Color32::from_rgb(0xe0, 0x31, 0x31)),
-    ("#2f9e44", Color32::from_rgb(0x2f, 0x9e, 0x44)),
-    ("#1971c2", Color32::from_rgb(0x19, 0x71, 0xc2)),
-    ("#f08c00", Color32::from_rgb(0xf0, 0x8c, 0x00)),
-];
-
-const CORES_DO_FUNDO: [(&str, Option<Color32>); 5] = [
-    ("transparent", None),
-    ("#ffc9c9", Some(Color32::from_rgb(0xff, 0xc9, 0xc9))),
-    ("#b2f2bb", Some(Color32::from_rgb(0xb2, 0xf2, 0xbb))),
-    ("#a5d8ff", Some(Color32::from_rgb(0xa5, 0xd8, 0xff))),
-    ("#ffec99", Some(Color32::from_rgb(0xff, 0xec, 0x99))),
-];
-
-/// Um quadradinho de cor; `None` é "sem cor", riscado.
-fn amostra(ui: &mut egui::Ui, nome: String, cor: Option<Color32>, marcada: bool) -> bool {
-    let (r, resposta) = ui.allocate_exact_size(Vec2::splat(20.0), egui::Sense::click());
-    resposta.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &nome));
-    let visual = ui.visuals();
-    let borda = if marcada {
-        Stroke::new(2.0, visual.hyperlink_color)
-    } else {
-        Stroke::new(1.0, visual.weak_text_color())
-    };
-    let pintor = ui.painter();
-    match cor {
-        Some(cor) => {
-            pintor.rect_filled(r, 4.0, cor);
-        }
-        None => {
-            pintor.line_segment([r.left_bottom(), r.right_top()], borda);
-        }
-    }
-    pintor.add(Shape::closed_line(
-        vec![
-            r.left_top(),
-            r.right_top(),
-            r.right_bottom(),
-            r.left_bottom(),
-        ],
-        borda,
-    ));
-    resposta.on_hover_text(nome).clicked()
-}
-
-/// Os controles do painel, com o estilo `g` marcado.
-fn estilos(ui: &mut egui::Ui, g: &Geometria) -> Option<Estilo> {
-    let mut pedido = None;
-    ui.label(t("Stroke"));
-    ui.horizontal(|ui| {
-        for (codigo, cor) in CORES_DO_TRACO {
-            let nome = format!("{} {codigo}", t("Stroke"));
-            if amostra(ui, nome, Some(cor), g.traco.eq_ignore_ascii_case(codigo)) {
-                pedido = Some(Estilo::Valor("strokeColor", json!(codigo)));
-            }
-        }
-    });
-    ui.label(t("Background"));
-    ui.horizontal(|ui| {
-        let fundo = g.fundo.as_deref().unwrap_or("transparent");
-        for (codigo, cor) in CORES_DO_FUNDO {
-            let nome = if cor.is_some() {
-                format!("{} {codigo}", t("Background"))
-            } else {
-                t("No background").to_owned()
-            };
-            if amostra(ui, nome, cor, fundo.eq_ignore_ascii_case(codigo)) {
-                pedido = Some(Estilo::Valor("backgroundColor", json!(codigo)));
-            }
-        }
-    });
-    ui.label(t("Fill"));
-    ui.horizontal_wrapped(|ui| {
-        for (nome, codigo, qual) in [
-            ("Hachure", "hachure", Preenchimento::Hachura),
-            ("Cross-hatch", "cross-hatch", Preenchimento::Cruzado),
-            ("Solid", "solid", Preenchimento::Solido),
-        ] {
-            if ui
-                .selectable_label(g.preenchimento == qual, t(nome))
-                .clicked()
-            {
-                pedido = Some(Estilo::Valor("fillStyle", json!(codigo)));
-            }
-        }
-    });
-    ui.label(t("Stroke width"));
-    ui.horizontal_wrapped(|ui| {
-        for (nome, largura) in [
-            ("Thin stroke", 1),
-            ("Medium stroke", 2),
-            ("Thick stroke", 4),
-        ] {
-            let marcada = (g.espessura - f64::from(largura)).abs() < 0.01;
-            if ui.selectable_label(marcada, t(nome)).clicked() {
-                pedido = Some(Estilo::Valor("strokeWidth", json!(largura)));
-            }
-        }
-    });
-    ui.label(t("Stroke style"));
-    ui.horizontal_wrapped(|ui| {
-        for (nome, codigo, qual) in [
-            ("Solid line", "solid", EstiloTraco::Solido),
-            ("Dashed", "dashed", EstiloTraco::Tracejado),
-            ("Dotted", "dotted", EstiloTraco::Pontilhado),
-        ] {
-            if ui
-                .selectable_label(g.estilo_traco == qual, t(nome))
-                .clicked()
-            {
-                pedido = Some(Estilo::Valor("strokeStyle", json!(codigo)));
-            }
-        }
-    });
-    let mut opacidade = g.opacidade;
-    let controle = ui.add(
-        egui::Slider::new(&mut opacidade, 0.0..=100.0)
-            .step_by(10.0)
-            .text(t("Opacity")),
+    ui.separator();
+    let so_um = escolhidos == 1;
+    item(ui, so_um, "Add link…", Acao::PorLink, &mut escolha);
+    item(
+        ui,
+        um && com_link,
+        "Remove link",
+        Acao::TirarLink,
+        &mut escolha,
     );
-    if controle.changed() || controle.drag_stopped() {
-        pedido = Some(Estilo::Opacidade {
-            valor: opacidade,
-            fim: !controle.dragged(),
-        });
-    }
-    let mut redondo = g.arredondamento.is_some();
-    if ui.checkbox(&mut redondo, t("Round corners")).changed() {
-        pedido = Some(Estilo::Cantos(redondo));
-    }
-    pedido
+    item(
+        ui,
+        um,
+        "Save to library…",
+        Acao::GuardarNaBiblioteca,
+        &mut escolha,
+    );
+    escolha
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1820,6 +1835,13 @@ fn alcas(cena: &Cena, ids: &[String], q: Quadro, camera: Camera) -> Vec<(Option<
     let topo = camera.tela(q.ponto(0.0, -1.0));
     let (s, c) = (q.angulo as f32).sin_cos();
     let mut saida = vec![(None, topo + Vec2::new(s, -c) * DISTANCIA_DO_GIRO)];
+    // Uma linha de dois pontos se muda pelos pontos: as alças da caixa ficariam em cima deles.
+    let so_pontos = matches!(ids, [id] if cena
+        .elemento(id)
+        .is_some_and(|e| pontos_editaveis(e) && e.geo.pontos.len() == 2));
+    if so_pontos {
+        return saida;
+    }
     for x in [-1i8, 0, 1] {
         for y in [-1i8, 0, 1] {
             let meio = x == 0 || y == 0;
@@ -1884,16 +1906,125 @@ fn texto_de(cena: &Cena, id: &str) -> Option<String> {
         .map(|t| t.id.clone())
 }
 
-/// O elemento e os do mesmo grupo (o de fora, quando há grupos dentro de grupos).
-fn do_grupo(cena: &Cena, id: &str) -> Vec<String> {
-    let Some(grupo) = cena.elemento(id).and_then(|e| e.geo.grupos.last()) else {
+/// O grupo que o clique em `id` pega: o de fora, ou o logo abaixo daquele em que se entrou
+/// (`dentro`). `None`: só o elemento. O arquivo lista os grupos do de dentro para o de fora.
+fn grupo_da_vez(cena: &Cena, id: &str, dentro: Option<&str>) -> Option<String> {
+    let grupos = &cena.elemento(id)?.geo.grupos;
+    match dentro.and_then(|d| grupos.iter().position(|g| g == d)) {
+        Some(n) => n.checked_sub(1).and_then(|n| grupos.get(n)).cloned(),
+        None => grupos.last().cloned(),
+    }
+}
+
+/// O elemento e os do mesmo grupo (ver `grupo_da_vez`).
+fn do_grupo(cena: &Cena, id: &str, dentro: Option<&str>) -> Vec<String> {
+    let Some(grupo) = grupo_da_vez(cena, id, dentro) else {
         return vec![id.to_owned()];
     };
     cena.elementos
         .iter()
-        .filter(|e| selecionavel(cena, e) && e.geo.grupos.contains(grupo))
+        .filter(|e| selecionavel(cena, e) && e.geo.grupos.contains(&grupo))
         .map(|e| e.id.clone())
         .collect()
+}
+
+fn tem_link(cena: &Cena, ids: &[String]) -> bool {
+    ids.iter()
+        .any(|id| cena.elemento(id).is_some_and(|e| e.geo.link.is_some()))
+}
+
+/// Linha ou seta cujos pontos se editam (a de cotovelo não).
+fn pontos_editaveis(e: &Elemento) -> bool {
+    matches!(e.geo.tipo, Tipo::Linha | Tipo::Seta) && !e.geo.cotovelo && e.geo.pontos.len() >= 2
+}
+
+/// O ponto da linha selecionada que está sob o ponteiro.
+fn ponto_em(cena: &Cena, ids: &[String], camera: Camera, pos: Pos2) -> Option<(String, usize)> {
+    let [id] = ids else {
+        return None;
+    };
+    let e = cena.elemento(id).filter(|e| pontos_editaveis(e))?;
+    desenho::pontos_absolutos(&e.geo)
+        .into_iter()
+        .enumerate()
+        .map(|(n, p)| (n, camera.tela(p).distance(pos)))
+        .filter(|(_, distancia)| *distancia <= FOLGA_DA_ALCA)
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(n, _)| (id.clone(), n))
+}
+
+/// Leva o ponto `indice` até `p`. A ponta de uma seta se prende na forma em que cai e se solta
+/// fora dela.
+fn puxar_ponto(
+    cena: &mut CenaEditavel,
+    id: &str,
+    indice: usize,
+    p: Ponto,
+) -> Result<(), ErroEscrita> {
+    let Some(e) = cena.elemento(id) else {
+        return Ok(());
+    };
+    let mut pontos = desenho::pontos_absolutos(&e.geo);
+    let n = pontos.len();
+    if indice >= n {
+        return Ok(());
+    }
+    pontos[indice] = p;
+    let seta = e.geo.tipo == Tipo::Seta;
+    let outra = if indice == 0 {
+        &e.geo.ligacao_fim
+    } else {
+        &e.geo.ligacao_inicio
+    };
+    let outra = outra.as_ref().map(|l| l.elemento_id.clone());
+    cena.definir_pontos(id, &pontos)?;
+    if seta && (indice == 0 || indice == n - 1) {
+        // As duas pontas na mesma forma não se prendem: não haveria caminho.
+        let forma = forma_em(cena.cena(), p).filter(|f| outra.as_ref() != Some(f));
+        cena.ligar_ponta(id, indice == 0, forma.as_deref())?;
+    }
+    cena.acompanhar(&[id])
+}
+
+/// Todos os cantos (ou pontos) do elemento estão dentro do laço.
+fn cercado(laco: &[Ponto], g: &Geometria) -> bool {
+    if laco.len() < 3 {
+        return false;
+    }
+    let q = quadro_de(g);
+    let contorno: Vec<Ponto> = if linear(g) {
+        desenho::pontos_absolutos(g)
+    } else {
+        match g.tipo {
+            Tipo::Losango => [(0.0, -1.0), (1.0, 0.0), (0.0, 1.0), (-1.0, 0.0)]
+                .map(|(x, y)| q.ponto(x, y))
+                .to_vec(),
+            Tipo::Elipse => (0..8)
+                .map(|i| {
+                    let a = f64::from(i) * PI / 4.0;
+                    q.ponto(a.cos(), a.sin())
+                })
+                .collect(),
+            _ => [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)]
+                .map(|(x, y)| q.ponto(x, y))
+                .to_vec(),
+        }
+    };
+    !contorno.is_empty() && contorno.iter().all(|&p| no_poligono(laco, p))
+}
+
+/// Par ou ímpar: quantas arestas a semirreta para a direita cruza.
+fn no_poligono(poligono: &[Ponto], p: Ponto) -> bool {
+    let mut dentro = false;
+    for (i, &a) in poligono.iter().enumerate() {
+        let b = poligono[(i + 1) % poligono.len()];
+        if (a[1] > p[1]) != (b[1] > p[1])
+            && p[0] < a[0] + (p[1] - a[1]) / (b[1] - a[1]) * (b[0] - a[0])
+        {
+            dentro = !dentro;
+        }
+    }
+    dentro
 }
 
 enum Toque {
@@ -2384,7 +2515,9 @@ fn elemento_novo(ferramenta: Ferramenta, de: Ponto, ate: Ponto) -> Option<Map<St
         Ferramenta::Losango => ("diamond", Some(2)),
         Ferramenta::Linha => ("line", Some(2)),
         Ferramenta::Seta => ("arrow", Some(2)),
-        Ferramenta::Selecao | Ferramenta::Texto | Ferramenta::Lapis => return None,
+        Ferramenta::Selecao | Ferramenta::Laco | Ferramenta::Texto | Ferramenta::Lapis => {
+            return None;
+        }
     };
     let linha = matches!(ferramenta, Ferramenta::Linha | Ferramenta::Seta);
     let (dx, dy) = (ate[0] - de[0], ate[1] - de[1]);

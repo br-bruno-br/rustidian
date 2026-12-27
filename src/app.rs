@@ -2802,7 +2802,10 @@ impl NotesApp {
                 self.show_bookmarks = false;
                 self.search_focus = true;
                 self.editor.focus = false;
-            } else if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::F))
+            } else if !self.tabs.get(self.active).is_some_and(|tab| {
+                // Com o foco no desenho, o Ctrl+F é a busca dele.
+                tab.is_drawing_tab() && self.desenhos.quer_ctrl_f(ctx, tab.id())
+            }) && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::F))
                 && self
                     .tabs
                     .get(self.active)
