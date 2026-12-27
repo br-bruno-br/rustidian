@@ -14,8 +14,17 @@ use std::{
     ffi::OsString,
     ops::Range,
     path::{Path, PathBuf},
+    sync::atomic::{AtomicBool, Ordering},
     time::Duration,
 };
+
+/// `strictLineBreaks` do `.obsidian/app.json` do cofre aberto: desligado (o padrão do Obsidian),
+/// a quebra de linha simples sai como quebra.
+static STRICT_LINE_BREAKS: AtomicBool = AtomicBool::new(false);
+
+pub fn set_strict_line_breaks(strict: bool) {
+    STRICT_LINE_BREAKS.store(strict, Ordering::Relaxed);
+}
 
 /// Uma imagem do cofre, lida para dentro do HTML.
 pub struct Image {
@@ -292,6 +301,8 @@ struct Writer {
     quotes: Vec<Option<Callout>>,
     /// Cada link aberto: se vira `<a>` ou só texto.
     links: Vec<bool>,
+    /// A quebra de linha simples fica só como espaço (`strictLineBreaks`).
+    strict_breaks: bool,
 }
 
 impl Writer {
@@ -374,7 +385,11 @@ impl Writer {
                     slug(&label)
                 ));
             }
-            Event::SoftBreak => self.out.push('\n'),
+            Event::SoftBreak => self.out.push_str(if self.strict_breaks {
+                "\n"
+            } else {
+                "<br>\n"
+            }),
             Event::HardBreak => self.out.push_str("<br>\n"),
             Event::Rule => self.out.push_str("<hr>\n"),
             Event::TaskListMarker(checked) => self.out.push_str(if checked {
@@ -508,9 +523,16 @@ impl Writer {
 }
 
 /// O HTML do corpo da nota, já sem front matter nem sintaxe do Obsidian.
-fn render_body(source: &str, read_image: &dyn Fn(&str) -> Option<Image>) -> String {
+fn render_body(
+    source: &str,
+    read_image: &dyn Fn(&str) -> Option<Image>,
+    strict_breaks: bool,
+) -> String {
     let body = prepare(strip_front_matter(source), read_image);
-    let mut writer = Writer::default();
+    let mut writer = Writer {
+        strict_breaks,
+        ..Writer::default()
+    };
     // As opções do leitor do app (`preview`), mais as notas de rodapé.
     let options = Options::ENABLE_STRIKETHROUGH
         | Options::ENABLE_TABLES
@@ -564,7 +586,18 @@ pub fn note_to_html(
     source: &str,
     read_image: &dyn Fn(&str) -> Option<Image>,
 ) -> String {
-    let body = render_body(source, read_image);
+    let strict_breaks = STRICT_LINE_BREAKS.load(Ordering::Relaxed);
+    note_to_html_with(title, source, read_image, strict_breaks)
+}
+
+/// [`note_to_html`] com o `strictLineBreaks` dado por quem chama.
+pub fn note_to_html_with(
+    title: &str,
+    source: &str,
+    read_image: &dyn Fn(&str) -> Option<Image>,
+    strict_breaks: bool,
+) -> String {
+    let body = render_body(source, read_image, strict_breaks);
     // O nome da nota é o título; se a nota já abre com o seu `# Título`, não se repete.
     let heading = if body.trim_start().starts_with("<h1>") {
         String::new()
@@ -935,6 +968,15 @@ mod tests {
             "{sem_titulo}"
         );
         assert!(!sem_titulo.contains("<p></p>"), "{sem_titulo}");
+    }
+
+    #[test]
+    fn a_quebra_de_linha_simples_sai_como_quebra_salvo_strict_line_breaks() {
+        let fonte = "um\ndois\n";
+        let solto = note_to_html_with("N", fonte, &|_| None, false);
+        assert!(solto.contains("<p>um<br>\ndois</p>"), "{solto}");
+        let estrito = note_to_html_with("N", fonte, &|_| None, true);
+        assert!(estrito.contains("<p>um\ndois</p>"), "{estrito}");
     }
 
     #[test]
