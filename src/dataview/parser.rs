@@ -157,7 +157,7 @@ fn tokenize(source: &str) -> Result<Vec<Token>, String> {
             tokens.push(Token::Word(rest[..end].to_owned()));
             end
         } else if let Some(symbol) = SYMBOLS.iter().find(|symbol| rest.starts_with(**symbol)) {
-            tokens.push(Token::Symbol(*symbol));
+            tokens.push(Token::Symbol(symbol));
             symbol.len()
         } else {
             return Err(reason("dataview: symbol", &first.to_string()));

@@ -745,7 +745,7 @@ impl Vault {
                 })
                 .unwrap_or_else(|| path.to_owned())
         };
-        let after = Projection::new(self, &relocate);
+        let after = Projection::new(self, relocate);
         let mut rewrites = Vec::new();
         for note in &self.notes {
             let note_destination = relocate(&note.path);
