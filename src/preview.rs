@@ -865,12 +865,21 @@ fn render(
             .iter()
             .find(|(id, _)| id == destination)
             .map_or(destination, |(_, target)| target);
-        rustidian::assets::image_uri(vault, from, target).or_else(|| {
-            (embedded
-                && links.iter().any(|(id, _)| id == destination)
-                && crate::note_embed_ui::is_note(target))
-            .then(|| format!("rust-note-embed:{destination}"))
-        })
+        rustidian::assets::image_uri(vault, from, target)
+            .or_else(|| {
+                // `![[x.excalidraw]]`: o desenho vira figura (`excalidraw::vista::embutido`).
+                (links.iter().any(|(id, _)| id == destination)
+                    && vault.is_some_and(|vault| {
+                        rustidian::excalidraw::resolver_desenho(vault, from, target).is_some()
+                    }))
+                .then(|| format!("rust-excalidraw:{destination}"))
+            })
+            .or_else(|| {
+                (embedded
+                    && links.iter().any(|(id, _)| id == destination)
+                    && crate::note_embed_ui::is_note(target))
+                .then(|| format!("rust-note-embed:{destination}"))
+            })
     });
     let id = ui.scope_id().with("reading-blocks");
     let parsed = ui.ctx().data_mut(|data| {
@@ -1369,7 +1378,34 @@ fn show_blocks(
                     ui.add_space(pad - 4.0);
                 }
                 for (number, item) in items.iter().enumerate() {
-                    let image = show_image(ui, item);
+                    let drawing = item
+                        .uri
+                        .strip_prefix("rust-excalidraw:")
+                        .and_then(|hook| native_links.iter().find(|(id, _)| id == hook))
+                        .zip(vault);
+                    let image = if let Some(((_, target), vault)) = drawing {
+                        let response = rustidian::excalidraw::vista::embutido(
+                            ui,
+                            vault,
+                            from,
+                            target,
+                            target.split_once('|').and_then(|(_, alias)| {
+                                rustidian::excalidraw::vista::largura_pedida(alias)
+                            }),
+                            document_id.with(("drawing", index, number)),
+                        );
+                        crate::ui_probe::record(
+                            ui.ctx(),
+                            format!("excalidraw-embutido:{target}"),
+                            response.rect,
+                        );
+                        if response.clicked() {
+                            clicked = Some(target.clone());
+                        }
+                        response
+                    } else {
+                        show_image(ui, item)
+                    };
                     extent = extent.union(image.rect.x_range());
                     crate::ui_probe::record(
                         ui.ctx(),

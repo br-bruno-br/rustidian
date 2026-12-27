@@ -303,6 +303,24 @@ pub fn t(english: &str) -> &str {
             "Tecla desconhecida; use uma letra, um dígito, F1 a F24 ou Espaço"
         }
         "Use Ctrl, Alt or Win together with the key" => "Use Ctrl, Alt ou Win junto com a tecla",
+        // UPSTREAM-27 F-H
+        "View as Markdown" => "Ver como Markdown",
+        "Export SVG…" => "Exportar SVG…",
+        "Export drawing as SVG" => "Exportar desenho em SVG",
+        "SVG image" => "Imagem SVG",
+        "Exporting the drawing as SVG…" => "Exportando o desenho em SVG…",
+        "An export is already running" => "Já há uma exportação em andamento",
+        "Opening drawing…" => "Abrindo desenho…",
+        "The drawing could not be opened" => "Não foi possível abrir o desenho",
+        "Use View as Markdown to see the file as text." => {
+            "Use Ver como Markdown para ver o arquivo como texto."
+        }
+        "Excalidraw drawing" => "Desenho do Excalidraw",
+        "Drawing not found" => "Desenho não encontrado",
+        "Empty drawing" => "Desenho vazio",
+        "Only the whole drawing can be shown" => "Só o desenho inteiro pode ser mostrado",
+        "Image not found" => "Imagem não encontrada",
+        "Web image not loaded" => "Imagem da web não carregada",
         other => other,
     }
 }
