@@ -1614,8 +1614,8 @@ impl NotesApp {
         self.open_note_at(path, false);
     }
 
-    /// "Abrir uma nota" nas preferências: ela fica na frente no lugar das abas da sessão (as
-    /// fixadas ficam). Se a nota não existe, fica o que a sessão deixou, com um aviso.
+    /// "Abrir uma nota" nas preferências: ela vem para a frente numa aba própria, e as abas da
+    /// sessão continuam abertas. Se a nota não existe, fica o que a sessão deixou, com um aviso.
     fn open_startup_note(&mut self) {
         let Some(name) = self
             .editor_preferences
@@ -1643,7 +1643,7 @@ impl NotesApp {
         };
         // As abas da sessão continuam abertas: a nota de abertura só vem para a frente
         // (ativa a aba que já a mostra, ou abre uma nova).
-        self.open_note(&path);
+        self.open_note_at(&path, true);
     }
 
     /// O cursor vai para o título (`#` a `######`) anterior ou seguinte à linha em que está.
