@@ -153,8 +153,30 @@ egui_kittest = { version = "0.37", default-features = false, features = ["eframe
 
 [profile.release]
 opt-level = 3
-lto = "thin"
+# `fat` e uma só unidade tiram 9 MB do binário (63 para 54) e não custam velocidade; o build do
+# binário no CI passa de 5 para 9 minutos.
+lto = "fat"
+codegen-units = 1
 strip = true
+
+# Código grande e que não roda a cada quadro, compilado por tamanho: diagramas e fórmulas (numa
+# linha própria, com cache), o banco do histórico, o D-Bus dos diálogos e o TLS.
+[profile.release.package.mermaid-rs-renderer]
+opt-level = "s"
+[profile.release.package.ratex-parser]
+opt-level = "s"
+[profile.release.package.ratex-layout]
+opt-level = "s"
+[profile.release.package.ratex-svg]
+opt-level = "s"
+[profile.release.package.redb]
+opt-level = "s"
+[profile.release.package.zbus]
+opt-level = "s"
+[profile.release.package.zvariant]
+opt-level = "s"
+[profile.release.package.rustls]
+opt-level = "s"
 
 # O xtask comprime e calcula hashes de binários grandes; sem isto o `cargo xtask` em debug leva minutos.
 [profile.dev.package.miniz_oxide]
