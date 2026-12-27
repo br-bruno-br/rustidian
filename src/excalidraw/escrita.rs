@@ -1,0 +1,2430 @@
+//! Editar um desenho e gravá-lo sem perder nada (fatia 9f do `docs/bruno/EXCALIDRAW-PLANO.md`).
+//! Nada aqui toca o disco nem a tela: entra o texto do arquivo, sai o texto novo.
+//!
+//! # Contrato para a tela
+//!
+//! 1. `CenaEditavel::ler(texto)` monta a cena a partir do texto do documento. `cena()` devolve a
+//!    `Cena` (a mesma que a pintura usa); cada `Elemento` tem `id`, `geo` (tipo, geometria e
+//!    estilo) e `bruto` (o objeto JSON, a fonte da verdade).
+//! 2. Cada gesto chama uma ou mais operações (`mover`, `redimensionar`, `apagar`, `inserir`,
+//!    `alterar_texto`, `definir_link`, `embutir_arquivo`) e termina com `concluir_passo` (ou
+//!    `cancelar_passo`, no Esc). `desfazer` e `refazer` andam por passos; cada passo guarda só o
+//!    que mudou (antes e depois, por id).
+//! 3. No fim do gesto, `texto_novo(texto_atual, &cena)` devolve o texto a gravar, ou `None` se
+//!    não há o que gravar. `texto_atual` é o texto de onde a cena foi lida ou o último que
+//!    `texto_novo` devolveu. **Se o arquivo mudou por fora, monte outra `CenaEditavel`** (o
+//!    desfazer zera). Um elemento que a cena nunca viu faz `texto_novo` recusar
+//!    (`ErroEscrita::ArquivoMudou`).
+//!
+//! # O que a gravação garante
+//!
+//! - Só mudam o miolo do bloco `## Drawing` e, quando preciso, as entradas que mudaram de
+//!   `## Text Elements`, `## Element Links` e `## Embedded Files`. O resto é byte a byte.
+//! - Dentro do bloco, o JSON não é reescrito: só os valores que mudaram são trocados no texto
+//!   original. Elementos, `appState`, `files`, recuo, ordem das chaves e números que não mudaram
+//!   ficam como vieram. O que veio comprimido sai comprimido.
+//! - Elemento mudado: `version` do arquivo + 1, `versionNonce` novo e `updated` agora. O carimbo é
+//!   posto aqui, comparando com o arquivo: ir e voltar não grava, e o desfazer depois de uma
+//!   gravação continua subindo a versão.
+//! - Nenhum elemento some do arquivo: o que saiu da cena vira `isDeleted: true`.
+//! - Antes de devolver, o texto novo é relido e comparado; se não bater, é erro e nada se grava.
+//! - `appState`, `files`, `source` e o frontmatter nunca são tocados (o modo `raw` continua `raw`).
+
+use super::cena::{Alinhamento, AlinhamentoVertical, Cena, Elemento, Geometria, Tipo};
+use super::desenho::sem_marcacao_de_link;
+use super::envelope::{Envelope, FimDeLinha, TipoBloco};
+use super::secoes::{self, ArquivoEmbutido};
+use super::{ErroDesenho, ModoTexto, lz};
+use serde::Serialize;
+use serde_json::{Map, Value, json};
+use std::collections::{HashMap, HashSet};
+use std::fmt;
+use std::ops::Range;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+/// Quantos passos o desfazer guarda.
+pub const LIMITE_DESFAZER: usize = 200;
+/// O plugin corta o comprimido em pedaços deste tamanho, separados por linha em branco.
+const TAMANHO_DO_PEDACO: usize = 256;
+/// Os campos que o carimbo muda: não contam para saber se um elemento mudou.
+const CARIMBOS: [&str; 3] = ["version", "versionNonce", "updated"];
+
+/// A caixa sem rotação de um elemento, em coordenadas da cena. Em linha, seta e traço livre é a
+/// caixa que envolve os pontos.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CaixaNova {
+    pub x: f64,
+    pub y: f64,
+    pub largura: f64,
+    pub altura: f64,
+}
+
+/// O texto como a tela o mediu: já quebrado em linhas, com o tamanho que ocupa.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TextoMedido {
+    pub quebrado: String,
+    pub largura: f64,
+    pub altura: f64,
+}
+
+/// Por que uma operação ou uma gravação foi recusada. Nada é gravado quando há erro.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ErroEscrita {
+    /// O arquivo não dá para ler.
+    Leitura(ErroDesenho),
+    ElementoNaoEncontrado(String),
+    /// O elemento veio sem `id` no arquivo: dá para ver, não para editar.
+    ElementoSemId,
+    ValorInvalido(&'static str),
+    /// O arquivo tem um elemento que a cena não conhece: mudou por fora.
+    ArquivoMudou,
+    /// O texto novo, relido, não é a cena editada.
+    Conferencia(&'static str),
+}
+
+impl fmt::Display for ErroEscrita {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Leitura(erro) => erro.fmt(f),
+            Self::ElementoNaoEncontrado(id) => write!(f, "O elemento {id} não existe no desenho."),
+            Self::ElementoSemId => {
+                f.write_str("Este elemento não tem identificador e não pode ser editado.")
+            }
+            Self::ValorInvalido(que) => write!(f, "Valor inválido: {que}."),
+            Self::ArquivoMudou => {
+                f.write_str("O desenho mudou por fora. Abra de novo antes de editar.")
+            }
+            Self::Conferencia(motivo) => write!(
+                f,
+                "Não foi possível gravar o desenho com segurança ({motivo})."
+            ),
+        }
+    }
+}
+
+impl std::error::Error for ErroEscrita {}
+
+impl From<ErroDesenho> for ErroEscrita {
+    fn from(erro: ErroDesenho) -> Self {
+        Self::Leitura(erro)
+    }
+}
+
+/// Um elemento num dos lados de um passo, com o que as seções diziam dele.
+#[derive(Debug, Clone, PartialEq)]
+struct Estado {
+    posicao: usize,
+    bruto: Map<String, Value>,
+    texto_md: Option<String>,
+    link_md: Option<String>,
+}
+
+/// `antes` vazio: o elemento nasceu no passo. `depois` vazio: o passo não foi concluído ou o
+/// elemento saiu da cena.
+#[derive(Debug, Clone)]
+struct Mudanca {
+    id: String,
+    antes: Option<Estado>,
+    depois: Option<Estado>,
+}
+
+#[derive(Debug, Clone)]
+struct MudancaDeArquivo {
+    file_id: String,
+    antes: Option<ArquivoEmbutido>,
+    depois: Option<ArquivoEmbutido>,
+}
+
+#[derive(Debug, Clone, Default)]
+struct Passo {
+    elementos: Vec<Mudanca>,
+    arquivos: Vec<MudancaDeArquivo>,
+}
+
+impl Passo {
+    fn vazio(&self) -> bool {
+        self.elementos.is_empty() && self.arquivos.is_empty()
+    }
+}
+
+/// Um desenho aberto para editar. Ver o contrato no topo do módulo.
+#[derive(Debug, Clone)]
+pub struct CenaEditavel {
+    cena: Cena,
+    modo: ModoTexto,
+    /// O passo do gesto em andamento.
+    aberto: Passo,
+    feitos: Vec<Passo>,
+    desfeitos: Vec<Passo>,
+    /// Elementos que o desfazer tirou da cena (no arquivo, viram apagados).
+    removidos: HashSet<String>,
+}
+
+impl CenaEditavel {
+    pub fn ler(original: &str) -> Result<CenaEditavel, ErroEscrita> {
+        let envelope = ler_envelope(original)?;
+        Ok(CenaEditavel {
+            cena: Cena::de(&envelope)?,
+            modo: envelope.modo,
+            aberto: Passo::default(),
+            feitos: Vec::new(),
+            desfeitos: Vec::new(),
+            removidos: HashSet::new(),
+        })
+    }
+
+    pub fn cena(&self) -> &Cena {
+        &self.cena
+    }
+
+    pub fn elemento(&self, id: &str) -> Option<&Elemento> {
+        self.cena.elemento(id)
+    }
+
+    pub fn modo(&self) -> ModoTexto {
+        self.modo
+    }
+
+    /// Desloca os elementos (e o texto preso dentro deles). Não mexe em ligações de seta.
+    pub fn mover(&mut self, ids: &[&str], dx: f64, dy: f64) -> Result<(), ErroEscrita> {
+        if !dx.is_finite() || !dy.is_finite() {
+            return Err(ErroEscrita::ValorInvalido("deslocamento"));
+        }
+        let posicoes = self.com_textos_presos(ids)?;
+        if dx == 0.0 && dy == 0.0 {
+            return Ok(());
+        }
+        for posicao in posicoes {
+            self.mudar(posicao, |bruto| {
+                somar(bruto, "x", dx);
+                somar(bruto, "y", dy);
+            });
+        }
+        Ok(())
+    }
+
+    /// Põe o elemento na caixa dada. Linha, seta e traço livre têm os pontos escalados. Não muda
+    /// o tamanho da fonte de um texto. Largura ou altura negativa é normalizada (não espelha).
+    pub fn redimensionar(&mut self, id: &str, caixa: CaixaNova) -> Result<(), ErroEscrita> {
+        let CaixaNova {
+            x,
+            y,
+            largura,
+            altura,
+        } = caixa;
+        if ![x, y, largura, altura].iter().all(|v| v.is_finite()) {
+            return Err(ErroEscrita::ValorInvalido("caixa"));
+        }
+        let (x, largura) = (x + largura.min(0.0), largura.abs());
+        let (y, altura) = (y + altura.min(0.0), altura.abs());
+        let posicao = self.posicao(id)?;
+        let geo = &self.cena.elementos[posicao].geo;
+        let linear = matches!(geo.tipo, Tipo::Linha | Tipo::Seta | Tipo::TracoLivre)
+            && !geo.pontos.is_empty();
+        if !linear {
+            self.mudar(posicao, |bruto| {
+                for (chave, valor) in [("x", x), ("y", y), ("width", largura), ("height", altura)] {
+                    bruto.insert(chave.to_owned(), numero_json(valor));
+                }
+            });
+            return Ok(());
+        }
+        let infinito = (f64::INFINITY, f64::NEG_INFINITY);
+        let ((min_x, max_x), (min_y, max_y)) = geo
+            .pontos
+            .iter()
+            .fold((infinito, infinito), |(h, v), &(px, py)| {
+                ((h.0.min(px), h.1.max(px)), (v.0.min(py), v.1.max(py)))
+            });
+        // Sem largura (linha em pé ou deitada) não há o que escalar nessa direção.
+        let fator = |novo: f64, velho: f64| if velho > 1e-9 { novo / velho } else { 1.0 };
+        let fx = fator(largura, max_x - min_x);
+        let fy = fator(altura, max_y - min_y);
+        self.mudar(posicao, |bruto| {
+            if let Some(Value::Array(pontos)) = bruto.get_mut("points") {
+                for ponto in pontos {
+                    let Value::Array(par) = ponto else { continue };
+                    for (valor, f) in par.iter_mut().zip([fx, fy]) {
+                        if let Some(n) = valor.as_f64() {
+                            *valor = numero_json(n * f);
+                        }
+                    }
+                }
+            }
+            bruto.insert("x".to_owned(), numero_json(x - min_x * fx));
+            bruto.insert("y".to_owned(), numero_json(y - min_y * fy));
+            bruto.insert("width".to_owned(), numero_json((max_x - min_x) * fx));
+            bruto.insert("height".to_owned(), numero_json((max_y - min_y) * fy));
+        });
+        Ok(())
+    }
+
+    /// Apaga como o Excalidraw (`isDeleted: true`). Leva junto o texto preso, solta as setas
+    /// ligadas ao que saiu e tira os apagados do `boundElements` dos outros.
+    pub fn apagar(&mut self, ids: &[&str]) -> Result<(), ErroEscrita> {
+        let mut posicoes = self.com_textos_presos(ids)?;
+        posicoes.retain(|&p| !self.cena.elementos[p].geo.apagado);
+        let apagados: HashSet<String> = posicoes
+            .iter()
+            .map(|&p| self.cena.elementos[p].id.clone())
+            .collect();
+        for posicao in posicoes {
+            self.mudar(posicao, |bruto| {
+                bruto.insert("isDeleted".to_owned(), Value::Bool(true));
+            });
+        }
+        for posicao in 0..self.cena.elementos.len() {
+            let elemento = &self.cena.elementos[posicao];
+            if elemento.geo.apagado || elemento.id_temporario {
+                continue;
+            }
+            let saiu = |valor: Option<&Value>| {
+                valor
+                    .and_then(Value::as_str)
+                    .is_some_and(|id| apagados.contains(id))
+            };
+            let ligada =
+                |chave: &str| saiu(elemento.bruto.get(chave).and_then(|l| l.get("elementId")));
+            let inicio = ligada("startBinding");
+            let fim = ligada("endBinding");
+            let presos = elemento
+                .bruto
+                .get("boundElements")
+                .and_then(Value::as_array)
+                .is_some_and(|lista| lista.iter().any(|item| saiu(item.get("id"))));
+            if !(inicio || fim || presos) {
+                continue;
+            }
+            self.mudar(posicao, |bruto| {
+                if inicio {
+                    bruto.insert("startBinding".to_owned(), Value::Null);
+                }
+                if fim {
+                    bruto.insert("endBinding".to_owned(), Value::Null);
+                }
+                if presos && let Some(Value::Array(lista)) = bruto.get_mut("boundElements") {
+                    lista.retain(|item| {
+                        !item
+                            .get("id")
+                            .and_then(Value::as_str)
+                            .is_some_and(|id| apagados.contains(id))
+                    });
+                }
+            });
+        }
+        Ok(())
+    }
+
+    /// Põe um elemento novo por cima de todos. Só `type` é obrigatório (e `fileId` numa imagem);
+    /// o resto que faltar ganha o padrão do Excalidraw. Devolve o id: o pedido, se estiver livre
+    /// (num texto, só com 8 caracteres), ou um novo.
+    pub fn inserir(&mut self, dados: Map<String, Value>) -> Result<String, ErroEscrita> {
+        let tipo = dados
+            .get("type")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        if tipo.is_empty() {
+            return Err(ErroEscrita::ValorInvalido("type"));
+        }
+        let e_texto = tipo == "text";
+        let sem_arquivo = dados
+            .get("fileId")
+            .and_then(Value::as_str)
+            .is_none_or(str::is_empty);
+        if tipo == "image" && sem_arquivo {
+            return Err(ErroEscrita::ValorInvalido("fileId"));
+        }
+        if ["x", "y", "width", "height"]
+            .iter()
+            .any(|chave| dados.get(*chave).is_some_and(|v| v.as_f64().is_none()))
+        {
+            return Err(ErroEscrita::ValorInvalido("posição ou tamanho"));
+        }
+        let pedido = dados
+            .get("id")
+            .and_then(Value::as_str)
+            .filter(|id| !id.is_empty() && self.id_livre(id))
+            .filter(|id| !e_texto || id.chars().count() == 8)
+            .map(str::to_owned);
+        let id = pedido.unwrap_or_else(|| self.id_novo(if e_texto { 8 } else { 21 }));
+        let ultimo = self
+            .cena
+            .elementos
+            .iter()
+            .filter_map(|e| e.bruto.get("index").and_then(Value::as_str))
+            .max();
+        let indice = indice_depois(ultimo).map_or(Value::Null, Value::String);
+        let mut bruto = completar(dados, &tipo, &id, indice);
+
+        let mut texto_md = None;
+        if e_texto {
+            let cru = cru_do_json(&bruto);
+            let mostrado = mostrar(&cru, self.modo);
+            bruto.insert("text".to_owned(), Value::String(mostrado.clone()));
+            bruto.insert("rawText".to_owned(), Value::String(cru.clone()));
+            bruto.insert("originalText".to_owned(), Value::String(mostrado));
+            texto_md = (!cru.trim().is_empty()).then_some(cru);
+        }
+        let link_md = bruto
+            .get("link")
+            .and_then(Value::as_str)
+            .filter(|link| link.contains("[[") && id.chars().count() == 8)
+            .map(str::to_owned);
+
+        self.desfeitos.clear();
+        self.aberto.elementos.push(Mudanca {
+            id: id.clone(),
+            antes: None,
+            depois: None,
+        });
+        repor_entrada(&mut self.cena.textos_md, &id, texto_md.as_ref());
+        repor_entrada(&mut self.cena.links_md, &id, link_md.as_ref());
+        self.cena.elementos.push(Elemento {
+            id: id.clone(),
+            id_temporario: false,
+            geo: Geometria::de_bruto(&bruto),
+            versao_lida: 0,
+            bruto,
+        });
+        self.reindexar();
+        self.cena.revisao += 1;
+        Ok(id)
+    }
+
+    /// Troca o texto (com a marcação) de um elemento `text`. `medido` é o que a tela mediu; sem
+    /// ele o tamanho é estimado e o texto não é quebrado. Texto vazio apaga o elemento.
+    pub fn alterar_texto(
+        &mut self,
+        id: &str,
+        cru: &str,
+        medido: Option<&TextoMedido>,
+    ) -> Result<(), ErroEscrita> {
+        let posicao = self.posicao(id)?;
+        let elemento = &self.cena.elementos[posicao];
+        if elemento.geo.tipo != Tipo::Texto {
+            return Err(ErroEscrita::ValorInvalido("o elemento não é um texto"));
+        }
+        let cru = cru.replace("\r\n", "\n");
+        let atual = self
+            .cena
+            .textos_md
+            .get(id)
+            .cloned()
+            .unwrap_or_else(|| cru_do_json(&elemento.bruto));
+        if medido.is_none() && cru == atual {
+            return Ok(());
+        }
+        if cru.trim().is_empty() {
+            return self.apagar(&[id]);
+        }
+        let mostrado = mostrar(&cru, self.modo);
+        let geo = &elemento.geo;
+        let (quebrado, largura, altura) = match medido {
+            Some(m) => (m.quebrado.clone(), m.largura, m.altura),
+            None => {
+                let (largura, altura) = estimar(&mostrado, geo);
+                (mostrado.clone(), largura, altura)
+            }
+        };
+        if !largura.is_finite() || !altura.is_finite() {
+            return Err(ErroEscrita::ValorInvalido("medida do texto"));
+        }
+        // O alinhamento diz qual ponto da caixa fica parado.
+        let x = geo.x
+            + match geo.alinhamento {
+                Alinhamento::Esquerda => 0.0,
+                Alinhamento::Centro => (geo.largura - largura) / 2.0,
+                Alinhamento::Direita => geo.largura - largura,
+            };
+        let y = geo.y
+            + match geo.alinhamento_vertical {
+                AlinhamentoVertical::Topo => 0.0,
+                AlinhamentoVertical::Meio => (geo.altura - altura) / 2.0,
+                AlinhamentoVertical::Base => geo.altura - altura,
+            };
+        self.anotar(posicao);
+        self.cena.textos_md.insert(id.to_owned(), cru.clone());
+        self.mudar(posicao, |bruto| {
+            bruto.insert("text".to_owned(), Value::String(quebrado));
+            bruto.insert("rawText".to_owned(), Value::String(cru));
+            bruto.insert("originalText".to_owned(), Value::String(mostrado));
+            for (chave, valor) in [("x", x), ("y", y), ("width", largura), ("height", altura)] {
+                bruto.insert(chave.to_owned(), numero_json(valor));
+            }
+        });
+        Ok(())
+    }
+
+    /// Põe ou tira o link de um elemento. Link `[[...]]` vai também para `## Element Links`.
+    pub fn definir_link(&mut self, id: &str, link: Option<&str>) -> Result<(), ErroEscrita> {
+        let posicao = self.posicao(id)?;
+        let link = link.map(str::trim).filter(|l| !l.is_empty());
+        if link.is_some_and(|l| l.contains(['\n', '\r'])) {
+            return Err(ErroEscrita::ValorInvalido("link"));
+        }
+        self.anotar(posicao);
+        let na_secao = link
+            .filter(|l| l.contains("[[") && id.chars().count() == 8)
+            .map(str::to_owned);
+        repor_entrada(&mut self.cena.links_md, id, na_secao.as_ref());
+        let valor = link.map_or(Value::Null, |l| Value::String(l.to_owned()));
+        self.mudar(posicao, |bruto| {
+            bruto.insert("link".to_owned(), valor);
+        });
+        Ok(())
+    }
+
+    /// Acrescenta ou troca uma linha de `## Embedded Files` (a imagem de um `fileId`).
+    pub fn embutir_arquivo(
+        &mut self,
+        file_id: &str,
+        arquivo: ArquivoEmbutido,
+    ) -> Result<(), ErroEscrita> {
+        if file_id.is_empty() || file_id.contains(|c: char| c == ':' || c.is_whitespace()) {
+            return Err(ErroEscrita::ValorInvalido("fileId"));
+        }
+        self.desfeitos.clear();
+        let antes = self.cena.arquivos_md.insert(file_id.to_owned(), arquivo);
+        if !self.aberto.arquivos.iter().any(|a| a.file_id == file_id) {
+            self.aberto.arquivos.push(MudancaDeArquivo {
+                file_id: file_id.to_owned(),
+                antes,
+                depois: None,
+            });
+        }
+        self.cena.revisao += 1;
+        Ok(())
+    }
+
+    /// Fecha o gesto: vira um passo do desfazer. `false` se nada mudou.
+    pub fn concluir_passo(&mut self) -> bool {
+        let mut passo = std::mem::take(&mut self.aberto);
+        for mudanca in &mut passo.elementos {
+            mudanca.depois = self.cena.por_id.get(&mudanca.id).map(|&p| self.estado(p));
+        }
+        passo.elementos.retain(|m| m.antes != m.depois);
+        for mudanca in &mut passo.arquivos {
+            mudanca.depois = self.cena.arquivos_md.get(&mudanca.file_id).cloned();
+        }
+        passo.arquivos.retain(|m| m.antes != m.depois);
+        if passo.vazio() {
+            return false;
+        }
+        self.feitos.push(passo);
+        if self.feitos.len() > LIMITE_DESFAZER {
+            self.feitos.remove(0);
+        }
+        true
+    }
+
+    /// Abandona o gesto em andamento (Esc): a cena volta ao que era.
+    pub fn cancelar_passo(&mut self) {
+        let passo = std::mem::take(&mut self.aberto);
+        self.aplicar(&passo, true);
+    }
+
+    pub fn desfazer(&mut self) -> bool {
+        self.concluir_passo();
+        let Some(passo) = self.feitos.pop() else {
+            return false;
+        };
+        self.aplicar(&passo, true);
+        self.desfeitos.push(passo);
+        true
+    }
+
+    pub fn refazer(&mut self) -> bool {
+        self.concluir_passo();
+        let Some(passo) = self.desfeitos.pop() else {
+            return false;
+        };
+        self.aplicar(&passo, false);
+        self.feitos.push(passo);
+        true
+    }
+
+    fn posicao(&self, id: &str) -> Result<usize, ErroEscrita> {
+        let &posicao = self
+            .cena
+            .por_id
+            .get(id)
+            .ok_or_else(|| ErroEscrita::ElementoNaoEncontrado(id.to_owned()))?;
+        if self.cena.elementos[posicao].id_temporario {
+            return Err(ErroEscrita::ElementoSemId);
+        }
+        Ok(posicao)
+    }
+
+    /// As posições dos elementos pedidos e dos textos presos dentro deles. Confere todos os ids
+    /// antes de qualquer mudança.
+    fn com_textos_presos(&self, ids: &[&str]) -> Result<Vec<usize>, ErroEscrita> {
+        let mut posicoes = Vec::with_capacity(ids.len());
+        for id in ids {
+            let posicao = self.posicao(id)?;
+            if !posicoes.contains(&posicao) {
+                posicoes.push(posicao);
+            }
+        }
+        let escolhidos: HashSet<&str> = posicoes
+            .iter()
+            .map(|&p| self.cena.elementos[p].id.as_str())
+            .collect();
+        let presos: Vec<usize> = self
+            .cena
+            .elementos
+            .iter()
+            .enumerate()
+            .filter(|(p, e)| {
+                !posicoes.contains(p)
+                    && !e.geo.apagado
+                    && !e.id_temporario
+                    && e.geo.tipo == Tipo::Texto
+                    && e.geo
+                        .container
+                        .as_deref()
+                        .is_some_and(|c| escolhidos.contains(c))
+            })
+            .map(|(p, _)| p)
+            .collect();
+        posicoes.extend(presos);
+        Ok(posicoes)
+    }
+
+    fn estado(&self, posicao: usize) -> Estado {
+        let elemento = &self.cena.elementos[posicao];
+        Estado {
+            posicao,
+            bruto: elemento.bruto.clone(),
+            texto_md: self.cena.textos_md.get(&elemento.id).cloned(),
+            link_md: self.cena.links_md.get(&elemento.id).cloned(),
+        }
+    }
+
+    /// Guarda o "antes" do elemento na primeira vez que o gesto o toca.
+    fn anotar(&mut self, posicao: usize) {
+        self.desfeitos.clear();
+        let id = &self.cena.elementos[posicao].id;
+        if self.aberto.elementos.iter().any(|m| &m.id == id) {
+            return;
+        }
+        let mudanca = Mudanca {
+            id: id.clone(),
+            antes: Some(self.estado(posicao)),
+            depois: None,
+        };
+        self.aberto.elementos.push(mudanca);
+    }
+
+    fn mudar(&mut self, posicao: usize, mudanca: impl FnOnce(&mut Map<String, Value>)) {
+        self.anotar(posicao);
+        let elemento = &mut self.cena.elementos[posicao];
+        mudanca(&mut elemento.bruto);
+        elemento.reler_geometria();
+        self.cena.revisao += 1;
+    }
+
+    fn aplicar(&mut self, passo: &Passo, desfazendo: bool) {
+        let mut mudancas: Vec<&Mudanca> = passo.elementos.iter().collect();
+        if desfazendo {
+            mudancas.reverse();
+        }
+        for mudanca in mudancas {
+            let alvo = if desfazendo {
+                &mudanca.antes
+            } else {
+                &mudanca.depois
+            };
+            self.repor(&mudanca.id, alvo.as_ref());
+        }
+        for mudanca in &passo.arquivos {
+            let alvo = if desfazendo {
+                &mudanca.antes
+            } else {
+                &mudanca.depois
+            };
+            repor_entrada(&mut self.cena.arquivos_md, &mudanca.file_id, alvo.as_ref());
+        }
+        self.cena.revisao += 1;
+    }
+
+    fn repor(&mut self, id: &str, estado: Option<&Estado>) {
+        let atual = self.cena.elementos.iter().position(|e| e.id == id);
+        let Some(estado) = estado else {
+            if let Some(posicao) = atual {
+                self.cena.elementos.remove(posicao);
+            }
+            self.removidos.insert(id.to_owned());
+            self.cena.textos_md.remove(id);
+            self.cena.links_md.remove(id);
+            self.reindexar();
+            return;
+        };
+        if let Some(posicao) = atual {
+            let elemento = &mut self.cena.elementos[posicao];
+            elemento.bruto = estado.bruto.clone();
+            elemento.reler_geometria();
+        } else {
+            let posicao = estado.posicao.min(self.cena.elementos.len());
+            self.cena.elementos.insert(
+                posicao,
+                Elemento {
+                    id: id.to_owned(),
+                    id_temporario: false,
+                    bruto: estado.bruto.clone(),
+                    geo: Geometria::de_bruto(&estado.bruto),
+                    versao_lida: 0,
+                },
+            );
+        }
+        self.removidos.remove(id);
+        repor_entrada(&mut self.cena.textos_md, id, estado.texto_md.as_ref());
+        repor_entrada(&mut self.cena.links_md, id, estado.link_md.as_ref());
+        self.reindexar();
+    }
+
+    fn reindexar(&mut self) {
+        self.cena.por_id.clear();
+        for (posicao, elemento) in self.cena.elementos.iter().enumerate() {
+            self.cena
+                .por_id
+                .entry(elemento.id.clone())
+                .or_insert(posicao);
+        }
+    }
+
+    fn id_livre(&self, id: &str) -> bool {
+        !self.cena.por_id.contains_key(id)
+            && !self.removidos.contains(id)
+            && !self.cena.textos_md.contains_key(id)
+            && !self.cena.links_md.contains_key(id)
+    }
+
+    fn id_novo(&self, tamanho: usize) -> String {
+        const LETRAS: &[u8; 64] =
+            b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-";
+        loop {
+            let id: String = (0..tamanho)
+                .map(|_| char::from(LETRAS[fastrand::usize(..LETRAS.len())]))
+                .collect();
+            if self.id_livre(&id) {
+                return id;
+            }
+        }
+    }
+}
+
+fn repor_entrada<V: Clone>(mapa: &mut HashMap<String, V>, chave: &str, valor: Option<&V>) {
+    match valor {
+        Some(valor) => {
+            mapa.insert(chave.to_owned(), valor.clone());
+        }
+        None => {
+            mapa.remove(chave);
+        }
+    }
+}
+
+/// Um número como o JavaScript o escreve: inteiro sem `.0`.
+fn numero_json(valor: f64) -> Value {
+    if valor.fract() == 0.0 && valor.abs() < 9_007_199_254_740_992.0 {
+        Value::from(valor as i64)
+    } else {
+        Value::from(valor)
+    }
+}
+
+fn somar(bruto: &mut Map<String, Value>, chave: &str, delta: f64) {
+    if delta != 0.0 {
+        let atual = bruto.get(chave).and_then(Value::as_f64).unwrap_or(0.0);
+        bruto.insert(chave.to_owned(), numero_json(atual + delta));
+    }
+}
+
+fn agora_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64)
+}
+
+fn sortear() -> u32 {
+    fastrand::u32(1..i32::MAX as u32)
+}
+
+/// O elemento novo com todos os campos, na ordem em que o Excalidraw os grava; as chaves a mais
+/// que vieram ficam no fim.
+fn completar(
+    mut dados: Map<String, Value>,
+    tipo: &str,
+    id: &str,
+    indice: Value,
+) -> Map<String, Value> {
+    let largura = dados.get("width").cloned().unwrap_or_else(|| json!(0));
+    let altura = dados.get("height").cloned().unwrap_or_else(|| json!(0));
+    let mut padroes: Vec<(&str, Value)> = vec![
+        ("id", json!(id)),
+        ("type", json!(tipo)),
+        ("x", json!(0)),
+        ("y", json!(0)),
+        ("width", json!(0)),
+        ("height", json!(0)),
+        ("angle", json!(0)),
+        ("strokeColor", json!("#1e1e1e")),
+        ("backgroundColor", json!("transparent")),
+        ("fillStyle", json!("solid")),
+        ("strokeWidth", json!(2)),
+        ("strokeStyle", json!("solid")),
+        ("roughness", json!(1)),
+        ("opacity", json!(100)),
+        ("groupIds", json!([])),
+        ("frameId", Value::Null),
+        ("index", indice),
+        ("roundness", Value::Null),
+        ("seed", json!(sortear())),
+        ("version", json!(1)),
+        ("versionNonce", json!(sortear())),
+        ("isDeleted", json!(false)),
+        ("boundElements", Value::Null),
+        ("updated", json!(agora_ms())),
+        ("link", Value::Null),
+        ("locked", json!(false)),
+    ];
+    match tipo {
+        "text" => padroes.extend([
+            ("text", json!("")),
+            ("fontSize", json!(20)),
+            ("fontFamily", json!(5)),
+            ("textAlign", json!("left")),
+            ("verticalAlign", json!("top")),
+            ("containerId", Value::Null),
+            ("autoResize", json!(true)),
+            ("lineHeight", json!(1.25)),
+        ]),
+        "line" | "arrow" => {
+            padroes.extend([
+                ("points", json!([[0, 0], [largura, altura]])),
+                ("startBinding", Value::Null),
+                ("endBinding", Value::Null),
+                ("startArrowhead", Value::Null),
+                (
+                    "endArrowhead",
+                    if tipo == "arrow" {
+                        json!("arrow")
+                    } else {
+                        Value::Null
+                    },
+                ),
+            ]);
+            if tipo == "arrow" {
+                padroes.push(("elbowed", json!(false)));
+            }
+        }
+        "freedraw" => padroes.extend([
+            ("points", json!([[0, 0]])),
+            ("pressures", json!([])),
+            ("simulatePressure", json!(true)),
+        ]),
+        "image" => padroes.extend([
+            ("status", json!("saved")),
+            ("scale", json!([1, 1])),
+            ("crop", Value::Null),
+        ]),
+        _ => {}
+    }
+    let mut bruto = Map::new();
+    for (chave, padrao) in padroes {
+        let valor = dados.shift_remove(chave).unwrap_or(padrao);
+        bruto.insert(chave.to_owned(), valor);
+    }
+    bruto.extend(dados);
+    bruto.insert("id".to_owned(), json!(id));
+    bruto.insert("isDeleted".to_owned(), json!(false));
+    bruto
+}
+
+/// O índice fracionário (o `index` do Excalidraw, base 62) logo depois do maior que existe.
+/// `None` se o maior não está no formato: o Excalidraw conserta um índice nulo ao abrir.
+fn indice_depois(ultimo: Option<&str>) -> Option<String> {
+    const ALGARISMOS: &[u8; 62] = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+    let Some(ultimo) = ultimo else {
+        return Some("a0".to_owned());
+    };
+    let bytes = ultimo.as_bytes();
+    let mut cabeca = *bytes.first()?;
+    // A primeira letra diz o tamanho da parte inteira; o que vem depois é a fração.
+    let tamanho = match cabeca {
+        b'a'..=b'z' => usize::from(cabeca - b'a') + 2,
+        b'A'..=b'Z' => usize::from(b'Z' - cabeca) + 2,
+        _ => return None,
+    };
+    let mut inteiro = bytes
+        .get(1..tamanho)?
+        .iter()
+        .map(|&b| ALGARISMOS.iter().position(|&a| a == b))
+        .collect::<Option<Vec<usize>>>()?;
+    let mut vai_um = true;
+    for algarismo in inteiro.iter_mut().rev() {
+        if *algarismo < 61 {
+            *algarismo += 1;
+            vai_um = false;
+            break;
+        }
+        *algarismo = 0;
+    }
+    if vai_um {
+        cabeca = match cabeca {
+            b'Z' => return Some("a0".to_owned()),
+            b'z' => return None,
+            outra => outra + 1,
+        };
+        if cabeca > b'a' {
+            inteiro.push(0);
+        } else {
+            inteiro.pop();
+        }
+    }
+    Some(
+        std::iter::once(char::from(cabeca))
+            .chain(inteiro.into_iter().map(|a| char::from(ALGARISMOS[a])))
+            .collect(),
+    )
+}
+
+/// O texto com a marcação, pelo JSON: `rawText`, senão `originalText`, senão `text`.
+fn cru_do_json(bruto: &Map<String, Value>) -> String {
+    ["rawText", "originalText", "text"]
+        .iter()
+        .find_map(|chave| bruto.get(*chave).and_then(Value::as_str))
+        .unwrap_or_default()
+        .replace("\r\n", "\n")
+}
+
+fn mostrar(cru: &str, modo: ModoTexto) -> String {
+    match modo {
+        ModoTexto::Interpretado => sem_marcacao_de_link(cru),
+        ModoTexto::Cru => cru.to_owned(),
+    }
+}
+
+/// Tamanho aproximado de um texto, para quem não tem a fonte à mão.
+fn estimar(texto: &str, geo: &Geometria) -> (f64, f64) {
+    let tamanho = if geo.tamanho_fonte > 0.0 {
+        geo.tamanho_fonte
+    } else {
+        20.0
+    };
+    let altura_linha = if geo.altura_linha > 0.0 {
+        geo.altura_linha
+    } else {
+        1.25
+    };
+    let linhas = texto.split('\n').count();
+    let letras = texto
+        .split('\n')
+        .map(|linha| linha.chars().count())
+        .max()
+        .unwrap_or(0);
+    (
+        letras as f64 * tamanho * 0.55,
+        linhas as f64 * tamanho * altura_linha,
+    )
+}
+
+// ---------------------------------------------------------------------------------------------
+// Gravação
+// ---------------------------------------------------------------------------------------------
+
+/// O texto novo do arquivo, ou `None` se não há o que gravar. Ver o contrato no topo do módulo.
+pub fn texto_novo(original: &str, cena: &CenaEditavel) -> Result<Option<String>, ErroEscrita> {
+    texto_novo_com(original, cena, agora_ms(), &mut sortear)
+}
+
+/// `texto_novo` com o relógio e o sorteio de fora, para os testes.
+pub(crate) fn texto_novo_com(
+    original: &str,
+    cena: &CenaEditavel,
+    agora_ms: u64,
+    sorteio: &mut dyn FnMut() -> u32,
+) -> Result<Option<String>, ErroEscrita> {
+    let envelope = ler_envelope(original)?;
+    let disco = Cena::de(&envelope)?;
+    let saida = planejar_elementos(&disco, cena, agora_ms, sorteio)?;
+    let mudaram = saida.len() != disco.elementos.len()
+        || saida
+            .iter()
+            .enumerate()
+            .any(|(posicao, f)| f.mudou || f.origem != Some(posicao));
+    let puro = e_json_puro(original);
+    let secoes = planejar_secoes(&disco, &cena.cena, &saida);
+    if puro && !secoes.arquivos.is_empty() {
+        return Err(ErroEscrita::ValorInvalido(
+            "um .excalidraw puro não tem a seção Embedded Files",
+        ));
+    }
+    if !mudaram && (puro || secoes.vazias()) {
+        return Ok(None);
+    }
+
+    let mut novo = original.to_owned();
+    if mudaram {
+        let miolo = novo_miolo(&envelope, &disco, &saida)?;
+        novo.replace_range(envelope.bloco.clone(), &miolo);
+    }
+    if !puro {
+        if !secoes.textos.is_empty() {
+            novo = editar_secao(novo, Secao::Textos, |corpo| {
+                editar_textos(corpo, &secoes.textos)
+            })?;
+        }
+        if !secoes.links.is_empty() {
+            let linhas: Trocas<String> = secoes
+                .links
+                .iter()
+                .map(|(id, link)| (id.clone(), link.as_ref().map(|l| format!("{id}: {l}"))))
+                .collect();
+            novo = editar_secao(novo, Secao::Links, |corpo| {
+                editar_linhas(corpo, &linhas, id_de_link)
+            })?;
+        }
+        if !secoes.arquivos.is_empty() {
+            let linhas: Trocas<String> = secoes
+                .arquivos
+                .iter()
+                .map(|(id, a)| (id.clone(), a.as_ref().map(|a| linha_de_arquivo(id, a))))
+                .collect();
+            novo = editar_secao(novo, Secao::Arquivos, |corpo| {
+                editar_linhas(corpo, &linhas, id_de_arquivo)
+            })?;
+        }
+    }
+    if novo == original {
+        return Ok(None);
+    }
+    conferir(&envelope, puro, &disco, &novo, &saida, &secoes)?;
+    Ok(Some(novo))
+}
+
+fn e_json_puro(texto: &str) -> bool {
+    texto
+        .strip_prefix('\u{feff}')
+        .unwrap_or(texto)
+        .trim_start()
+        .starts_with('{')
+}
+
+fn ler_envelope(texto: &str) -> Result<Envelope, ErroDesenho> {
+    if e_json_puro(texto) {
+        Ok(Envelope::ler_json_puro(texto))
+    } else {
+        Envelope::ler(texto)
+    }
+}
+
+/// Um elemento como vai para o arquivo.
+struct Saida {
+    bruto: Map<String, Value>,
+    /// A posição no arquivo atual; `None` para um elemento novo.
+    origem: Option<usize>,
+    mudou: bool,
+}
+
+/// (id, quantas vezes o id já tinha aparecido): um id repetido não confunde os dois elementos.
+fn chaves(elementos: &[Elemento]) -> Vec<(&str, usize)> {
+    let mut vezes: HashMap<&str, usize> = HashMap::new();
+    elementos
+        .iter()
+        .map(|e| {
+            let n = vezes.entry(e.id.as_str()).or_insert(0);
+            let chave = (e.id.as_str(), *n);
+            *n += 1;
+            chave
+        })
+        .collect()
+}
+
+fn versao(bruto: &Map<String, Value>) -> u64 {
+    bruto
+        .get("version")
+        .and_then(Value::as_f64)
+        .map_or(0, |v| v.max(0.0) as u64)
+}
+
+/// Marca o elemento como mudado, para o Excalidraw conciliar as versões.
+fn carimbar(bruto: &mut Map<String, Value>, versao_anterior: u64, agora_ms: u64, nonce: u32) {
+    bruto.insert("version".to_owned(), json!(versao_anterior + 1));
+    bruto.insert("versionNonce".to_owned(), json!(nonce));
+    bruto.insert("updated".to_owned(), json!(agora_ms));
+}
+
+fn planejar_elementos(
+    disco: &Cena,
+    cena: &CenaEditavel,
+    agora_ms: u64,
+    sorteio: &mut dyn FnMut() -> u32,
+) -> Result<Vec<Saida>, ErroEscrita> {
+    let no_disco: HashMap<(&str, usize), usize> = chaves(&disco.elementos)
+        .into_iter()
+        .enumerate()
+        .map(|(posicao, chave)| (chave, posicao))
+        .collect();
+    let mut usados = vec![false; disco.elementos.len()];
+    let mut saida = Vec::with_capacity(cena.cena.elementos.len());
+    let editados = &cena.cena.elementos;
+    for (elemento, chave) in editados.iter().zip(chaves(editados)) {
+        if let Some(&posicao) = no_disco.get(&chave) {
+            usados[posicao] = true;
+            let antigo = &disco.elementos[posicao].bruto;
+            let mudou = !igual_sem_carimbo(antigo, &elemento.bruto);
+            let bruto = if mudou {
+                let mut bruto = elemento.bruto.clone();
+                carimbar(&mut bruto, versao(antigo), agora_ms, sorteio());
+                bruto
+            } else {
+                antigo.clone()
+            };
+            saida.push(Saida {
+                bruto,
+                origem: Some(posicao),
+                mudou,
+            });
+        } else if !elemento.geo.apagado {
+            // Criado e apagado antes de gravar não chega ao arquivo.
+            let mut bruto = elemento.bruto.clone();
+            let anterior = versao(&bruto).saturating_sub(1);
+            carimbar(&mut bruto, anterior, agora_ms, sorteio());
+            saida.push(Saida {
+                bruto,
+                origem: None,
+                mudou: true,
+            });
+        }
+    }
+    // O que está no arquivo e saiu da cena pelo desfazer fica, como apagado.
+    for (posicao, elemento) in disco.elementos.iter().enumerate() {
+        if usados[posicao] {
+            continue;
+        }
+        if !cena.removidos.contains(&elemento.id) {
+            return Err(ErroEscrita::ArquivoMudou);
+        }
+        let mut bruto = elemento.bruto.clone();
+        let mudou = !elemento.geo.apagado;
+        if mudou {
+            bruto.insert("isDeleted".to_owned(), Value::Bool(true));
+            carimbar(&mut bruto, versao(&elemento.bruto), agora_ms, sorteio());
+        }
+        let lugar = if posicao == 0 {
+            0
+        } else {
+            saida
+                .iter()
+                .position(|f| f.origem == Some(posicao - 1))
+                .map_or(saida.len(), |p| p + 1)
+        };
+        saida.insert(
+            lugar,
+            Saida {
+                bruto,
+                origem: Some(posicao),
+                mudou,
+            },
+        );
+    }
+    Ok(saida)
+}
+
+/// Trocas numa seção: (id, valor novo), e `None` tira a entrada.
+type Trocas<V> = Vec<(String, Option<V>)>;
+
+#[derive(Default)]
+struct Secoes {
+    textos: Trocas<String>,
+    links: Trocas<String>,
+    arquivos: Trocas<ArquivoEmbutido>,
+}
+
+impl Secoes {
+    fn vazias(&self) -> bool {
+        self.textos.is_empty() && self.links.is_empty() && self.arquivos.is_empty()
+    }
+}
+
+/// O que muda nas três seções. Só entra o que **a edição** mudou: um texto que o dono escreveu
+/// na seção e o JSON ainda não tem continua como está.
+fn planejar_secoes(disco: &Cena, editada: &Cena, saida: &[Saida]) -> Secoes {
+    let mut secoes = Secoes::default();
+    let mut vistos = HashSet::new();
+    for elemento in saida {
+        let bruto = &elemento.bruto;
+        let Some(id) = bruto.get("id").and_then(Value::as_str) else {
+            continue;
+        };
+        // As seções só entendem ids de 8 caracteres; o plugin lê os outros do JSON.
+        if id.chars().count() != 8 || !vistos.insert(id) {
+            continue;
+        }
+        let antigo = disco.elemento(id);
+        let era_vivo = antigo.is_some_and(|e| !e.geo.apagado);
+        let vivo = !bruto
+            .get("isDeleted")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        if !vivo && !era_vivo {
+            continue;
+        }
+
+        let link_antigo = disco.links_md.get(id);
+        let link_novo = editada.links_md.get(id).filter(|_| vivo);
+        if link_novo != link_antigo {
+            let valor = link_novo.map(|l| l.trim().to_owned());
+            secoes.links.push((id.to_owned(), valor));
+        }
+
+        if bruto.get("type").and_then(Value::as_str) != Some("text") {
+            continue;
+        }
+        let md_antigo = disco.textos_md.get(id);
+        let md_novo = editada.textos_md.get(id);
+        let cru = cru_do_json(bruto);
+        let mudou_o_json = antigo.is_some_and(|e| cru_do_json(&e.bruto) != cru);
+        let desejado = if !vivo {
+            None
+        } else if !era_vivo {
+            Some(md_novo.cloned().unwrap_or(cru))
+        } else if md_novo != md_antigo && md_novo.is_some() {
+            md_novo.cloned()
+        } else if mudou_o_json {
+            Some(cru)
+        } else {
+            continue;
+        };
+        // Texto vazio não é listado; linha em branco no começo a seção não guarda.
+        let desejado = desejado
+            .map(|t| t.trim_start_matches('\n').to_owned())
+            .filter(|t| !t.trim().is_empty());
+        if desejado.as_deref() != md_antigo.map(|t| t.trim_start_matches('\n')) {
+            secoes.textos.push((id.to_owned(), desejado));
+        }
+    }
+    // Uma linha de imagem nunca é tirada: sobrar não faz mal, faltar perde a imagem.
+    let mut arquivos: Vec<(&String, &ArquivoEmbutido)> = editada.arquivos_md.iter().collect();
+    arquivos.sort_by_key(|&(file_id, _)| file_id);
+    for (file_id, arquivo) in arquivos {
+        if disco.arquivos_md.get(file_id) != Some(arquivo) {
+            secoes
+                .arquivos
+                .push((file_id.clone(), Some(arquivo.clone())));
+        }
+    }
+    secoes
+}
+
+fn igual(a: &Value, b: &Value) -> bool {
+    match (a, b) {
+        (Value::Number(a), Value::Number(b)) => match (a.as_i64(), b.as_i64()) {
+            (Some(a), Some(b)) => a == b,
+            // Folga de arredondamento: ir e voltar, ou reler um número, não é mudança.
+            _ => matches!(
+                (a.as_f64(), b.as_f64()),
+                (Some(a), Some(b)) if (a - b).abs() <= 1e-12 * a.abs().max(b.abs()).max(1.0)
+            ),
+        },
+        (Value::Array(a), Value::Array(b)) => {
+            a.len() == b.len() && a.iter().zip(b).all(|(a, b)| igual(a, b))
+        }
+        (Value::Object(a), Value::Object(b)) => igual_mapas(a, b),
+        _ => a == b,
+    }
+}
+
+fn igual_mapas(a: &Map<String, Value>, b: &Map<String, Value>) -> bool {
+    a.len() == b.len()
+        && a.iter()
+            .all(|(chave, valor)| b.get(chave).is_some_and(|outro| igual(valor, outro)))
+}
+
+fn igual_sem_carimbo(a: &Map<String, Value>, b: &Map<String, Value>) -> bool {
+    let conta = |mapa: &Map<String, Value>| {
+        mapa.keys()
+            .filter(|k| !CARIMBOS.contains(&k.as_str()))
+            .count()
+    };
+    conta(a) == conta(b)
+        && a.iter()
+            .filter(|(k, _)| !CARIMBOS.contains(&k.as_str()))
+            .all(|(k, valor)| b.get(k).is_some_and(|outro| igual(valor, outro)))
+}
+
+fn nl_de(envelope: &Envelope) -> &'static str {
+    match envelope.fim_de_linha {
+        FimDeLinha::Lf => "\n",
+        FimDeLinha::Crlf => "\r\n",
+    }
+}
+
+/// O miolo novo do bloco, no formato em que o antigo veio.
+fn novo_miolo(envelope: &Envelope, disco: &Cena, saida: &[Saida]) -> Result<String, ErroEscrita> {
+    let inteiro = match envelope.tipo {
+        TipoBloco::Json => envelope.miolo().to_owned(),
+        TipoBloco::Comprimido => lz::descomprimir_base64(envelope.miolo())?,
+    };
+    // O que sobra depois do último `}` (restos de sincronização) continua onde está.
+    let corte = envelope.json()?.len();
+    let (json, resto) = inteiro.split_at(corte);
+    let mut novo = trocar_elementos(json, &disco.elementos, saida).ok_or(
+        ErroEscrita::Conferencia("não achei a lista de elementos no JSON"),
+    )?;
+    novo.push_str(resto);
+    Ok(match envelope.tipo {
+        TipoBloco::Json => novo,
+        TipoBloco::Comprimido => em_pedacos(
+            envelope.miolo(),
+            &lz::comprimir_base64(&novo),
+            nl_de(envelope),
+        ),
+    })
+}
+
+/// O comprimido como o plugin grava, mantendo o espaço em branco em volta do miolo antigo.
+fn em_pedacos(miolo_antigo: &str, base64: &str, nl: &str) -> String {
+    let antes = &miolo_antigo[..miolo_antigo.len() - miolo_antigo.trim_start().len()];
+    let depois = &miolo_antigo[miolo_antigo.trim_end().len()..];
+    let pedacos: Vec<&str> = base64
+        .as_bytes()
+        .chunks(TAMANHO_DO_PEDACO)
+        .filter_map(|p| std::str::from_utf8(p).ok())
+        .collect();
+    format!("{antes}{}{depois}", pedacos.join(&format!("{nl}{nl}")))
+}
+
+// Os três ajudantes abaixo andam por um JSON que o `serde_json` já aceitou, só para saber onde
+// cada valor começa e acaba no texto.
+
+fn pular_espaco(b: &[u8], mut i: usize) -> usize {
+    while i < b.len() && matches!(b[i], b' ' | b'\t' | b'\n' | b'\r') {
+        i += 1;
+    }
+    i
+}
+
+/// `i` na aspa de abertura; devolve o byte depois da de fechamento.
+fn fim_da_string(b: &[u8], i: usize) -> Option<usize> {
+    if b.get(i) != Some(&b'"') {
+        return None;
+    }
+    let mut j = i + 1;
+    while j < b.len() {
+        match b[j] {
+            b'\\' => j += 2,
+            b'"' => return Some(j + 1),
+            _ => j += 1,
+        }
+    }
+    None
+}
+
+fn fim_do_valor(b: &[u8], i: usize) -> Option<usize> {
+    match *b.get(i)? {
+        b'"' => fim_da_string(b, i),
+        b'{' | b'[' => {
+            let mut fundo = 0usize;
+            let mut j = i;
+            while j < b.len() {
+                match b[j] {
+                    b'"' => {
+                        j = fim_da_string(b, j)?;
+                        continue;
+                    }
+                    b'{' | b'[' => fundo += 1,
+                    b'}' | b']' => {
+                        fundo = fundo.checked_sub(1)?;
+                        if fundo == 0 {
+                            return Some(j + 1);
+                        }
+                    }
+                    _ => {}
+                }
+                j += 1;
+            }
+            None
+        }
+        _ => {
+            let mut j = i;
+            while j < b.len() && !matches!(b[j], b',' | b'}' | b']' | b' ' | b'\t' | b'\n' | b'\r')
+            {
+                j += 1;
+            }
+            (j > i).then_some(j)
+        }
+    }
+}
+
+struct Membro {
+    chave: String,
+    chave_ini: usize,
+    chave_fim: usize,
+    valor: Range<usize>,
+}
+
+/// Os membros do objeto que começa em `abre`.
+fn membros(json: &str, abre: usize) -> Option<Vec<Membro>> {
+    let b = json.as_bytes();
+    if b.get(abre) != Some(&b'{') {
+        return None;
+    }
+    let mut i = pular_espaco(b, abre + 1);
+    let mut lista = Vec::new();
+    while b.get(i) != Some(&b'}') {
+        let chave_fim = fim_da_string(b, i)?;
+        let chave: String = serde_json::from_str(&json[i..chave_fim]).ok()?;
+        let dois_pontos = pular_espaco(b, chave_fim);
+        if b.get(dois_pontos) != Some(&b':') {
+            return None;
+        }
+        let inicio = pular_espaco(b, dois_pontos + 1);
+        let fim = fim_do_valor(b, inicio)?;
+        lista.push(Membro {
+            chave,
+            chave_ini: i,
+            chave_fim,
+            valor: inicio..fim,
+        });
+        i = pular_espaco(b, fim);
+        if b.get(i) == Some(&b',') {
+            i = pular_espaco(b, i + 1);
+        }
+    }
+    Some(lista)
+}
+
+/// Os itens da lista que começa em `abre`.
+fn itens(json: &str, abre: usize) -> Option<Vec<Range<usize>>> {
+    let b = json.as_bytes();
+    if b.get(abre) != Some(&b'[') {
+        return None;
+    }
+    let mut i = pular_espaco(b, abre + 1);
+    let mut lista = Vec::new();
+    while b.get(i) != Some(&b']') {
+        let fim = fim_do_valor(b, i)?;
+        lista.push(i..fim);
+        i = pular_espaco(b, fim);
+        if b.get(i) == Some(&b',') {
+            i = pular_espaco(b, i + 1);
+        }
+    }
+    Some(lista)
+}
+
+/// O espaço no começo da linha onde está `posicao`.
+fn recuo_da_linha(texto: &str, posicao: usize) -> &str {
+    let inicio = texto[..posicao].rfind('\n').map_or(0, |p| p + 1);
+    let linha = &texto[inicio..posicao];
+    &linha[..linha.len() - linha.trim_start_matches([' ', '\t']).len()]
+}
+
+/// Um nível de recuo do JSON, pela primeira linha recuada.
+fn unidade_de_recuo(json: &str) -> &str {
+    json.lines()
+        .skip(1)
+        .filter(|linha| !linha.trim().is_empty())
+        .map(|linha| &linha[..linha.len() - linha.trim_start_matches([' ', '\t']).len()])
+        .find(|recuo| !recuo.is_empty())
+        .unwrap_or("  ")
+}
+
+/// Serializa um valor no jeito do trecho que ele substitui: em várias linhas só se o trecho
+/// tinha várias (o mesmo formato do `JSON.stringify` com recuo).
+fn serializar(valor: &Value, modelo: &str, prefixo: &str, unidade: &str, nl: &str) -> String {
+    if !modelo.contains('\n') {
+        return valor.to_string();
+    }
+    let mut saida = Vec::new();
+    let formato = serde_json::ser::PrettyFormatter::with_indent(unidade.as_bytes());
+    let mut serializador = serde_json::Serializer::with_formatter(&mut saida, formato);
+    if valor.serialize(&mut serializador).is_err() {
+        return valor.to_string();
+    }
+    // Quebra de linha dentro de texto sai escapada: as do resultado são só as do recuo.
+    String::from_utf8(saida).map_or_else(
+        |_| valor.to_string(),
+        |texto| texto.replace('\n', &format!("{nl}{prefixo}")),
+    )
+}
+
+/// O elemento mudado: o texto antigo com só os valores que mudaram trocados.
+fn recompor(
+    json: &str,
+    faixa: Range<usize>,
+    antigo: &Map<String, Value>,
+    novo: &Map<String, Value>,
+    unidade: &str,
+    nl: &str,
+) -> String {
+    let texto = &json[faixa.clone()];
+    let inteiro = || {
+        let prefixo = recuo_da_linha(json, faixa.start);
+        serializar(&Value::Object(novo.clone()), texto, prefixo, unidade, nl)
+    };
+    let Some(membros) = membros(texto, 0) else {
+        return inteiro();
+    };
+    let (Some(primeiro), Some(ultimo)) = (membros.first(), membros.last()) else {
+        return inteiro();
+    };
+    if antigo.keys().any(|chave| !novo.contains_key(chave)) {
+        return inteiro();
+    }
+    let mut saida = String::with_capacity(texto.len());
+    let mut copiado = 0;
+    for membro in &membros {
+        let (Some(velho), Some(valor)) = (antigo.get(&membro.chave), novo.get(&membro.chave))
+        else {
+            return inteiro();
+        };
+        if igual(velho, valor) {
+            continue;
+        }
+        saida.push_str(&texto[copiado..membro.valor.start]);
+        saida.push_str(&serializar(
+            valor,
+            &texto[membro.valor.clone()],
+            recuo_da_linha(texto, membro.valor.start),
+            unidade,
+            nl,
+        ));
+        copiado = membro.valor.end;
+    }
+    saida.push_str(&texto[copiado..ultimo.valor.end]);
+    // Chaves que o elemento não tinha entram no fim, com os mesmos separadores.
+    let separador = format!(",{}", &texto[1..primeiro.chave_ini]);
+    let dois_pontos = &texto[primeiro.chave_fim..primeiro.valor.start];
+    for (chave, valor) in novo.iter().filter(|(k, _)| !antigo.contains_key(*k)) {
+        saida.push_str(&separador);
+        saida.push_str(&Value::String(chave.clone()).to_string());
+        saida.push_str(dois_pontos);
+        saida.push_str(&serializar(
+            valor,
+            texto,
+            recuo_da_linha(texto, ultimo.chave_ini),
+            unidade,
+            nl,
+        ));
+    }
+    saida.push_str(&texto[ultimo.valor.end..]);
+    saida
+}
+
+/// O JSON com a lista `elements` atualizada; todo o resto do texto fica como está.
+fn trocar_elementos(json: &str, disco: &[Elemento], saida: &[Saida]) -> Option<String> {
+    let topo = membros(json, pular_espaco(json.as_bytes(), 0))?;
+    let lista = topo
+        .iter()
+        .rev()
+        .find(|m| m.chave == "elements")?
+        .valor
+        .clone();
+    let antigos = itens(json, lista.start)?;
+    if antigos.len() != disco.len() {
+        return None;
+    }
+    let unidade = unidade_de_recuo(json);
+    let nl = if json.contains("\r\n") { "\r\n" } else { "\n" };
+    let textos: Vec<String> = saida
+        .iter()
+        .map(|elemento| match elemento.origem {
+            Some(i) if !elemento.mudou => json[antigos[i].clone()].to_owned(),
+            Some(i) => recompor(
+                json,
+                antigos[i].clone(),
+                &disco[i].bruto,
+                &elemento.bruto,
+                unidade,
+                nl,
+            ),
+            None => {
+                let valor = Value::Object(elemento.bruto.clone());
+                match antigos.last() {
+                    Some(modelo) => serializar(
+                        &valor,
+                        &json[modelo.clone()],
+                        recuo_da_linha(json, modelo.start),
+                        unidade,
+                        nl,
+                    ),
+                    None => {
+                        let prefixo = format!("{}{unidade}", recuo_da_linha(json, lista.start));
+                        serializar(&valor, json, &prefixo, unidade, nl)
+                    }
+                }
+            }
+        })
+        .collect();
+
+    let (antes, depois) = match (antigos.first(), antigos.last()) {
+        (Some(primeiro), Some(ultimo)) => (
+            json[lista.start + 1..primeiro.start].to_owned(),
+            json[ultimo.end..lista.end - 1].to_owned(),
+        ),
+        _ if json.contains('\n') => {
+            let base = recuo_da_linha(json, lista.start);
+            (format!("{nl}{base}{unidade}"), format!("{nl}{base}"))
+        }
+        _ => (String::new(), String::new()),
+    };
+    // Entre dois itens, o separador que já havia naquele lugar.
+    let separador = |k: usize| -> String {
+        let k = k.min(antigos.len().saturating_sub(2));
+        match (antigos.get(k), antigos.get(k + 1)) {
+            (Some(a), Some(b)) => json[a.end..b.start].to_owned(),
+            _ => format!(",{antes}"),
+        }
+    };
+    let mut novo = String::with_capacity(json.len());
+    novo.push_str(&json[..=lista.start]);
+    if !textos.is_empty() {
+        novo.push_str(&antes);
+        for (k, texto) in textos.iter().enumerate() {
+            if k > 0 {
+                novo.push_str(&separador(k - 1));
+            }
+            novo.push_str(texto);
+        }
+        novo.push_str(&depois);
+    }
+    novo.push_str(&json[lista.end - 1..]);
+    Some(novo)
+}
+
+// ---------------------------------------------------------------------------------------------
+// Seções
+// ---------------------------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy)]
+enum Secao {
+    Textos,
+    Links,
+    Arquivos,
+}
+
+/// Põe `linha` no fim do corpo, depois de uma linha em branco, seguida de outra.
+fn anexar(corpo: &mut String, linha: &str) {
+    if corpo.trim().is_empty() {
+        corpo.clear();
+    } else {
+        while !corpo.ends_with("\n\n") {
+            corpo.push('\n');
+        }
+    }
+    corpo.push_str(linha);
+    corpo.push_str("\n\n");
+}
+
+/// Troca, tira ou acrescenta só as entradas de `## Text Elements` pedidas.
+fn editar_textos(corpo: &str, trocas: &[(String, Option<String>)]) -> String {
+    let mut saida = corpo.to_owned();
+    for (id, cru) in trocas {
+        let mut entradas = secoes::entradas_de_texto(&saida);
+        entradas.retain(|e| &e.id == id);
+        if entradas.is_empty() {
+            if let Some(cru) = cru {
+                anexar(&mut saida, &format!("{cru} ^{id}"));
+            }
+            continue;
+        }
+        for entrada in entradas.into_iter().rev() {
+            let antigo = &saida[entrada.cru.clone()];
+            let inicio = entrada.cru.start + antigo.len() - antigo.trim_start_matches('\n').len();
+            match cru {
+                Some(cru) => saida.replace_range(inicio..entrada.cru.end, cru),
+                None => saida.replace_range(inicio..entrada.fim, ""),
+            }
+        }
+    }
+    saida
+}
+
+fn id_de_link(linha: &str) -> Option<String> {
+    secoes::ler_links(linha)
+        .into_iter()
+        .next()
+        .map(|(id, _)| id)
+}
+
+fn id_de_arquivo(linha: &str) -> Option<String> {
+    secoes::ler_arquivos(linha)
+        .into_iter()
+        .next()
+        .map(|(id, _)| id)
+}
+
+fn linha_de_arquivo(file_id: &str, arquivo: &ArquivoEmbutido) -> String {
+    match arquivo {
+        ArquivoEmbutido::Cofre {
+            caminho,
+            mapa_cores: Some(mapa),
+        } => format!("{file_id}: [[{caminho}]] {mapa}"),
+        ArquivoEmbutido::Cofre {
+            caminho,
+            mapa_cores: None,
+        } => format!("{file_id}: [[{caminho}]]"),
+        ArquivoEmbutido::Web(url) => format!("{file_id}: {url}"),
+        ArquivoEmbutido::Equacao(latex) => format!("{file_id}: $${latex}$$"),
+    }
+}
+
+/// O mesmo para as seções de uma linha por entrada (`Element Links` e `Embedded Files`).
+fn editar_linhas(
+    corpo: &str,
+    trocas: &[(String, Option<String>)],
+    id_da_linha: fn(&str) -> Option<String>,
+) -> String {
+    let mut saida = corpo.to_owned();
+    for (id, nova) in trocas {
+        let mut resultado = String::with_capacity(saida.len());
+        let mut achou = false;
+        let mut pular_branco = false;
+        for linha in saida.split_inclusive('\n') {
+            if std::mem::take(&mut pular_branco) && linha.trim().is_empty() {
+                continue;
+            }
+            if id_da_linha(linha.trim_end_matches('\n')).as_ref() != Some(id) {
+                resultado.push_str(linha);
+                continue;
+            }
+            achou = true;
+            match nova {
+                Some(nova) => {
+                    resultado.push_str(nova);
+                    if linha.ends_with('\n') {
+                        resultado.push('\n');
+                    }
+                }
+                None => pular_branco = true,
+            }
+        }
+        if !achou && let Some(nova) = nova {
+            anexar(&mut resultado, nova);
+        }
+        saida = resultado;
+    }
+    saida
+}
+
+/// Passa o corpo de uma seção (com fim de linha `\n`) por `editar`; cria a seção se não existe.
+fn editar_secao(
+    mut texto: String,
+    qual: Secao,
+    editar: impl FnOnce(&str) -> String,
+) -> Result<String, ErroEscrita> {
+    let envelope = Envelope::ler(&texto)?;
+    let nl = nl_de(&envelope);
+    let faixa = match qual {
+        Secao::Textos => envelope.secao_textos.clone(),
+        Secao::Links => envelope.secao_links.clone(),
+        Secao::Arquivos => envelope.secao_arquivos.clone(),
+    };
+    if let Some(faixa) = faixa {
+        let corpo = texto[faixa.clone()].replace("\r\n", "\n");
+        let novo = editar(&corpo);
+        if novo != corpo {
+            texto.replace_range(faixa, &novo.replace('\n', nl));
+        }
+        return Ok(texto);
+    }
+    let corpo = editar("");
+    if !corpo.is_empty() {
+        criar_secao(&mut texto, &envelope, qual, &corpo);
+    }
+    Ok(texto)
+}
+
+/// Cria a seção no molde do plugin: antes das seções que vêm depois dela, senão antes do `%%` que
+/// esconde o desenho, senão antes do `## Drawing`.
+fn criar_secao(texto: &mut String, envelope: &Envelope, qual: Secao, corpo: &str) {
+    let mut posicao = 0;
+    let mut titulo_drawing = 0;
+    let mut comentario = None;
+    let mut ultima: Option<(usize, bool)> = None;
+    let mut tem_dados = false;
+    for linha in texto[..envelope.bloco.start].split_inclusive('\n') {
+        let conteudo = linha.trim_start_matches('\u{feff}').trim_end();
+        if conteudo == "## Drawing" || conteudo == "# Drawing" {
+            titulo_drawing = posicao;
+            comentario = ultima.filter(|u| u.1).map(|u| u.0);
+        }
+        tem_dados |= conteudo.eq_ignore_ascii_case("# Excalidraw Data");
+        if !conteudo.is_empty() {
+            ultima = Some((posicao, conteudo == "%%"));
+        }
+        posicao += linha.len();
+    }
+    let (nome, seguinte) = match qual {
+        Secao::Textos => (
+            "## Text Elements",
+            envelope
+                .secao_links
+                .clone()
+                .or_else(|| envelope.secao_arquivos.clone()),
+        ),
+        Secao::Links => ("## Element Links", envelope.secao_arquivos.clone()),
+        Secao::Arquivos => ("## Embedded Files", None),
+    };
+    // A faixa começa depois do título: o byte anterior é o fim da linha do título.
+    let mut lugar = seguinte
+        .map(|f| {
+            texto[..f.start.saturating_sub(1)]
+                .rfind('\n')
+                .map_or(0, |p| p + 1)
+        })
+        .or(comentario)
+        .unwrap_or(titulo_drawing);
+    if lugar == 0 && texto.starts_with('\u{feff}') {
+        lugar = '\u{feff}'.len_utf8();
+    }
+    let sem_secoes = envelope.secao_textos.is_none()
+        && envelope.secao_links.is_none()
+        && envelope.secao_arquivos.is_none();
+    let mut bloco = String::new();
+    if !tem_dados && sem_secoes {
+        bloco.push_str("# Excalidraw Data\n\n");
+    }
+    bloco.push_str(nome);
+    bloco.push('\n');
+    bloco.push_str(corpo);
+    texto.insert_str(lugar, &bloco.replace('\n', nl_de(envelope)));
+}
+
+// ---------------------------------------------------------------------------------------------
+// Conferência
+// ---------------------------------------------------------------------------------------------
+
+fn aplicadas<V: Clone>(
+    mapa: &HashMap<String, V>,
+    trocas: &[(String, Option<V>)],
+) -> HashMap<String, V> {
+    let mut esperado = mapa.clone();
+    for (chave, valor) in trocas {
+        repor_entrada(&mut esperado, chave, valor.as_ref());
+    }
+    esperado
+}
+
+/// Relê o texto novo como o app e o plugin vão ler e compara com o que se queria gravar.
+fn conferir(
+    envelope: &Envelope,
+    puro: bool,
+    disco: &Cena,
+    novo: &str,
+    saida: &[Saida],
+    secoes: &Secoes,
+) -> Result<(), ErroEscrita> {
+    let ilegivel = |_: ErroDesenho| ErroEscrita::Conferencia("o texto novo não abre");
+    let relido = ler_envelope(novo).map_err(ilegivel)?;
+    let cena = Cena::de(&relido).map_err(ilegivel)?;
+    if relido.tipo != envelope.tipo {
+        return Err(ErroEscrita::Conferencia("o formato do bloco mudou"));
+    }
+    if cena.elementos.len() != saida.len()
+        || cena
+            .elementos
+            .iter()
+            .zip(saida)
+            .any(|(a, b)| !igual_mapas(&a.bruto, &b.bruto))
+    {
+        return Err(ErroEscrita::Conferencia("os elementos não conferem"));
+    }
+    if !igual_mapas(&cena.topo, &disco.topo) {
+        return Err(ErroEscrita::Conferencia("o resto do desenho mudou"));
+    }
+    if puro {
+        return Ok(());
+    }
+    let aparar = |mapa: HashMap<String, String>| -> HashMap<String, String> {
+        mapa.into_iter()
+            .map(|(k, v)| (k, v.trim_start_matches('\n').to_owned()))
+            .collect()
+    };
+    if aparar(cena.textos_md) != aparar(aplicadas(&disco.textos_md, &secoes.textos)) {
+        return Err(ErroEscrita::Conferencia("os textos não conferem"));
+    }
+    if cena.links_md != aplicadas(&disco.links_md, &secoes.links) {
+        return Err(ErroEscrita::Conferencia("os links não conferem"));
+    }
+    if cena.arquivos_md != aplicadas(&disco.arquivos_md, &secoes.arquivos) {
+        return Err(ErroEscrita::Conferencia("os arquivos não conferem"));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const AGORA: u64 = 1_800_000_000_000;
+    const NONCE: u32 = 777;
+
+    // A amostra completa (`AMOSTRA.md`).
+    const CAIXA: &str = "cxEntradaAbc123_-XyZ9";
+    const TEXTO_NA_CAIXA: &str = "Tx1caixa";
+    const DESTINO: &str = "Bx2destn";
+    const SETA: &str = "setaLigaCaixas_0001ab";
+    const TEXTO_SOLTO: &str = "Tx2solto";
+    const LAPIS: &str = "lapisTracoLivre_00001";
+    const IMAGEM: &str = "imagemColada_Foto_001";
+    const APAGADO: &str = "Tx3apagd";
+
+    fn abrir(texto: &str) -> CenaEditavel {
+        CenaEditavel::ler(texto).unwrap()
+    }
+
+    fn tentar(original: &str, cena: &CenaEditavel) -> Result<Option<String>, ErroEscrita> {
+        texto_novo_com(original, cena, AGORA, &mut || NONCE)
+    }
+
+    fn gravar(original: &str, cena: &CenaEditavel) -> String {
+        tentar(original, cena).unwrap().expect("havia o que gravar")
+    }
+
+    fn reler(texto: &str) -> Cena {
+        Cena::de(&ler_envelope(texto).unwrap()).unwrap()
+    }
+
+    fn bruto<'a>(cena: &'a Cena, id: &str) -> &'a Map<String, Value> {
+        &cena.elemento(id).unwrap().bruto
+    }
+
+    fn numero(cena: &Cena, id: &str, chave: &str) -> f64 {
+        bruto(cena, id)[chave].as_f64().unwrap()
+    }
+
+    /// Os ids dos elementos que ficaram diferentes.
+    fn diferentes(antes: &Cena, depois: &Cena) -> Vec<String> {
+        assert_eq!(antes.elementos.len(), depois.elementos.len());
+        antes
+            .elementos
+            .iter()
+            .zip(&depois.elementos)
+            .filter(|(a, b)| a.bruto != b.bruto)
+            .map(|(a, b)| {
+                assert_eq!(a.id, b.id);
+                a.id.clone()
+            })
+            .collect()
+    }
+
+    /// Tudo o que está fora do bloco é o mesmo, byte a byte.
+    fn fora_do_bloco_igual(antes: &str, depois: &str) {
+        let a = ler_envelope(antes).unwrap();
+        let d = ler_envelope(depois).unwrap();
+        assert_eq!(&antes[..a.bloco.start], &depois[..d.bloco.start]);
+        assert_eq!(&antes[a.bloco.end..], &depois[d.bloco.end..]);
+    }
+
+    fn mapa(valor: Value) -> Map<String, Value> {
+        valor.as_object().unwrap().clone()
+    }
+
+    fn amostras_boas() -> Vec<(&'static str, &'static str)> {
+        vec![
+            ("minimo-json", amostra!("minimo-json.excalidraw.md")),
+            (
+                "minimo-comprimido",
+                amostra!("minimo-comprimido.excalidraw.md"),
+            ),
+            ("crlf", amostra!("crlf.excalidraw.md")),
+            ("todos-os-tipos", amostra!("todos-os-tipos.excalidraw.md")),
+            ("raw", amostra!("raw.excalidraw.md")),
+            ("abrir-md", amostra!("abrir-md.excalidraw.md")),
+            ("tres-crases", amostra!("tres-crases.excalidraw.md")),
+            (
+                "texto-divergente",
+                amostra!("texto-divergente.excalidraw.md"),
+            ),
+            ("com-imagem", amostra!("com-imagem.excalidraw.md")),
+            ("completa", amostra!("amostra-completa.excalidraw.md")),
+            (
+                "completa-comprimida",
+                amostra!("amostra-completa-comprimida.excalidraw.md"),
+            ),
+        ]
+    }
+
+    fn completas() -> [&'static str; 2] {
+        [
+            amostra!("amostra-completa.excalidraw.md"),
+            amostra!("amostra-completa-comprimida.excalidraw.md"),
+        ]
+    }
+
+    #[test]
+    fn comprimido_continua_comprimido() {
+        let original = amostra!("minimo-comprimido.excalidraw.md");
+        let mut cena = abrir(original);
+        cena.mover(&["Bx81kLmZ"], 10.0, 0.0).unwrap();
+        let novo = gravar(original, &cena);
+        assert!(novo.contains("```compressed-json\n") && !novo.contains("```json"));
+        let envelope = Envelope::ler(&novo).unwrap();
+        assert_eq!(envelope.tipo, TipoBloco::Comprimido);
+        let pedacos: Vec<&str> = envelope.miolo().split("\n\n").collect();
+        assert!(pedacos.len() > 1);
+        for (posicao, pedaco) in pedacos.iter().enumerate() {
+            assert!(!pedaco.contains('\n'));
+            if posicao + 1 < pedacos.len() {
+                assert_eq!(pedaco.len(), 256);
+            } else {
+                assert!((1..=256).contains(&pedaco.len()));
+            }
+        }
+        assert_eq!(numero(&reler(&novo), "Bx81kLmZ", "x"), 10.0);
+    }
+
+    #[test]
+    fn mudanca_troca_so_o_bloco_byte_a_byte() {
+        for original in [
+            amostra!("minimo-json.excalidraw.md"),
+            amostra!("minimo-comprimido.excalidraw.md"),
+            amostra!("crlf.excalidraw.md"),
+        ] {
+            let mut cena = abrir(original);
+            cena.mover(&["Ar9pQ0zN"], 0.0, 7.5).unwrap();
+            let novo = gravar(original, &cena);
+            fora_do_bloco_igual(original, &novo);
+            assert_eq!(numero(&reler(&novo), "Ar9pQ0zN", "y"), 52.5);
+        }
+        // No bloco `json`, a linha de cada elemento que não mudou é a mesma.
+        let original = amostra!("minimo-json.excalidraw.md");
+        let mut cena = abrir(original);
+        cena.mover(&["Ar9pQ0zN"], 0.0, 7.5).unwrap();
+        let novo = gravar(original, &cena);
+        let mudadas: Vec<&str> = original
+            .lines()
+            .zip(novo.lines())
+            .filter(|(a, b)| a != b)
+            .map(|(a, _)| a)
+            .collect();
+        assert_eq!(mudadas.len(), 1);
+        assert!(mudadas[0].contains("\"id\":\"Ar9pQ0zN\""));
+    }
+
+    #[test]
+    fn json_continua_json_com_mesmo_recuo() {
+        let original = amostra!("amostra-completa.excalidraw.md");
+        let mut cena = abrir(original);
+        cena.mover(&[DESTINO], 3.0, 4.0).unwrap();
+        let novo = gravar(original, &cena);
+        fora_do_bloco_igual(original, &novo);
+        assert_eq!(original.lines().count(), novo.lines().count());
+        let mudadas: Vec<&str> = original
+            .lines()
+            .zip(novo.lines())
+            .filter(|(a, b)| a != b)
+            .map(|(_, b)| b.trim_start_matches('\t'))
+            .collect();
+        assert_eq!(mudadas.len(), 5, "{mudadas:?}");
+        for (linha, chave) in mudadas
+            .iter()
+            .zip(["x", "y", "version", "versionNonce", "updated"])
+        {
+            assert!(linha.starts_with(&format!("\"{chave}\": ")), "{linha}");
+        }
+    }
+
+    #[test]
+    fn sem_mudanca_nao_grava() {
+        for (nome, original) in amostras_boas() {
+            assert_eq!(tentar(original, &abrir(original)).unwrap(), None, "{nome}");
+        }
+        // Ir e voltar, mover zero e desfazer também não gravam.
+        let original = amostra!("minimo-json.excalidraw.md");
+        let mut cena = abrir(original);
+        cena.mover(&["Bx81kLmZ"], 0.0, 0.0).unwrap();
+        assert!(!cena.concluir_passo());
+        cena.mover(&["Bx81kLmZ"], 0.1, 0.2).unwrap();
+        cena.mover(&["Bx81kLmZ"], -0.1, -0.2).unwrap();
+        assert_eq!(tentar(original, &cena).unwrap(), None);
+        cena.cancelar_passo();
+        cena.apagar(&["Bx81kLmZ"]).unwrap();
+        assert!(cena.desfazer());
+        assert_eq!(tentar(original, &cena).unwrap(), None);
+        cena.alterar_texto("Tq7mW2xa", "Compras da semana", None)
+            .unwrap();
+        assert_eq!(tentar(original, &cena).unwrap(), None);
+    }
+
+    #[test]
+    fn texto_editado_atualiza_text_elements() {
+        let original = amostra!("minimo-json.excalidraw.md");
+        let mut cena = abrir(original);
+        cena.alterar_texto("Tq7mW2xa", "Compras do mês [[Lista|lista]]", None)
+            .unwrap();
+        let novo = gravar(original, &cena);
+        assert!(novo.contains("## Text Elements\nCompras do mês [[Lista|lista]] ^Tq7mW2xa\n\n"));
+        let envelope = Envelope::ler(&novo).unwrap();
+        let antigo = Envelope::ler(original).unwrap();
+        assert_eq!(envelope.corpo_links(), antigo.corpo_links());
+        assert_eq!(envelope.corpo_arquivos(), antigo.corpo_arquivos());
+        let relida = reler(&novo);
+        let texto = bruto(&relida, "Tq7mW2xa");
+        assert_eq!(texto["rawText"], json!("Compras do mês [[Lista|lista]]"));
+        assert_eq!(texto["text"], json!("Compras do mês lista"));
+        assert_eq!(texto["originalText"], json!("Compras do mês lista"));
+        // Mudar só a posição não mexe na seção, nem quando ela diverge do JSON.
+        let divergente = amostra!("texto-divergente.excalidraw.md");
+        let mut cena = abrir(divergente);
+        cena.mover(&["Bx81kLmZ"], 5.0, 5.0).unwrap();
+        fora_do_bloco_igual(divergente, &gravar(divergente, &cena));
+        // No modo `raw`, o texto mostrado é o cru, e a chave do frontmatter fica.
+        let raw = amostra!("raw.excalidraw.md");
+        let mut cena = abrir(raw);
+        cena.alterar_texto("Tq7mW2xa", "ver [[Nota]]", None)
+            .unwrap();
+        let novo = gravar(raw, &cena);
+        assert!(novo.contains("excalidraw-plugin: raw\n"));
+        assert_eq!(
+            bruto(&reler(&novo), "Tq7mW2xa")["text"],
+            json!("ver [[Nota]]")
+        );
+    }
+
+    #[test]
+    fn versao_sobe_so_no_alterado() {
+        let original = amostra!("minimo-json.excalidraw.md");
+        let antes = reler(original);
+        let mut cena = abrir(original);
+        cena.mover(&["Ar9pQ0zN"], 1.0, 0.0).unwrap();
+        cena.mover(&["Ar9pQ0zN"], 1.0, 0.0).unwrap();
+        assert!(cena.concluir_passo());
+        let primeiro = gravar(original, &cena);
+        let depois = reler(&primeiro);
+        assert_eq!(diferentes(&antes, &depois), ["Ar9pQ0zN"]);
+        assert_eq!(numero(&depois, "Ar9pQ0zN", "version"), 6.0);
+        assert_eq!(
+            numero(&depois, "Ar9pQ0zN", "versionNonce"),
+            f64::from(NONCE)
+        );
+        assert_eq!(numero(&depois, "Ar9pQ0zN", "updated"), AGORA as f64);
+        // Gravado, sem mais mudança: nada.
+        assert_eq!(tentar(&primeiro, &cena).unwrap(), None);
+        // Desfazer depois de gravar volta o conteúdo e a versão continua subindo.
+        assert!(cena.desfazer());
+        let segundo = gravar(&primeiro, &cena);
+        let desfeito = reler(&segundo);
+        assert_eq!(numero(&desfeito, "Ar9pQ0zN", "x"), 220.0);
+        assert_eq!(numero(&desfeito, "Ar9pQ0zN", "version"), 7.0);
+        assert!(cena.refazer());
+        let refeito = reler(&gravar(&segundo, &cena));
+        assert_eq!(numero(&refeito, "Ar9pQ0zN", "x"), 222.0);
+        assert_eq!(numero(&refeito, "Ar9pQ0zN", "version"), 8.0);
+    }
+
+    #[test]
+    fn chaves_desconhecidas_sobrevivem() {
+        let original = amostra!("todos-os-tipos.excalidraw.md");
+        let mut cena = abrir(original);
+        cena.mover(&["Z1"], 2.0, 0.0).unwrap();
+        let novo = gravar(original, &cena);
+        assert!(novo.contains("\"campoNovo\":{\"a\":[1,2,{\"b\":null}]}"));
+        assert!(novo.contains("\"futuro\":{\"x\":[1,2,3]}"));
+        assert!(novo.contains("\"chaveFutura\":true"));
+        let (antes, depois) = (reler(original), reler(&novo));
+        assert_eq!(antes.topo, depois.topo);
+        assert_eq!(diferentes(&antes, &depois), ["Z1"]);
+        let chaves = |c: &Cena| -> Vec<String> { bruto(c, "Z1").keys().cloned().collect() };
+        assert_eq!(chaves(&antes), chaves(&depois));
+    }
+
+    #[test]
+    fn crlf_e_bom_preservados() {
+        let original = format!("\u{feff}{}", amostra!("crlf.excalidraw.md"));
+        let mut cena = abrir(&original);
+        cena.alterar_texto("Tq7mW2xa", "duas\nlinhas", None)
+            .unwrap();
+        cena.definir_link("Ar9pQ0zN", Some("[[Outra nota]]"))
+            .unwrap();
+        let novo = gravar(&original, &cena);
+        assert!(novo.starts_with('\u{feff}'));
+        assert_eq!(
+            novo.matches('\n').count(),
+            novo.matches("\r\n").count(),
+            "sobrou um LF sozinho"
+        );
+        assert!(novo.contains("duas\r\nlinhas ^Tq7mW2xa\r\n"));
+        assert!(novo.contains("Ar9pQ0zN: [[Outra nota]]\r\n"));
+        let secao = Envelope::ler(&original)
+            .unwrap()
+            .secao_textos
+            .unwrap()
+            .start;
+        assert_eq!(original[..secao], novo[..secao]);
+    }
+
+    #[test]
+    #[allow(non_snake_case)]
+    fn apagado_fica_com_isDeleted() {
+        let original = amostra!("minimo-json.excalidraw.md");
+        let mut cena = abrir(original);
+        cena.apagar(&["Bx81kLmZ"]).unwrap();
+        let novo = gravar(original, &cena);
+        let relida = reler(&novo);
+        assert_eq!(relida.elementos.len(), 4);
+        // A caixa e o texto preso nela.
+        for id in ["Bx81kLmZ", "Tq7mW2xa"] {
+            assert_eq!(bruto(&relida, id)["isDeleted"], json!(true), "{id}");
+        }
+        assert_eq!(bruto(&relida, "Ar9pQ0zN")["startBinding"], Value::Null);
+        assert!(!relida.textos_md.contains_key("Tq7mW2xa"));
+        assert!(!relida.links_md.contains_key("Bx81kLmZ"));
+        assert_eq!(relida.arquivos_md, reler(original).arquivos_md);
+    }
+
+    #[test]
+    fn ida_e_volta_com_todos_os_fixtures() {
+        for (nome, original) in amostras_boas() {
+            let antes = reler(original);
+            let alvo = antes.vivos().find(|e| !e.id_temporario).unwrap().id.clone();
+            let mut cena = abrir(original);
+            cena.mover(&[alvo.as_str()], 11.0, 13.0).unwrap();
+            let novo = gravar(original, &cena);
+            fora_do_bloco_igual(original, &novo);
+            let depois = reler(&novo);
+            assert_eq!(antes.topo, depois.topo, "{nome}");
+            assert_eq!(antes.textos_md, depois.textos_md, "{nome}");
+            assert_eq!(antes.links_md, depois.links_md, "{nome}");
+            assert_eq!(antes.arquivos_md, depois.arquivos_md, "{nome}");
+            let mudados = diferentes(&antes, &depois);
+            assert!(mudados.contains(&alvo), "{nome}");
+            for id in mudados {
+                let (a, d) = (bruto(&antes, &id), bruto(&depois, &id));
+                let preso = d.get("containerId").and_then(Value::as_str) == Some(alvo.as_str());
+                assert!(id == alvo || preso, "{nome}: {id}");
+                assert_eq!(a.len(), d.len(), "{nome}: {id}");
+                for (chave, valor) in a {
+                    let esperado =
+                        ["x", "y", "version", "versionNonce", "updated"].contains(&chave.as_str());
+                    assert_eq!(&d[chave] != valor, esperado, "{nome}: {id}.{chave}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn redimensionar_escala_os_pontos() {
+        let original = amostra!("todos-os-tipos.excalidraw.md");
+        let mut cena = abrir(original);
+        let caixa = CaixaNova {
+            x: 0.0,
+            y: 400.0,
+            largura: 200.0,
+            altura: 80.0,
+        };
+        cena.redimensionar("L1", caixa).unwrap();
+        let relida = reler(&gravar(original, &cena));
+        assert_eq!(
+            bruto(&relida, "L1")["points"],
+            json!([[0, 0], [100, 80], [200, 20]])
+        );
+        assert_eq!(numero(&relida, "L1", "width"), 200.0);
+        assert_eq!(
+            cena.redimensionar(
+                "L1",
+                CaixaNova {
+                    largura: f64::NAN,
+                    ..caixa
+                }
+            ),
+            Err(ErroEscrita::ValorInvalido("caixa"))
+        );
+    }
+
+    #[test]
+    fn inserir_desfazer_e_apagado_no_arquivo() {
+        let original = amostra!("amostra-completa.excalidraw.md");
+        let mut cena = abrir(original);
+        let id = cena
+            .inserir(mapa(json!({"type": "ellipse", "x": 5, "width": 40})))
+            .unwrap();
+        assert_eq!(id.len(), 21);
+        assert!(cena.concluir_passo());
+        let novo = gravar(original, &cena);
+        fora_do_bloco_igual(original, &novo);
+        assert!(novo.contains("\n\t\t{\n\t\t\t\"id\": "));
+        let relida = reler(&novo);
+        assert_eq!(relida.elementos.len(), reler(original).elementos.len() + 1);
+        assert_eq!(numero(&relida, &id, "version"), 1.0);
+        assert_eq!(bruto(&relida, &id)["index"], json!("a8"));
+        // Desfeito antes de gravar, o arquivo nem sabe; depois de gravado, fica como apagado.
+        assert!(cena.desfazer());
+        assert_eq!(tentar(original, &cena).unwrap(), None);
+        let depois = reler(&gravar(&novo, &cena));
+        assert_eq!(bruto(&depois, &id)["isDeleted"], json!(true));
+        assert_eq!(numero(&depois, &id, "version"), 2.0);
+    }
+
+    #[test]
+    fn cria_secao_de_textos_quando_falta() {
+        let original = "## Drawing\n```json\n{\"type\":\"excalidraw\",\"elements\":[]}\n```\n%%\n";
+        let mut cena = abrir(original);
+        let id = cena
+            .inserir(mapa(json!({"type": "text", "text": "Olá"})))
+            .unwrap();
+        assert_eq!(id.len(), 8);
+        cena.embutir_arquivo(
+            "abc123",
+            ArquivoEmbutido::Cofre {
+                caminho: "Anexos/foto.png".to_owned(),
+                mapa_cores: None,
+            },
+        )
+        .unwrap();
+        let novo = gravar(original, &cena);
+        assert!(novo.starts_with(&format!(
+            "# Excalidraw Data\n\n## Text Elements\nOlá ^{id}\n\n## Embedded Files\nabc123: [[Anexos/foto.png]]\n\n## Drawing\n"
+        )));
+        assert_eq!(reler(&novo).textos_md[&id], "Olá");
+    }
+
+    #[test]
+    fn excalidraw_puro_mantem_bom_e_recuo() {
+        let original = "\u{feff}{\n  \"type\": \"excalidraw\",\n  \"elements\": [\n    {\n      \"id\": \"a\",\n      \"type\": \"rectangle\",\n      \"x\": 1,\n      \"version\": 2\n    }\n  ]\n}\n";
+        let mut cena = abrir(original);
+        cena.mover(&["a"], 1.0, 0.0).unwrap();
+        let novo = gravar(original, &cena);
+        assert!(novo.starts_with("\u{feff}{\n  \"type\""));
+        assert!(novo.contains("\n      \"x\": 2,\n      \"version\": 3,\n"));
+        assert!(novo.contains("\"versionNonce\": 777"));
+        assert!(novo.ends_with("\n    }\n  ]\n}\n"));
+    }
+
+    #[test]
+    fn arquivo_mudado_por_fora_e_recusado() {
+        let original = amostra!("minimo-json.excalidraw.md");
+        let mut cena = abrir(original);
+        cena.mover(&["Bx81kLmZ"], 1.0, 0.0).unwrap();
+        let outro = original.replace("\"id\":\"Im5cV3bn\"", "\"id\":\"Novo0001\"");
+        assert_eq!(tentar(&outro, &cena), Err(ErroEscrita::ArquivoMudou));
+    }
+
+    #[test]
+    fn conferencia_recusa_texto_que_nao_rele_igual() {
+        // Uma linha `%%` dentro do texto cortaria a seção: melhor não gravar.
+        let original = amostra!("minimo-json.excalidraw.md");
+        let mut cena = abrir(original);
+        cena.alterar_texto("Tq7mW2xa", "antes\n%%\ndepois", None)
+            .unwrap();
+        assert!(matches!(
+            tentar(original, &cena),
+            Err(ErroEscrita::Conferencia(_))
+        ));
+    }
+
+    #[test]
+    fn indice_fracionario_depois_do_ultimo() {
+        for (ultimo, esperado) in [
+            (None, Some("a0")),
+            (Some("a0"), Some("a1")),
+            (Some("a9"), Some("aA")),
+            (Some("az"), Some("b00")),
+            (Some("a1V"), Some("a2")),
+            (Some("Zz"), Some("a0")),
+            (Some("?"), None),
+        ] {
+            assert_eq!(indice_depois(ultimo).as_deref(), esperado, "{ultimo:?}");
+        }
+    }
+
+    #[test]
+    fn amostra_comprimida_bate_com_a_referencia() {
+        let [legivel, comprimida] = completas();
+        let a = Envelope::ler(legivel).unwrap();
+        let b = Envelope::ler(comprimida).unwrap();
+        assert_eq!(b.tipo, TipoBloco::Comprimido);
+        assert_eq!(a.json().unwrap(), b.json().unwrap());
+        // O miolo do arquivo veio da `lz-string` do Node; o nosso compressor tem de dar o mesmo.
+        assert_eq!(
+            em_pedacos("", &lz::comprimir_base64(&a.json().unwrap()), "\n"),
+            b.miolo()
+        );
+    }
+
+    /// Imagem, link, traço de lápis e o apagado continuam lá.
+    fn amostra_intacta(novo: &str) {
+        let antes = reler(completas()[0]);
+        let depois = reler(novo);
+        assert_eq!(bruto(&depois, IMAGEM), bruto(&antes, IMAGEM));
+        assert_eq!(depois.arquivos_md, antes.arquivos_md);
+        assert_eq!(depois.arquivos_md.len(), 1);
+        assert_eq!(
+            bruto(&depois, DESTINO)["link"],
+            json!("[[Lista de compras]]")
+        );
+        assert_eq!(depois.links_md[DESTINO], "[[Lista de compras]]");
+        assert_eq!(bruto(&depois, LAPIS), bruto(&antes, LAPIS));
+        assert_eq!(bruto(&depois, APAGADO), bruto(&antes, APAGADO));
+        assert!(!depois.textos_md.contains_key(APAGADO));
+    }
+
+    #[test]
+    fn amostra_sem_mudanca_nao_grava() {
+        for original in completas() {
+            assert_eq!(tentar(original, &abrir(original)).unwrap(), None);
+            amostra_intacta(original);
+        }
+    }
+
+    #[test]
+    fn amostra_mover_a_caixa() {
+        for original in completas() {
+            let mut cena = abrir(original);
+            cena.mover(&[CAIXA], 40.0, 25.0).unwrap();
+            let novo = gravar(original, &cena);
+            fora_do_bloco_igual(original, &novo);
+            let (antes, depois) = (reler(original), reler(&novo));
+            assert_eq!(diferentes(&antes, &depois), [CAIXA, TEXTO_NA_CAIXA]);
+            assert_eq!(
+                numero(&depois, CAIXA, "x"),
+                numero(&antes, CAIXA, "x") + 40.0
+            );
+            assert_eq!(depois.textos_md, antes.textos_md);
+            amostra_intacta(&novo);
+        }
+    }
+
+    #[test]
+    fn amostra_trocar_o_texto() {
+        for original in completas() {
+            let mut cena = abrir(original);
+            cena.alterar_texto(TEXTO_SOLTO, "Primeira\nSegunda 😀\nTerceira", None)
+                .unwrap();
+            let novo = gravar(original, &cena);
+            assert!(novo.contains("Caixa de entrada ^Tx1caixa\n\nPrimeira\nSegunda 😀\nTerceira ^Tx2solto\n\n## Element Links\n"));
+            let (antes, depois) = (reler(original), reler(&novo));
+            assert_eq!(diferentes(&antes, &depois), [TEXTO_SOLTO]);
+            assert_eq!(
+                depois.textos_md[TEXTO_SOLTO],
+                "Primeira\nSegunda 😀\nTerceira"
+            );
+            assert_eq!(depois.textos_md.len(), 2);
+            amostra_intacta(&novo);
+        }
+    }
+
+    #[test]
+    fn amostra_apagar_a_seta() {
+        for original in completas() {
+            let mut cena = abrir(original);
+            cena.apagar(&[SETA]).unwrap();
+            let novo = gravar(original, &cena);
+            fora_do_bloco_igual(original, &novo);
+            let (antes, depois) = (reler(original), reler(&novo));
+            assert_eq!(diferentes(&antes, &depois), [CAIXA, DESTINO, SETA]);
+            assert_eq!(bruto(&depois, SETA)["isDeleted"], json!(true));
+            assert_eq!(
+                bruto(&depois, CAIXA)["boundElements"],
+                json!([{"id": TEXTO_NA_CAIXA, "type": "text"}])
+            );
+            assert_eq!(bruto(&depois, DESTINO)["boundElements"], json!([]));
+            amostra_intacta(&novo);
+        }
+    }
+}

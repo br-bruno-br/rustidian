@@ -3,6 +3,7 @@
 //! as entradas na ordem em que aparecem. Entrada que o plugin não entende é ignorada, como ele faz.
 
 use std::borrow::Cow;
+use std::ops::Range;
 
 /// Um texto da seção `## Text Elements`: o `id` de 8 caracteres do elemento e o texto cru (com a
 /// marcação, em várias linhas se for o caso). O fim de linha do texto é sempre `\n`.
@@ -45,6 +46,26 @@ fn normalizar(corpo: &str) -> Cow<'_, str> {
 pub fn ler_textos(corpo: &str) -> Vec<TextoDaSecao> {
     let corpo = normalizar(corpo);
     let corpo: &str = &corpo;
+    entradas_de_texto(corpo)
+        .into_iter()
+        .map(|entrada| TextoDaSecao {
+            id: entrada.id,
+            cru: corpo[entrada.cru].to_owned(),
+        })
+        .collect()
+}
+
+/// Onde está cada entrada de `## Text Elements`, para a escrita trocar só a que mudou.
+pub(crate) struct EntradaDeTexto {
+    pub id: String,
+    /// A faixa do texto cru (pode começar em quebras de linha em branco).
+    pub cru: Range<usize>,
+    /// Onde a entrada acaba, com o `^id` e as quebras de linha depois dele.
+    pub fim: usize,
+}
+
+/// As entradas de um corpo **já com fim de linha `\n`**, pela mesma regra de `ler_textos`.
+pub(crate) fn entradas_de_texto(corpo: &str) -> Vec<EntradaDeTexto> {
     let mut textos = Vec::new();
     let mut inicio = 0;
     let mut busca = 0;
@@ -68,9 +89,10 @@ pub fn ler_textos(corpo: &str) -> Vec<TextoDaSecao> {
         let tamanho = candidato.chars().count();
         if tamanho == 8 {
             let comeco = inicio.min(fim_do_branco);
-            textos.push(TextoDaSecao {
+            textos.push(EntradaDeTexto {
                 id: candidato.to_owned(),
-                cru: corpo[comeco..fim_do_branco].to_owned(),
+                cru: comeco..fim_do_branco,
+                fim: proximo,
             });
         } else {
             let linha_em_branco_depois = quebras >= 2 || proximo >= corpo.len();

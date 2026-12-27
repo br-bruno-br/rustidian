@@ -1,7 +1,9 @@
-//! LZ-String em base64 (`decompressFromBase64` da biblioteca pieroxy/lz-string, a mesma que o
-//! plugin do Obsidian usa). Escrito por nós a partir do algoritmo público, sem crate novo.
+//! LZ-String em base64 (`compressToBase64` e `decompressFromBase64` da biblioteca
+//! pieroxy/lz-string, a mesma que o plugin do Obsidian usa). Escrito por nós a partir do algoritmo
+//! público, sem crate novo, sobre unidades UTF-16 como o JavaScript.
 
 use super::ErroDesenho;
+use std::collections::HashMap;
 
 /// Maior largura de código aceita, em bits. O dicionário de um fluxo honesto de 64 MB nunca passa
 /// de 2^24 entradas; acima disso o arquivo é lixo ou malicioso.
@@ -26,6 +28,141 @@ pub(crate) fn descomprimir_base64_com_limites(
     }
     let unidades = descomprimir_unidades(&valores, largura_max, unidades_max)?;
     String::from_utf16(&unidades).map_err(|_| ErroDesenho::TextoInvalido)
+}
+
+/// Comprime um texto como o `LZString.compressToBase64` do JavaScript, byte a byte: o mesmo
+/// dicionário sobre unidades UTF-16 (um emoji são duas) e o mesmo `=` de enchimento.
+pub fn comprimir_base64(entrada: &str) -> String {
+    let mut escritor = Escritor {
+        saida: String::new(),
+        atual: 0,
+        cheios: 0,
+    };
+    let mut dicionario = Dicionario::novo();
+    // O código do trecho que já está no dicionário e ainda não foi escrito.
+    let mut trecho: Option<u32> = None;
+    for unidade in entrada.encode_utf16() {
+        let letra = dicionario.letra(unidade);
+        let Some(anterior) = trecho else {
+            trecho = Some(letra);
+            continue;
+        };
+        if let Some(&par) = dicionario.pares.get(&(anterior, unidade)) {
+            trecho = Some(par);
+        } else {
+            dicionario.emitir(anterior, &mut escritor);
+            dicionario
+                .pares
+                .insert((anterior, unidade), dicionario.proximo);
+            dicionario.proximo += 1;
+            trecho = Some(letra);
+        }
+    }
+    if let Some(anterior) = trecho {
+        dicionario.emitir(anterior, &mut escritor);
+    }
+    // Fim do fluxo (código 2) e a última letra completada com zeros.
+    escritor.bits(2, dicionario.largura);
+    escritor.fechar();
+    let mut saida = escritor.saida;
+    while !saida.len().is_multiple_of(4) {
+        saida.push('=');
+    }
+    saida
+}
+
+/// Junta os bits em letras de seis, do mais forte para o mais fraco.
+struct Escritor {
+    saida: String,
+    atual: u8,
+    cheios: u8,
+}
+
+impl Escritor {
+    fn bit(&mut self, bit: u32) {
+        self.atual = (self.atual << 1) | (bit & 1) as u8;
+        self.cheios += 1;
+        if self.cheios == 6 {
+            self.saida
+                .push(char::from(ALFABETO[usize::from(self.atual)]));
+            self.atual = 0;
+            self.cheios = 0;
+        }
+    }
+
+    /// Escreve um código, do bit menos significativo para o mais.
+    fn bits(&mut self, mut codigo: u32, quantos: u32) {
+        for _ in 0..quantos {
+            self.bit(codigo);
+            codigo >>= 1;
+        }
+    }
+
+    /// Como o JavaScript: sempre sai pelo menos mais um zero, até fechar uma letra.
+    fn fechar(&mut self) {
+        loop {
+            self.bit(0);
+            if self.cheios == 0 {
+                break;
+            }
+        }
+    }
+}
+
+/// O dicionário do compressor: cada trecho é um código; um trecho maior é (código, mais uma
+/// unidade). Os códigos 0, 1 e 2 são "literal de 8 bits", "literal de 16 bits" e "fim".
+struct Dicionario {
+    letras: HashMap<u16, u32>,
+    pares: HashMap<(u32, u16), u32>,
+    /// Letras que já têm código mas ainda não foram escritas por extenso no fluxo.
+    a_criar: HashMap<u32, u16>,
+    proximo: u32,
+    ate_alargar: u64,
+    largura: u32,
+}
+
+impl Dicionario {
+    fn novo() -> Self {
+        Dicionario {
+            letras: HashMap::new(),
+            pares: HashMap::new(),
+            a_criar: HashMap::new(),
+            proximo: 3,
+            ate_alargar: 2,
+            largura: 2,
+        }
+    }
+
+    fn letra(&mut self, unidade: u16) -> u32 {
+        if let Some(&codigo) = self.letras.get(&unidade) {
+            return codigo;
+        }
+        let codigo = self.proximo;
+        self.proximo += 1;
+        self.letras.insert(unidade, codigo);
+        self.a_criar.insert(codigo, unidade);
+        codigo
+    }
+
+    fn emitir(&mut self, codigo: u32, escritor: &mut Escritor) {
+        if let Some(unidade) = self.a_criar.remove(&codigo) {
+            let (marca, bits) = if unidade < 256 { (0, 8) } else { (1, 16) };
+            escritor.bits(marca, self.largura);
+            escritor.bits(u32::from(unidade), bits);
+            self.contar();
+        } else {
+            escritor.bits(codigo, self.largura);
+        }
+        self.contar();
+    }
+
+    fn contar(&mut self) {
+        self.ate_alargar -= 1;
+        if self.ate_alargar == 0 {
+            self.ate_alargar = 1u64 << self.largura;
+            self.largura += 1;
+        }
+    }
 }
 
 /// O alfabeto do `compressToBase64`: o do base64 comum, mas cada letra vale seis bits do fluxo
@@ -254,6 +391,79 @@ mod tests {
         let longo = texto_longo();
         assert_eq!(longo.chars().count(), 1292);
         assert_eq!(descomprimir_base64(LONGO_B64).unwrap(), longo);
+    }
+
+    /// Os pares entrada/saída que a `lz-string` 1.5.0 do npm produziu
+    /// (`scripts/excalidraw/gerar-amostras-lz.mjs`): referência independente do nosso código.
+    fn referencia() -> Vec<(String, String, String)> {
+        let dados: serde_json::Value =
+            serde_json::from_str(amostra!("lz-referencia.json")).unwrap();
+        dados["amostras"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|a| {
+                let campo = |chave: &str| a[chave].as_str().unwrap().to_owned();
+                (campo("nome"), campo("entrada"), campo("saida"))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn lz_comprime_igual_a_referencia() {
+        let amostras = referencia();
+        assert!(amostras.len() >= 10);
+        assert!(
+            amostras
+                .iter()
+                .any(|(_, entrada, _)| entrada.len() >= 10 * 1024)
+        );
+        for (nome, entrada, saida) in &amostras {
+            assert_eq!(&comprimir_base64(entrada), saida, "{nome}");
+            assert_eq!(&descomprimir_base64(saida).unwrap(), entrada, "{nome}");
+        }
+        // Os vetores de leitura também são da mesma biblioteca.
+        for (texto, b64) in [OLA, PTBR, EMOJI, (JSON_PEQUENO, JSON_PEQUENO_B64)] {
+            assert_eq!(comprimir_base64(texto), b64, "{texto:?}");
+        }
+        assert_eq!(comprimir_base64(""), "Q===");
+        assert_eq!(comprimir_base64(&"a".repeat(300)), TRES_CENTOS_A);
+        assert_eq!(comprimir_base64(&texto_longo()), LONGO_B64);
+    }
+
+    #[test]
+    fn lz_ida_e_volta_com_emoji_e_acentos() {
+        for texto in [
+            "",
+            "a",
+            "ção ÀÉÎÕÜ",
+            "😀",
+            "👨‍👩‍👧‍👦 família 🇧🇷",
+            "漢字 한국어",
+            "\u{0}\u{ff}\u{100}\u{ffff}",
+        ] {
+            let comprimido = comprimir_base64(texto);
+            assert_eq!(comprimido.len() % 4, 0, "{texto:?}");
+            assert_eq!(
+                descomprimir_base64(&comprimido).unwrap(),
+                texto,
+                "{texto:?}"
+            );
+        }
+        // Muitos sorteios, com emoji no meio (pares substitutos).
+        let letras: Vec<char> = "abc {}\"\n\té漢😀ÿĀ".chars().collect();
+        let mut rng = fastrand::Rng::with_seed(0x1207);
+        for _ in 0..200 {
+            let texto: String = (0..rng.usize(0..400))
+                .map(|_| letras[rng.usize(0..letras.len())])
+                .collect();
+            let comprimido = comprimir_base64(&texto);
+            assert_eq!(
+                descomprimir_base64(&comprimido).unwrap(),
+                texto,
+                "{texto:?}"
+            );
+        }
     }
 
     #[test]

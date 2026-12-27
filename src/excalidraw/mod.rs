@@ -1,13 +1,13 @@
-//! Desenhos do Excalidraw (`.excalidraw.md` do plugin do Obsidian e `.excalidraw` puro), **só para
-//! ver** (plano `docs/bruno/EXCALIDRAW-PLANO.md`, fatias 9a a 9e). A leitura detecta o arquivo,
-//! parte o texto em pedaços com as faixas de bytes de cada um, descomprime o LZ-String e monta a
-//! cena em memória; `desenho` vira a cena em primitivas, `vista` pinta e `svg`/`exportar`
-//! exportam. **O documento nunca é gravado**: a única escrita é o SVG que o dono pede, num
-//! arquivo `.svg` escolhido por ele.
+//! Desenhos do Excalidraw (`.excalidraw.md` do plugin do Obsidian e `.excalidraw` puro), plano
+//! `docs/bruno/EXCALIDRAW-PLANO.md`. A leitura detecta o arquivo, parte o texto em pedaços com as
+//! faixas de bytes de cada um, descomprime o LZ-String e monta a cena em memória; `desenho` vira a
+//! cena em primitivas, `vista` pinta e `svg`/`exportar` exportam. `escrita` (fatia 9f) edita a
+//! cena e produz o texto novo do arquivo. **A tela ainda não grava o documento**: a única escrita
+//! em disco é o SVG que o dono pede, num arquivo `.svg` escolhido por ele.
 //!
 //! A régua é o arquivo do dono: o `original` nunca é alterado e o JSON de cada elemento fica
-//! guardado como veio (`bruto`), com as chaves na mesma ordem, para a escrita das fatias
-//! seguintes devolver ao Obsidian o que ele entregou.
+//! guardado como veio (`bruto`), com as chaves na mesma ordem, para a escrita devolver ao
+//! Obsidian o que ele entregou.
 
 /// O texto de uma amostra de `tests/fixtures/excalidraw/` (só nos testes). Os fins de linha das
 /// amostras são preservados pelo `.gitattributes` da pasta: o CRLF é parte do que se testa.
@@ -25,6 +25,7 @@ macro_rules! amostra {
 pub mod cena;
 pub mod desenho;
 pub mod envelope;
+pub mod escrita;
 /// Exportar o desenho para um arquivo escolhido pelo dono (diálogo do sistema): coisa de tela.
 #[cfg(feature = "desktop")]
 pub mod exportar;
@@ -37,7 +38,8 @@ pub mod vista;
 
 pub use cena::{Cena, Elemento, Geometria};
 pub use envelope::{Envelope, EstiloJson, Faixa, FimDeLinha, TipoBloco};
-pub use lz::descomprimir_base64;
+pub use escrita::{CaixaNova, CenaEditavel, ErroEscrita, TextoMedido, texto_novo};
+pub use lz::{comprimir_base64, descomprimir_base64};
 pub use secoes::{ArquivoEmbutido, TextoDaSecao, ler_arquivos, ler_links, ler_textos};
 
 use crate::vault::Vault;

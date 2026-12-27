@@ -397,6 +397,29 @@ pub fn t(english: &str) -> &str {
         // README paletas
         "Midnight Ice" => "Gelo da meia-noite",
         "Forest" => "Floresta",
+        // U27B G1
+        "Select whole table" => "Selecionar tabela inteira",
+        "Go to previous heading" => "Ir ao título anterior",
+        "Go to next heading" => "Ir ao título seguinte",
+        "There is no previous heading" => "Não há título anterior",
+        "There is no next heading" => "Não há título seguinte",
+        "When opening the vault" => "Ao abrir o cofre",
+        "What appears in front when a vault opens." => {
+            "O que aparece na frente quando um cofre abre."
+        }
+        "Restore the last session" => "Retomar a última sessão",
+        "Open a note" => "Abrir uma nota",
+        "Note to open" => "Nota a abrir",
+        "Path inside the vault, such as Folder/Note." => {
+            "Caminho dentro do cofre, como Pasta/Nota."
+        }
+        "The startup note was not found: {}" => "A nota de abertura não foi encontrada: {}",
+        "Updating links… {} of {}" => "Atualizando links… {} de {}",
+        "Updating links…" => "Atualizando links…",
+        "Wait: links are still being updated." => {
+            "Aguarde: os links ainda estão sendo atualizados."
+        }
+        "The rename was interrupted." => "O renomear foi interrompido.",
         other => other,
     }
 }

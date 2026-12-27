@@ -31,6 +31,8 @@ impl NotesApp {
             }
         };
         match self.capture.show(ctx, &label) {
+            // Durante um renomear nada é gravado: a janela fica aberta com o texto.
+            Some(Outcome::Save(text)) if self.refuse_while_renaming() => self.capture.keep(text),
             Some(Outcome::Save(text)) => {
                 self.capture.close();
                 self.save_capture(ctx, &text);
@@ -70,6 +72,9 @@ impl NotesApp {
         entry: &str,
         now: chrono::DateTime<chrono::FixedOffset>,
     ) -> Result<String, String> {
+        if self.renaming() {
+            return Err(t("Wait: links are still being updated.").to_owned());
+        }
         let target = self.capture_destination();
         let vault = self
             .vault

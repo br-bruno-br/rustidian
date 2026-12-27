@@ -434,6 +434,9 @@ impl NotesApp {
     /// Grava as notas marcadas. Cada uma passa pelo caminho protegido; a que mudou depois da
     /// prévia fica como está e vai para a lista das puladas.
     fn apply_replace(&mut self, ctx: &egui::Context, notes: Vec<NotePlan>) {
+        if self.refuse_while_renaming() {
+            return;
+        }
         let Some(root) = self.vault.as_ref().map(|vault| vault.root.clone()) else {
             return;
         };
@@ -463,6 +466,9 @@ impl NotesApp {
 
     /// "Desfazer" do aviso: devolve o texto de antes em cada nota, pelo mesmo caminho protegido.
     fn undo_replace(&mut self, ctx: &egui::Context) {
+        if self.refuse_while_renaming() {
+            return;
+        }
         let Some(undo) = self.replace.undo.take() else {
             return;
         };

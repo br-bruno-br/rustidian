@@ -23,6 +23,7 @@ pub struct Notes<'a> {
     pub vault: Option<&'a Vault>,
     tabs: [&'a mut [Tab]; 2],
     cards: &'a mut Vec<Tab>,
+    read_only: Option<&'a dyn Fn(&Path) -> bool>,
 }
 
 impl<'a> Notes<'a> {
@@ -36,7 +37,18 @@ impl<'a> Notes<'a> {
             vault,
             tabs: [before, after],
             cards,
+            read_only: None,
         }
+    }
+
+    /// Notas que o cartão só mostra: as que um renomear está reescrevendo (U27B G1).
+    pub fn with_read_only(mut self, read_only: &'a dyn Fn(&Path) -> bool) -> Self {
+        self.read_only = Some(read_only);
+        self
+    }
+
+    pub fn read_only(&self, path: &Path) -> bool {
+        self.read_only.is_some_and(|read_only| read_only(path))
     }
 
     fn holds(tab: &Tab, path: &Path) -> bool {
