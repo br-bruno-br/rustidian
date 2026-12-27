@@ -1408,7 +1408,7 @@ impl Edicao {
                 .margin(egui::Margin::ZERO)
                 .desired_rows(1)
                 .desired_width(largura)
-                .horizontal_align(alinhamento)
+                .align(egui::Align2([alinhamento, egui::Align::Min]))
                 .layouter(&mut diagramar)
                 .return_key(egui::KeyboardShortcut::new(Modifiers::SHIFT, Key::Enter)),
         );
