@@ -104,7 +104,7 @@ fn a_nota_de_abertura_fica_na_frente_e_a_que_nao_existe_avisa() {
             .app()
             .tabs
             .iter()
-            .any(|tab| tab.document.path == PathBuf::from("Second.md")),
+            .any(|tab| tab.document.path == std::path::Path::new("Second.md")),
         "a aba da sessão continua aberta"
     );
 
