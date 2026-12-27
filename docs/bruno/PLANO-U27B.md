@@ -87,7 +87,9 @@ Segue `docs/bruno/EXCALIDRAW-PLANO.md` (9f em diante) e os erros E1–E15 que n�
   - cor, traço, preenchimento e opacidade.
 - **G4e, extras:** laço, busca no desenho, minimapa, biblioteca de formas e link em elemento.
 
-**Trava de segurança:** até o dono mandar a amostra, **a gravação fica atrás de uma opção desligada**, "Editar desenhos (experimental)". Com a opção desligada, o desenho continua só para ver. A edição em memória, o desfazer e a exportação funcionam, mas Ctrl+S e o autosave não gravam o bloco.
+**Atualização (2026-12-27):** o dono não vai mandar amostra do Obsidian e pediu que montemos a nossa. A G4a cria `tests/fixtures/excalidraw/amostra-completa*.excalidraw.md` pela especificação, com as suposições listadas em `AMOSTRA.md`. Com a ida e volta verde nessa amostra, a gravação fica **ligada por padrão**. A segurança vem do histórico de versões (qualquer gravação ruim volta pelo histórico da nota) e da regra "sem mudança, não grava". A opção continua existindo para desligar.
+
+**Trava de segurança (texto original, substituído pela atualização acima):** até o dono mandar a amostra, **a gravação fica atrás de uma opção desligada**, "Editar desenhos (experimental)". Com a opção desligada, o desenho continua só para ver. A edição em memória, o desfazer e a exportação funcionam, mas Ctrl+S e o autosave não gravam o bloco.
 
 **Amostra pedida ao dono** (checklist do EXCALIDRAW-PLANO, seção 6):
 - um desenho feito no Obsidian com caixa com texto, texto solto, seta presa a duas caixas, traço de lápis, imagem colada, link num elemento e um elemento apagado;
