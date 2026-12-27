@@ -167,7 +167,11 @@ pub(crate) fn nome_de_desenho(caminho: &Path) -> bool {
 
 /// O desenho antigo, só JSON, sem frontmatter nem seções (termina em `.excalidraw`, não `.md`).
 pub(crate) fn nome_de_desenho_puro(caminho: &Path) -> bool {
-    crate::fold::name_ends_with(caminho, ".excalidraw")
+    caminho.file_name().is_some_and(|nome| {
+        nome.to_string_lossy()
+            .to_ascii_lowercase()
+            .ends_with(".excalidraw")
+    })
 }
 
 /// A faixa de bytes do corpo do frontmatter (entre a linha `---` de abertura, que tem de ser a
