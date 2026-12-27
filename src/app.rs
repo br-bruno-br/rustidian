@@ -1000,18 +1000,23 @@ impl NotesApp {
                         self.tarefas = Default::default();
                         self.page_preview.close();
                         self.closed_tabs.clear();
-                        self.always_update_links = rustidian::paths::read_obsidian::<
-                            serde_json::Value,
-                        >(
-                            &vault.root, "app.json"
+                        let app_json = rustidian::paths::read_obsidian::<serde_json::Value>(
+                            &vault.root,
+                            "app.json",
                         )
                         .unwrap_or_else(|error| {
                             self.error = Some(error);
                             Default::default()
-                        })
-                        .get("alwaysUpdateLinks")
-                        .and_then(|value| value.as_bool())
-                        .unwrap_or(false);
+                        });
+                        let flag = |name: &str| {
+                            app_json
+                                .get(name)
+                                .and_then(|value| value.as_bool())
+                                .unwrap_or(false)
+                        };
+                        self.always_update_links = flag("alwaysUpdateLinks");
+                        preview::set_strict_line_breaks(ctx, flag("strictLineBreaks"));
+                        rustidian::export::set_strict_line_breaks(flag("strictLineBreaks"));
                         self.workspace_manager.open = false;
                         self.recovery_manager = Default::default();
                         self.escritor = Default::default();

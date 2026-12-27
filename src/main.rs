@@ -6,6 +6,8 @@ mod canvas_library;
 mod canvas_notes;
 mod canvas_ui;
 mod code_ui;
+#[path = "dataview/ui.rs"]
+mod dataview_ui;
 mod diagrams;
 mod editor_ui;
 mod explorer_selection;
@@ -43,6 +45,7 @@ mod theme;
 mod title_ui;
 mod ui_probe;
 mod vault_manager;
+mod video_card;
 mod window;
 mod word_goal;
 mod workspace_ui;

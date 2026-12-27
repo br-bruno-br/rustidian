@@ -18,6 +18,8 @@ struct Inline {
     html: rustidian::inline_style::Style,
     link: Option<String>,
     math: Option<rustidian::math::Span>,
+    /// A quebra de linha simples mostrada como quebra: some no fim de um bloco.
+    soft: bool,
 }
 #[derive(Clone, Default)]
 struct Block {
@@ -42,6 +44,8 @@ struct Block {
     row: Vec<RowImage>,
     /// While parsing: this image joins the previous block's row.
     joins_row: bool,
+    /// Um `<iframe>` mostrado como cartão.
+    video: Option<crate::video_card::Video>,
 }
 #[derive(Clone, Default)]
 struct RowImage {
@@ -164,12 +168,33 @@ struct Parsed {
     source: String,
     blocks: Vec<Block>,
     fallback: bool,
+    /// `strictLineBreaks` do Obsidian com que o texto foi lido.
+    strict_breaks: bool,
+}
+
+fn strict_breaks_id() -> egui::Id {
+    egui::Id::unique("strict-line-breaks")
+}
+
+/// Guarda o `strictLineBreaks` do `.obsidian/app.json` do cofre aberto, para a Leitura.
+pub fn set_strict_line_breaks(ctx: &egui::Context, strict: bool) {
+    ctx.data_mut(|data| data.insert_temp(strict_breaks_id(), strict));
+}
+
+fn strict_line_breaks(ctx: &egui::Context) -> bool {
+    ctx.data(|data| data.get_temp::<bool>(strict_breaks_id()))
+        .unwrap_or(false)
 }
 
 impl Parsed {
     fn new(source: &str) -> Self {
+        Self::with_breaks(source, false)
+    }
+
+    fn with_breaks(source: &str, strict_breaks: bool) -> Self {
         let mut parsed = Self {
             source: source.into(),
+            strict_breaks,
             ..Self::default()
         };
         let mut marked = source.to_owned();
@@ -210,7 +235,14 @@ impl Parsed {
         let mut html_stack: Vec<(String, bool)> = Vec::new();
         // An image just ended in this paragraph, so a following one joins its row.
         let mut image_row = false;
+        // Um bloco de HTML com iframe é juntado antes de ser lido (a etiqueta pode ocupar várias
+        // linhas); e o texto entre `<iframe>` e `</iframe>` no meio de um parágrafo não aparece.
+        let mut frame_html: Option<String> = None;
+        let mut in_frame = false;
         let flush = |block: &mut Block, blocks: &mut Vec<Block>| {
+            while block.parts.last().is_some_and(|part| part.soft) {
+                block.parts.pop();
+            }
             if !block.parts.is_empty()
                 || block.rule
                 || block.image.is_some()
@@ -219,9 +251,23 @@ impl Parsed {
                 || block.math.is_some()
                 || block.table.is_some()
                 || block.callout.is_some()
+                || block.video.is_some()
             {
                 blocks.push(std::mem::take(block));
             }
+        };
+        // O cartão fica num bloco só dele, na mesma citação e no mesmo nível de lista.
+        let card = |block: &mut Block, blocks: &mut Vec<Block>, video| {
+            let (quote, list_depth) = (block.quote, block.list_depth);
+            flush(block, blocks);
+            blocks.push(Block {
+                video: Some(video),
+                quote,
+                list_depth,
+                ..Default::default()
+            });
+            block.quote = quote;
+            block.list_depth = list_depth;
         };
         for (event, range) in Parser::new_ext(
             source,
@@ -263,6 +309,60 @@ impl Parsed {
                 continue;
             }
             match event {
+                Event::Start(Tag::HtmlBlock)
+                    if crate::video_card::has_frame(&source[range.clone()]) =>
+                {
+                    frame_html = Some(String::new());
+                }
+                Event::Html(html) if frame_html.is_some() => {
+                    if let Some(buffer) = &mut frame_html {
+                        buffer.push_str(&html);
+                    }
+                }
+                Event::End(TagEnd::HtmlBlock) if frame_html.is_some() => {
+                    let html = frame_html.take().unwrap_or_default();
+                    let Some(pieces) = crate::video_card::html_block(&html) else {
+                        parsed.fallback = true;
+                        continue;
+                    };
+                    for piece in pieces {
+                        match piece {
+                            crate::video_card::Piece::Video(video) => {
+                                card(&mut block, &mut parsed.blocks, video);
+                            }
+                            crate::video_card::Piece::Text(text) => {
+                                block.parts.push(Inline {
+                                    text,
+                                    ..style.clone()
+                                });
+                                flush(&mut block, &mut parsed.blocks);
+                            }
+                        }
+                    }
+                    flush(&mut block, &mut parsed.blocks);
+                    image_row = false;
+                }
+                Event::InlineHtml(tag) if crate::video_card::inline_frame(&tag).is_some() => {
+                    let Some(video) = crate::video_card::inline_frame(&tag) else {
+                        continue;
+                    };
+                    in_frame = !tag.trim_end().ends_with("/>");
+                    if block.table.is_some() || block.heading > 0 {
+                        // Numa célula ou num título não cabe o cartão: fica o link.
+                        block.parts.push(Inline {
+                            text: video.title,
+                            link: Some(video.url),
+                            ..style.clone()
+                        });
+                    } else {
+                        card(&mut block, &mut parsed.blocks, video);
+                    }
+                    image_row = false;
+                }
+                Event::InlineHtml(tag) if in_frame && crate::video_card::closes_frame(&tag) => {
+                    in_frame = false;
+                }
+                Event::Text(_) | Event::SoftBreak | Event::InlineHtml(_) if in_frame => {}
                 Event::TaskListMarker(checked) => {
                     block.task = Some((task_count, checked));
                     task_count += 1;
@@ -432,10 +532,20 @@ impl Parsed {
                     code: true,
                     ..style.clone()
                 }),
-                Event::SoftBreak => block.parts.push(Inline {
-                    text: " ".into(),
-                    ..style.clone()
-                }),
+                Event::SoftBreak => {
+                    // A quebra simples aparece, como no Obsidian. Fica um espaço com
+                    // `strictLineBreaks`, num título, no texto alternativo de uma imagem e no
+                    // começo de um bloco (depois de uma imagem ou fórmula).
+                    let breaks = !strict_breaks
+                        && block.heading == 0
+                        && block.image.is_none()
+                        && block.parts.iter().any(|part| !part.text.trim().is_empty());
+                    block.parts.push(Inline {
+                        text: if breaks { "\n" } else { " " }.into(),
+                        soft: breaks,
+                        ..style.clone()
+                    });
+                }
                 Event::HardBreak => block.parts.push(Inline {
                     text: "\n".into(),
                     ..style.clone()
@@ -451,6 +561,7 @@ impl Parsed {
                 Event::End(TagEnd::Paragraph | TagEnd::Heading(_) | TagEnd::Item) => {
                     flush(&mut block, &mut parsed.blocks);
                     image_row = false;
+                    in_frame = false;
                 }
                 Event::End(TagEnd::HtmlBlock) => {
                     flush(&mut block, &mut parsed.blocks);
@@ -568,6 +679,7 @@ impl Parsed {
                 }
                 Event::End(TagEnd::TableCell) => {
                     table_row.push(std::mem::take(&mut block.parts));
+                    in_frame = false;
                 }
                 Event::End(TagEnd::TableHead | TagEnd::TableRow) => {
                     if let Some(table) = &mut block.table {
@@ -873,14 +985,16 @@ fn render(
         })
     });
     let id = ui.scope_id().with("reading-blocks");
+    let strict_breaks = strict_line_breaks(ui.ctx());
     let parsed = ui.ctx().data_mut(|data| {
         let previous = data.get_temp::<Arc<Parsed>>(id);
         if let Some(previous) = previous
             && previous.source == markdown
+            && previous.strict_breaks == strict_breaks
         {
             return previous;
         }
-        let parsed = Arc::new(Parsed::new(&markdown));
+        let parsed = Arc::new(Parsed::with_breaks(&markdown, strict_breaks));
         data.insert_temp(id, parsed.clone());
         parsed
     });
@@ -1078,6 +1192,11 @@ fn plain_text(blocks: &[Block]) -> String {
                 }
             } else if let Some(code) = &block.code {
                 lines.push(code.body.trim_end_matches('\n').to_owned());
+            } else if let Some(video) = &block.video {
+                lines.push(video.title.clone());
+                if video.title != video.url {
+                    lines.push(video.url.clone());
+                }
             } else if block.image.is_none() && !block.rule {
                 lines.push(text(block.parts.as_slice()));
             }
@@ -1285,6 +1404,42 @@ fn show_blocks(
             ui.add_space(16.0);
             continue;
         }
+        if let Some(video) = &block.video {
+            let response = egui::Frame::NONE
+                .inner_margin(egui::Margin {
+                    left: if block.quote { 26 } else { 0 }
+                        + if block.list_depth > 0 {
+                            (20.0 + 31.5 * block.list_depth.saturating_sub(1) as f32) as i8
+                        } else {
+                            0
+                        },
+                    ..Default::default()
+                })
+                .show(ui, |ui| {
+                    let (response, open) = ui
+                        .push_id(("reading-video", index), |ui| {
+                            crate::video_card::show(ui, video)
+                        })
+                        .inner;
+                    if open {
+                        clicked = Some(video.url.clone());
+                    }
+                    response
+                })
+                .inner;
+            crate::ui_probe::record(ui.ctx(), format!("reading-block:{index}"), response.rect);
+            if block.quote {
+                ui.painter().line_segment(
+                    [
+                        response.rect.left_top() - egui::vec2(25.0, 0.0),
+                        response.rect.left_bottom() - egui::vec2(25.0, 0.0),
+                    ],
+                    egui::Stroke::new(2.0, crate::theme::interactive(ui)),
+                );
+            }
+            ui.add_space(16.0);
+            continue;
+        }
         if let Some(code) = &block.code {
             if index == 0 || blocks[index - 1].heading > 0 {
                 ui.add_space(2.0);
@@ -1309,6 +1464,21 @@ fn show_blocks(
                         // Só na Leitura e com o cofre carregado; sem isso, bloco de código comum.
                         let (response, link) =
                             crate::query_ui::show(ui, vault, from, &search, ordinal);
+                        if link.is_some() {
+                            clicked = link;
+                        }
+                        response
+                    } else if let Some(vault) =
+                        vault.filter(|_| crate::dataview_ui::handles(&code.language, &code.body))
+                    {
+                        let (response, link) = crate::dataview_ui::show(
+                            ui,
+                            vault,
+                            from,
+                            &code.language,
+                            &code.body,
+                            ordinal,
+                        );
                         if link.is_some() {
                             clicked = link;
                         }
@@ -1434,7 +1604,9 @@ fn show_blocks(
                 format.color = ui.visuals().weak_text_color();
                 format.strikethrough = egui::Stroke::new(1.0, format.color);
             }
-            let leading = if part_index == 0 && block.list_depth > 0 && block.task.is_none() {
+            // A linha seguinte de um item de lista acompanha o recuo da primeira.
+            let starts_line = part_index == 0 || block.parts[part_index - 1].soft;
+            let leading = if starts_line && block.list_depth > 0 && block.task.is_none() {
                 20.0 + 31.5 * block.list_depth.saturating_sub(1) as f32
             } else {
                 0.0
@@ -2490,6 +2662,110 @@ mod tests {
         assert_eq!(
             links,
             vec![("rust-note-0".into(), "Folder/Note|Read this".into())]
+        );
+    }
+
+    fn joined(block: &super::Block) -> String {
+        block.parts.iter().map(|part| part.text.as_str()).collect()
+    }
+
+    #[test]
+    fn a_quebra_de_linha_simples_vira_quebra_salvo_strict_line_breaks() {
+        let source = "um\ndois\n\n- item\n  segue\n\n> citado\n> outra\n";
+        let loose = Parsed::new(source);
+        assert_eq!(joined(&loose.blocks[0]), "um\ndois");
+        assert_eq!(joined(&loose.blocks[1]), "\u{2022}  item\nsegue");
+        assert_eq!(joined(&loose.blocks[2]), "citado\noutra");
+        let strict = Parsed::with_breaks(source, true);
+        assert_eq!(joined(&strict.blocks[0]), "um dois");
+        assert_eq!(joined(&strict.blocks[1]), "\u{2022}  item segue");
+        assert_eq!(joined(&strict.blocks[2]), "citado outra");
+    }
+
+    #[test]
+    fn a_quebra_antes_de_uma_imagem_nao_deixa_linha_vazia() {
+        let parsed = Parsed::new("texto\n![a](x.png)\nlegenda\n");
+        assert_eq!(joined(&parsed.blocks[0]), "texto");
+        assert_eq!(parsed.blocks[1].image.as_deref(), Some("x.png"));
+        assert_eq!(joined(&parsed.blocks[2]), " legenda");
+    }
+
+    #[test]
+    fn iframe_vira_cartao_sem_cair_no_renderizador_reserva() {
+        let source = "Antes\n\n<iframe width=\"560\" height=\"315\"\n  src=\"https://www.youtube.com/embed/dQw4w9WgXcQ\" title=\"Aula\"></iframe>\n\nDepois com <iframe src=\"https://exemplo.invalido/v\">nada</iframe> no meio.\n\n> <iframe src=\"https://youtu.be/dQw4w9WgXcQ\"></iframe>\n\n| a |\n|---|\n| <iframe src=\"https://exemplo.invalido/t\"></iframe> |\n";
+        let parsed = Parsed::new(source);
+        assert!(!parsed.fallback);
+        let videos: Vec<_> = parsed
+            .blocks
+            .iter()
+            .filter_map(|block| block.video.as_ref())
+            .collect();
+        assert_eq!(videos.len(), 3);
+        assert_eq!(videos[0].title, "Aula");
+        assert_eq!(videos[0].url, "https://www.youtube.com/watch?v=dQw4w9WgXcQ");
+        assert_eq!(videos[1].url, "https://exemplo.invalido/v");
+        assert!(parsed.blocks.iter().all(|block| !joined(block).contains("nada")));
+        let table = parsed
+            .blocks
+            .iter()
+            .find_map(|block| block.table.as_ref())
+            .unwrap();
+        assert_eq!(
+            table.rows[1][0][0].link.as_deref(),
+            Some("https://exemplo.invalido/t")
+        );
+        // Um link solto continua link; um iframe sem endereço web segue a rota de antes.
+        let link = Parsed::new("https://youtu.be/dQw4w9WgXcQ\n");
+        assert!(link.blocks.iter().all(|block| block.video.is_none()));
+        assert!(Parsed::new("<iframe src=\"local.html\"></iframe>\n").fallback);
+    }
+
+    #[test]
+    fn clicar_no_titulo_do_cartao_pede_o_endereco_do_video() {
+        let ctx = egui::Context::default();
+        crate::theme::install_fonts(&ctx);
+        egui_extras::install_image_loaders(&ctx);
+        let mut document = rustidian::vault::Document::new("nota.md".into());
+        document.text =
+            "<iframe src=\"https://www.youtube.com/embed/dQw4w9WgXcQ\" title=\"Aula\"></iframe>\n"
+                .into();
+        let mut tab = rustidian::tab::Tab::new(document);
+        let mut cache = egui_commonmark::CommonMarkCache::default();
+        let mut frame = |events: Vec<egui::Event>| {
+            let mut follow = None;
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(900.0, 700.0),
+                )),
+                events,
+                ..Default::default()
+            };
+            let output = ctx.run_ui(input, |ui| {
+                follow = super::show(ui, &mut cache, &mut tab, None, None);
+            });
+            let title = output.shapes.iter().find_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) if text.galley.job.text == "Aula" => {
+                    Some(text.galley.rect.translate(text.pos.to_vec2()).center())
+                }
+                _ => None,
+            });
+            output.drop_without_applying_deltas();
+            (follow, title)
+        };
+        frame(Vec::new());
+        let at = frame(Vec::new()).1.expect("o título do cartão");
+        let button = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(vec![egui::Event::PointerMoved(at), button(true)]);
+        let follow = frame(vec![button(false)]).0;
+        assert_eq!(
+            follow.as_deref(),
+            Some("https://www.youtube.com/watch?v=dQw4w9WgXcQ")
         );
     }
 

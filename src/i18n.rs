@@ -310,6 +310,24 @@ pub fn t(english: &str) -> &str {
         "Type a new path inside this vault. If links are affected, you choose whether to update them." => {
             "Digite um novo caminho dentro deste cofre. Se houver links afetados, você decide se eles serão atualizados."
         }
+        // UPSTREAM-27 F-D
+        "Dataview unsupported" => "Consulta Dataview não suportada",
+        "Dataview no results" => "Nenhum resultado",
+        "Dataview file column" => "Arquivo",
+        "dataview: too long" => "a consulta é grande demais",
+        "dataview: too deep" => "parênteses demais uns dentro dos outros",
+        "dataview: only TABLE" => "só `TABLE` é suportado",
+        "dataview: command" => "comando não suportado",
+        "dataview: function" => "função não suportada",
+        "dataview: field" => "campo não suportado",
+        "dataview: symbol" => "símbolo não suportado",
+        "dataview: number" => "número não suportado",
+        "dataview: expected" => "faltou",
+        "dataview: unterminated" => "texto entre aspas ou link sem fim",
+        "dataview: end" => "a consulta acabou antes da hora",
+        "dataview: source" => "`FROM` aceita só \"pasta\" ou [[nota]], unidas por `OR`",
+        "dataview: no columns" => "`WITHOUT ID` precisa de pelo menos uma coluna",
+        "dataview: too many columns" => "colunas demais; o máximo é",
         other => other,
     }
 }
