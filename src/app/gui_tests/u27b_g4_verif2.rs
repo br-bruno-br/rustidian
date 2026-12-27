@@ -124,7 +124,7 @@ fn cena_de(texto: &str) -> Cena {
 }
 
 /// Os elementos vivos sem os carimbos, mais as seções: o que o usuário enxerga.
-fn conteudo(texto: &str) -> (Vec<Value>, Vec<(String, String)>, Vec<(String, String)>) {
+fn conteudo(texto: &str) -> Foto {
     let cena = cena_de(texto);
     let elementos = cena
         .elementos
