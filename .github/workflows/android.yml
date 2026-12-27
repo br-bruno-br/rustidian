@@ -1,0 +1,48 @@
+name: Android
+
+# O app Android (android/) fica fora do workspace e não entrava em nenhum CI. Este roda os
+# testes dele (sem renderer) e confere que compila com cada renderer: `desktop` e `mobile`.
+# Cada um dá um nome diferente ao mesmo crate do Dioxus, e um erro que só aparece em um dos
+# dois passava despercebido. Aqui o `mobile` compila para a máquina do CI, não para o
+# celular: confere o código, não o APK.
+
+on:
+  push:
+    paths: ['android/**', 'crates/nota-sync/**', 'crates/nota-cripto/**', '.github/workflows/android.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      CARGO_TERM_COLOR: always
+    defaults:
+      run:
+        working-directory: android
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install declared Rust toolchain
+        run: rustup toolchain install 1.95.0 --profile minimal --component rustfmt
+      - name: Bibliotecas da WebView (renderer desktop/mobile no Linux)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libxdo-dev libsoup-3.0-dev
+      - name: Restore the Rust build cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        env:
+          RUSTUP_TOOLCHAIN: '1.95.0'
+        with:
+          workspaces: android
+          cache-on-failure: true
+      - name: Formatação
+        run: cargo +1.95.0 fmt --check
+      - name: Testes (sem renderer)
+        run: cargo +1.95.0 test --locked
+      - name: Compila com o renderer mobile
+        run: cargo +1.95.0 check --locked --features mobile
+      - name: Compila com o renderer desktop
+        run: cargo +1.95.0 check --locked --features desktop

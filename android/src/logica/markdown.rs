@@ -370,7 +370,7 @@ impl<'a> Renderizador<'a> {
                     img.alt.trim()
                 };
                 self.saida.push_str(&format!(
-                    "<div class=\"audio\"><audio controls preload=\"metadata\" src=\"{}\"></audio><span class=\"audio-nome\">{}</span></div>",
+                    "<span class=\"audio\"><audio controls preload=\"metadata\" src=\"{}\"></audio><span class=\"audio-nome\">{}</span></span>",
                     escapar(&url),
                     escapar(texto)
                 ));
@@ -1076,7 +1076,7 @@ mod testes {
         let p = md("![[voz.webm]]");
         assert!(
             p.html.contains(
-                "<div class=\"audio\"><audio controls preload=\"metadata\" src=\"/cofre-audio/voz.webm\"></audio><span class=\"audio-nome\">voz.webm</span></div>"
+                "<span class=\"audio\"><audio controls preload=\"metadata\" src=\"/cofre-audio/voz.webm\"></audio><span class=\"audio-nome\">voz.webm</span></span>"
             ),
             "{}",
             p.html

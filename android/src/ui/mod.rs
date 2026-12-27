@@ -21,10 +21,13 @@ pub const CSS: &str = include_str!("../estilo.css");
 /// responde com `Range` (ver `logica::midia`). Só existe onde há renderer.
 #[cfg(any(feature = "desktop", feature = "mobile"))]
 fn servir_audio_do_cofre(raiz: std::path::PathBuf) {
+    // `dioxus::mobile` é o mesmo crate que `dioxus::desktop`, mas só um dos dois nomes
+    // existe em cada build: o código abaixo usa sempre `renderer`.
     #[cfg(feature = "desktop")]
-    use dioxus::desktop::use_asset_handler;
+    use dioxus::desktop as renderer;
     #[cfg(all(feature = "mobile", not(feature = "desktop")))]
-    use dioxus::mobile::use_asset_handler;
+    use dioxus::mobile as renderer;
+    use renderer::use_asset_handler;
 
     use crate::logica::midia;
 
@@ -45,7 +48,7 @@ fn servir_audio_do_cofre(raiz: std::path::PathBuf) {
         // Disco fora da thread da interface (o `responder` pode ser usado de outra thread).
         std::thread::spawn(move || {
             let r = midia::servir(&raiz, &caminho, faixa.as_deref());
-            let mut b = dioxus::desktop::wry::http::Response::builder().status(r.status);
+            let mut b = renderer::wry::http::Response::builder().status(r.status);
             for (nome, valor) in &r.cabecalhos {
                 b = b.header(*nome, valor.as_str());
             }
