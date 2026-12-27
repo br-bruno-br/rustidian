@@ -185,6 +185,14 @@ fn main() -> eframe::Result {
         }
         return Ok(());
     }
+    // `rustidian://…` (o registro opcional do protocolo) não é um arquivo: o cofre de sempre
+    // abre, e o link é seguido dentro dele.
+    let uri = first
+        .as_deref()
+        .and_then(std::ffi::OsStr::to_str)
+        .filter(|argument| rustidian::uri::is_rustidian_uri(argument))
+        .map(str::to_owned);
+    let first = if uri.is_some() { None } else { first };
     // Set once the window exists; launches handed over before then wait in
     // the queue for its first pass.
     #[cfg(unix)]
@@ -194,7 +202,13 @@ fn main() -> eframe::Result {
         let requested = first
             .as_ref()
             .map(|input| std::path::absolute(input).unwrap_or_else(|_| PathBuf::from(input)));
-        match instance::launch(requested.as_deref()) {
+        // O repasse à janela aberta só leva caminhos; um link abre a sua própria janela.
+        let launch = if uri.is_some() {
+            instance::Launch::Alone
+        } else {
+            instance::launch(requested.as_deref())
+        };
+        match launch {
             instance::Launch::HandedOff => return Ok(()),
             instance::Launch::Serve(instance) => {
                 let ui_context = ui_context.clone();
@@ -265,8 +279,8 @@ fn main() -> eframe::Result {
             window::close_on_signals(cc.egui_ctx.clone());
             #[cfg(unix)]
             let _ = ui_context.set(cc.egui_ctx.clone());
-            #[cfg_attr(not(unix), allow(unused_mut))]
             let mut app = app::NotesApp::new(cc, &root, started, startup_document);
+            app.startup_uri = uri;
             #[cfg(unix)]
             {
                 app.launches = launches;

@@ -359,6 +359,23 @@ pub fn t(english: &str) -> &str {
             "Há um atalho ou link no caminho; nada foi colado."
         }
         "The copy failed" => "Não foi possível copiar",
+        // UPSTREAM-27 F-A
+        "Close the tab «{}»?" => "Fechar a aba «{}»?",
+        "Confirm closing the tab" => "Fechar",
+        "Cancel closing the tab" => "Cancelar",
+        "Only obsidian://open and rustidian://open links are supported." => {
+            "Só os links obsidian://open e rustidian://open são aceitos."
+        }
+        "This link does not name a file." => "Este link não diz qual arquivo abrir.",
+        "This link points outside the vault." => "Este link aponta para fora do cofre.",
+        "This link has invalid encoding." => "Este link está com a codificação inválida.",
+        "This link is for the vault «{}», which is not the open one." => {
+            "Este link é do cofre «{}», que não é o aberto. Abra esse cofre e clique de novo."
+        }
+        "This link names a file that is not in the open vault: {}" => {
+            "O arquivo deste link não existe no cofre aberto: {}"
+        }
+        "Open a vault first." => "Abra um cofre primeiro.",
         other => other,
     }
 }

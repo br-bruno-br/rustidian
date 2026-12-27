@@ -83,6 +83,8 @@ enum Pending {
     OpenVault(PathBuf, Option<PathBuf>),
     LoadWorkspace(String),
     RestoreSnapshot(Box<crate::recovery_ui::Restore>),
+    /// Botão do meio numa aba (painel, id): "Fechar a aba «nome»?" antes de fechar.
+    CloseTabByMiddle(usize, u64),
 }
 
 struct DraggedTab(u64);
@@ -227,6 +229,8 @@ pub struct NotesApp {
     perf_tab: Option<u64>,
     loading_root: Option<PathBuf>,
     startup_document: Option<PathBuf>,
+    /// Um `rustidian://…` recebido na linha de comando, seguido depois que o cofre carrega.
+    pub(crate) startup_uri: Option<String>,
     find: crate::editor_ui::Find,
     editor: crate::editor_ui::Editor,
     title: crate::title_ui::Title,
@@ -382,6 +386,7 @@ impl NotesApp {
             perf_tab: None,
             loading_root: None,
             startup_document,
+            startup_uri: None,
             find: Default::default(),
             editor: Default::default(),
             title: Default::default(),
@@ -1054,6 +1059,8 @@ impl NotesApp {
                             });
                         self.editor_preferences = Default::default();
                         self.autosave_enabled = true;
+                        // Cada cofre pergunta de novo até a sessão dele dizer o contrário.
+                        self.confirm_trash = true;
                         ctx.set_zoom_factor(1.0);
                         crate::file_tree::clear_clipboard(ctx);
                         self.show_bookmarks = false;
@@ -1107,6 +1114,9 @@ impl NotesApp {
                         }
                         if let Some(path) = self.startup_document.take() {
                             self.open_note_at(&path, true);
+                        }
+                        if let Some(uri) = self.startup_uri.take() {
+                            self.open_app_uri(&uri, true);
                         }
                     } else {
                         // The new index starts without guests: those with a tab open stay.
@@ -1199,6 +1209,7 @@ impl NotesApp {
                         .extend(self.recovery_index_paths.drain());
                     self.loading_root = None;
                     self.startup_document = None;
+                    self.startup_uri = None;
                     if self.vault_manager.open {
                         self.vault_manager.show_error(error.clone());
                     }
@@ -1566,6 +1577,14 @@ impl NotesApp {
             self.focus_editor();
             return;
         }
+        // Uma nota já aberta mostra a aba dela, nunca uma cópia do texto em outra aba. A aba
+        // atual não muda de nota, então também não precisa ser gravada antes.
+        if let Some(index) = self.tabs.iter().position(|t| t.document.path == path) {
+            self.active = index;
+            self.tabs[index].show_document();
+            self.focus_editor();
+            return;
+        }
         if !new_tab
             && self
                 .tabs
@@ -1575,22 +1594,10 @@ impl NotesApp {
         {
             return;
         }
-        if new_tab && let Some(index) = self.tabs.iter().position(|t| t.document.path == path) {
-            self.active = index;
-            self.tabs[index].show_document();
-            self.focus_editor();
-            return;
-        }
         let Some(vault) = &self.vault else {
             return;
         };
-        let document = self
-            .tabs
-            .iter()
-            .find(|tab| tab.document.path == path)
-            .map(|tab| Ok(tab.document.clone()))
-            .unwrap_or_else(|| vault.open_document(path));
-        match document {
+        match vault.open_document(path) {
             Ok(document) => {
                 if new_tab || self.tabs.is_empty() {
                     let mut tab = Tab::new(document);
@@ -1660,6 +1667,16 @@ impl NotesApp {
 
     fn follow_link_from(&mut self, from: &Path, target: &str) {
         self.page_preview.close();
+        if rustidian::uri::is_app_uri(target) {
+            self.open_app_uri(target, false);
+            return;
+        }
+        // `C:\…` não é esquema de URL: um arquivo do cofre abre como nota; o de fora segue como
+        // qualquer endereço, abaixo.
+        if let Some((path, heading)) = self.note_at_drive_path(target) {
+            self.open_linked_file(&path, heading.as_deref(), false);
+            return;
+        }
         let uri = target.split_once(':').is_some_and(|(scheme, _)| {
             let mut characters = scheme.chars();
             characters
@@ -1764,6 +1781,143 @@ impl NotesApp {
             }
             Some(Err(error)) => self.error = Some(error),
             None => {}
+        }
+    }
+
+    /// O caminho no cofre do arquivo que um endereço absoluto nomeia. O de fora do cofre nem é
+    /// consultado no disco, e um atalho que saia do cofre não passa.
+    fn vault_file_at(&self, address: &str) -> Option<PathBuf> {
+        let root = &self.vault.as_ref()?.root;
+        let real_root = root.canonicalize().ok()?;
+        let relative = rustidian::uri::inside(root, address)
+            .or_else(|| rustidian::uri::inside(&real_root, address))?;
+        // O nome como está no disco (maiúsculas inclusive).
+        let file = real_root.join(relative).canonicalize().ok()?;
+        if !file.is_file() {
+            return None;
+        }
+        file.strip_prefix(&real_root).ok().map(Path::to_owned)
+    }
+
+    /// A nota (ou imagem do cofre) que um link com letra de unidade nomeia, e o título pedido.
+    fn note_at_drive_path(&self, target: &str) -> Option<(PathBuf, Option<String>)> {
+        let target = target.split('|').next()?.trim();
+        let decoded = rustidian::paths::decode(target);
+        [Some(target), decoded.as_deref()]
+            .into_iter()
+            .flatten()
+            .filter(|text| rustidian::uri::is_drive_path(text))
+            .find_map(|text| {
+                let (file, heading) = rustidian::uri::split_heading(text);
+                let path = self.vault_file_at(file)?;
+                let known = rustidian::vault::is_text_document(&path)
+                    || self
+                        .vault
+                        .as_ref()
+                        .is_some_and(|vault| vault.attachments.contains(&path));
+                let heading = heading.map(|heading| {
+                    rustidian::paths::decode(heading).unwrap_or_else(|| heading.to_owned())
+                });
+                known.then_some((path, heading))
+            })
+    }
+
+    /// Abre um arquivo do cofre pedido por um link, na aba ou no painel que o gesto pede.
+    /// `at_start`: o link veio da linha de comando e não troca a aba que a sessão restaurou.
+    fn open_linked_file(&mut self, path: &Path, heading: Option<&str>, at_start: bool) {
+        let other_pane = !at_start
+            && (self.split_gesture
+                || self
+                    .ctx
+                    .input(|input| input.modifiers.command && input.modifiers.alt));
+        let new_tab = at_start
+            || other_pane
+            || self.new_tab_gesture
+            || self.ctx.input(|input| {
+                input.modifiers.command || input.pointer.button_clicked(egui::PointerButton::Middle)
+            });
+        if other_pane {
+            self.open_note_in_other_pane(path, rustidian::panes::Orientation::Side);
+        } else {
+            self.open_note_at(path, new_tab);
+        }
+        if let Some(heading) = heading
+            && self
+                .tabs
+                .get(self.active)
+                .is_some_and(|tab| tab.document.path == path)
+        {
+            self.jump_to_anchor(heading);
+        }
+    }
+
+    /// `obsidian://open?…` e `rustidian://open?…` abrem aqui dentro: só abrem, nunca criam, e
+    /// nunca saem do cofre aberto.
+    fn open_app_uri(&mut self, uri: &str, at_start: bool) {
+        use rustidian::i18n::t;
+        use rustidian::uri::Target;
+        let request = match rustidian::uri::parse(uri) {
+            Ok(request) => request,
+            Err(problem) => {
+                self.error = Some(t(problem.message_key()).to_owned());
+                return;
+            }
+        };
+        let Some(vault) = &self.vault else {
+            self.error = Some(t("Open a vault first.").to_owned());
+            return;
+        };
+        let open_name = vault
+            .root
+            .file_name()
+            .map(|name| name.to_string_lossy().to_lowercase())
+            .unwrap_or_default();
+        let other_vault = request
+            .vault
+            .as_deref()
+            .filter(|name| name.to_lowercase() != open_name);
+        let (asked, found) = match &request.target {
+            // Um caminho absoluto já diz onde está; o nome do cofre não conta.
+            Some(Target::Path(address)) => (address.as_str(), self.vault_file_at(address)),
+            Some(Target::File(name)) if other_vault.is_none() => {
+                // O caminho como o cofre o guarda (no Windows, com `\`).
+                let exact = |path: PathBuf| {
+                    vault.note(&path).map(|note| note.path.clone()).or_else(|| {
+                        vault
+                            .attachments
+                            .iter()
+                            .find(|known| **known == path)
+                            .cloned()
+                    })
+                };
+                let found = exact(PathBuf::from(name))
+                    .or_else(|| exact(PathBuf::from(format!("{name}.md"))))
+                    // `resolve_destination` corta em `#` e `|`: com eles, só o nome exato.
+                    .or_else(|| {
+                        (!name.contains(['#', '|']))
+                            .then(|| vault.resolve_destination(Path::new(""), name))
+                            .flatten()
+                    });
+                (name.as_str(), found)
+            }
+            _ => {
+                if let Some(other) = other_vault {
+                    self.error = Some(
+                        t("This link is for the vault «{}», which is not the open one.")
+                            .replace("{}", other),
+                    );
+                }
+                return;
+            }
+        };
+        match found {
+            Some(path) => self.open_linked_file(&path, request.heading.as_deref(), at_start),
+            None => {
+                self.error = Some(
+                    t("This link names a file that is not in the open vault: {}")
+                        .replace("{}", asked),
+                );
+            }
         }
     }
 
@@ -1962,7 +2116,46 @@ impl NotesApp {
             tab.edited_at = None;
         }
         tab.autosave_failed = false;
+        self.refresh_clean_copies(index);
         self.after_note_saved();
+    }
+
+    /// Depois de gravar, as outras abas LIMPAS da mesma nota passam a mostrar o que foi gravado.
+    /// Uma aba com edição pendente nunca é tocada.
+    fn refresh_clean_copies(&mut self, saved: usize) {
+        let source = &self.tabs[saved].document;
+        if source.is_blank() || source.is_image() {
+            return;
+        }
+        let copies: Vec<usize> = (0..self.tabs.len())
+            .filter(|&index| {
+                let other = &self.tabs[index].document;
+                index != saved
+                    && other.path == source.path
+                    && !other.dirty()
+                    && other.saved_text() != source.saved_text()
+            })
+            .collect();
+        if copies.is_empty() {
+            return;
+        }
+        // Se já se digitou mais na aba que gravou, o que foi para o disco é lido de lá.
+        let written = if source.dirty() {
+            let Some(Ok(document)) = self
+                .vault
+                .as_ref()
+                .map(|vault| vault.open_document(&source.path))
+            else {
+                return;
+            };
+            document
+        } else {
+            source.clone()
+        };
+        for index in copies {
+            self.tabs[index].replace(written.clone());
+        }
+        self.cache = CommonMarkCache::default();
     }
 
     /// Há um diálogo na tela que pode estar mostrando o erro da ação que a pessoa pediu.
@@ -2416,6 +2609,67 @@ impl NotesApp {
             }
             Pending::LoadWorkspace(name) => self.load_workspace(&name),
             Pending::RestoreSnapshot(request) => self.restore_snapshot(*request),
+            Pending::CloseTabByMiddle(pane, id) => {
+                if let Some(index) = self.tabs.iter().position(|tab| tab.id() == id) {
+                    self.request_close_tab_in_pane(pane, index);
+                }
+            }
+        }
+    }
+
+    /// A pergunta do botão do meio, no molde de "Sair do Rustidian?": Fechar ou Enter segue a
+    /// mesma rota do × (grava, ou pergunta o que fazer com a edição); Cancelar, Esc ou um clique
+    /// fora deixam a aba como está.
+    fn middle_close_dialog(&mut self, ctx: &egui::Context, pane: usize, id: u64) {
+        use rustidian::i18n::t;
+        let Some(title) = self.tabs.iter().find(|tab| tab.id() == id).map(Tab::title) else {
+            self.pending = None;
+            return;
+        };
+        let mut answer = None;
+        let response = egui::Modal::new(egui::Id::unique("middle-close-tab"))
+            .frame(theme::dialog_frame(ctx))
+            .show(ctx, |ui| {
+                theme::dialog_style(ui);
+                ui.set_width(440.0);
+                ui.heading(t("Close the tab «{}»?").replace("{}", &title));
+                ui.add_space(theme::space::L);
+                ui.horizontal(|ui| {
+                    let close = ui.button(t("Confirm closing the tab"));
+                    crate::ui_probe::record(ctx, "middle-close-confirm", close.rect);
+                    let cancel = ui.button(t("Cancel closing the tab"));
+                    crate::ui_probe::record(ctx, "middle-close-cancel", cancel.rect);
+                    // As teclas respondem à pergunta; o texto atrás dela não as recebe.
+                    ui.memory_mut(|memory| {
+                        if let Some(focused) = memory.focused()
+                            && focused != close.id
+                            && focused != cancel.id
+                        {
+                            memory.surrender_focus(focused);
+                        }
+                    });
+                    if cancel.clicked() {
+                        answer = Some(false);
+                    } else if close.clicked()
+                        || ui
+                            .input_mut(|input| input.consume_key(egui::Modifiers::NONE, Key::Enter))
+                    {
+                        answer = Some(true);
+                    }
+                });
+            });
+        if answer.is_none() && response.should_close() {
+            answer = Some(false);
+        }
+        if let Some(close) = answer {
+            self.pending = None;
+            if close {
+                self.run_pending(Pending::CloseTabByMiddle(pane, id), ctx);
+            }
+            if self.pending.is_none() && self.dialog.is_none() {
+                self.focus_editor();
+            }
+            ctx.request_repaint();
         }
     }
 
@@ -5575,6 +5829,7 @@ impl NotesApp {
         let mut pin = None;
         let mut moved = None;
         let mut split_tab: Option<(u64, rustidian::panes::Orientation)> = None;
+        let mut ask_close = None;
         // As abas que este painel lista (todas, se não há divisão), pelo índice em `tabs`.
         let visible: Vec<usize> = self
             .tabs
@@ -5817,6 +6072,14 @@ impl NotesApp {
                                                     pin = Some(index);
                                                 } else {
                                                     close = Some(index);
+                                                }
+                                            } else if closing.middle_clicked()
+                                                || response.middle_clicked()
+                                            {
+                                                // Não é um gesto padrão: pergunta antes. A aba
+                                                // fixada o ignora.
+                                                if !tab.pinned {
+                                                    ask_close = Some(tab.id());
                                                 }
                                             } else if response.clicked() {
                                                 self.active = index;
@@ -6167,6 +6430,10 @@ impl NotesApp {
         if let Some(index) = close {
             self.request_close_tab_in_pane(pane, index);
         }
+        if let Some(id) = ask_close {
+            self.pending = Some(Pending::CloseTabByMiddle(pane, id));
+            ui.ctx().request_repaint();
+        }
         if let Some(keep) = close_others {
             self.request_close_other_tabs_for(keep);
         }
@@ -6232,6 +6499,10 @@ impl NotesApp {
             if self.pending.is_none() && self.dialog.is_none() && !self.allow_close {
                 self.focus_editor();
             }
+            return;
+        }
+        if let Some(Pending::CloseTabByMiddle(pane, id)) = self.pending {
+            self.middle_close_dialog(ctx, pane, id);
             return;
         }
         if let Some(pending) = self.pending.clone() {

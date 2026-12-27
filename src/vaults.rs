@@ -5,9 +5,13 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Default, Clone, PartialEq, Serialize, Deserialize)]
 struct Stored {
     roots: Vec<PathBuf>,
+    /// Fixed folders the user removed from the list: they are not pinned again until opened
+    /// on purpose. A list written before this field reads as none.
+    #[serde(default)]
+    dismissed: Vec<PathBuf>,
 }
 
 pub struct Vaults {
@@ -33,9 +37,14 @@ fn default_pins() -> Vec<PathBuf> {
         })
 }
 
-fn pin_first(roots: &mut Vec<PathBuf>, pinned: &[PathBuf]) {
-    roots.retain(|root| !pinned.contains(root));
-    roots.splice(0..0, pinned.iter().cloned());
+fn pin_first(stored: &mut Stored, pinned: &[PathBuf]) {
+    let pins: Vec<PathBuf> = pinned
+        .iter()
+        .filter(|pin| !stored.dismissed.contains(pin))
+        .cloned()
+        .collect();
+    stored.roots.retain(|root| !pins.contains(root));
+    stored.roots.splice(0..0, pins);
 }
 
 pub fn location() -> Option<PathBuf> {
@@ -190,7 +199,7 @@ impl Vaults {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Stored::default(),
             Err(error) => return Err(format!("Não foi possível ler a lista de cofres: {error}")),
         };
-        pin_first(&mut stored.roots, &pinned);
+        pin_first(&mut stored, &pinned);
         Ok(Self {
             location,
             stored,
@@ -204,17 +213,24 @@ impl Vaults {
 
     pub fn remember(&mut self, root: &Path) -> Result<(), String> {
         let root = folder(root)?;
-        self.update(|roots| {
-            roots.retain(|path| *path != root);
-            roots.insert(0, root);
+        self.update(|stored| {
+            stored.dismissed.retain(|path| *path != root);
+            stored.roots.retain(|path| *path != root);
+            stored.roots.insert(0, root);
         })
     }
 
     pub fn forget(&mut self, root: &Path) -> Result<(), String> {
-        self.update(|roots| roots.retain(|path| path != root))
+        let pinned = self.pinned.iter().any(|pin| pin == root);
+        self.update(|stored| {
+            stored.roots.retain(|path| path != root);
+            if pinned && !stored.dismissed.iter().any(|path| path == root) {
+                stored.dismissed.push(root.to_owned());
+            }
+        })
     }
 
-    fn update(&mut self, change: impl FnOnce(&mut Vec<PathBuf>)) -> Result<(), String> {
+    fn update(&mut self, change: impl FnOnce(&mut Stored)) -> Result<(), String> {
         let parent = self
             .location
             .parent()
@@ -233,19 +249,18 @@ impl Vaults {
             })
             .map_err(|error| format!("Não foi possível travar a lista de cofres: {error}"))?;
         let mut latest = Self::load_pinned(self.location.clone(), self.pinned.clone())?.stored;
-        let before = latest.roots.clone();
-        change(&mut latest.roots);
-        pin_first(&mut latest.roots, &self.pinned);
-        if latest.roots == before {
+        let before = latest.clone();
+        change(&mut latest);
+        pin_first(&mut latest, &self.pinned);
+        if latest == before {
             self.stored = latest;
             Ok(())
         } else {
-            self.write(latest.roots)
+            self.write(latest)
         }
     }
 
-    fn write(&mut self, roots: Vec<PathBuf>) -> Result<(), String> {
-        let stored = Stored { roots };
+    fn write(&mut self, stored: Stored) -> Result<(), String> {
         let bytes = serde_json::to_vec_pretty(&stored).map_err(|error| error.to_string())?;
         let parent = self
             .location
@@ -342,6 +357,54 @@ mod tests {
         assert_eq!(
             Vaults::load_pinned(location, pins).unwrap().roots(),
             expected
+        );
+    }
+
+    #[test]
+    fn a_pinned_vault_removed_from_the_list_stays_out_until_opened_on_purpose() {
+        let base = tempfile::tempdir().unwrap();
+        let [desktop, main, other] =
+            ["Desktop", "Main", "Other"].map(|name| base.path().join(name));
+        for folder in [&desktop, &main, &other] {
+            fs::create_dir_all(folder).unwrap();
+        }
+        let [desktop, main, other] =
+            [desktop, main, other].map(|path| path.canonicalize().unwrap());
+        let pins = vec![desktop.clone(), main.clone()];
+        let location = base.path().join("state/vaults.json");
+        let mut list = Vaults::load_pinned(location.clone(), pins.clone()).unwrap();
+        list.forget(&desktop).unwrap();
+        assert_eq!(list.roots(), std::slice::from_ref(&main), "o fixado saiu");
+        let reload = || Vaults::load_pinned(location.clone(), pins.clone()).unwrap();
+        assert_eq!(
+            reload().roots(),
+            std::slice::from_ref(&main),
+            "e não volta ao reabrir"
+        );
+        list.remember(&other).unwrap();
+        assert_eq!(reload().roots(), [main.clone(), other.clone()]);
+        list.remember(&desktop).unwrap();
+        assert_eq!(
+            reload().roots(),
+            [desktop, main, other],
+            "abrir a pasta de propósito a devolve ao lugar de fixada"
+        );
+        assert!(
+            fs::read_dir(base.path().join("Desktop"))
+                .unwrap()
+                .next()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn a_list_written_before_dismissals_still_reads() {
+        let base = tempfile::tempdir().unwrap();
+        let location = base.path().join("vaults.json");
+        fs::write(&location, r#"{"roots":["antigo"]}"#).unwrap();
+        assert_eq!(
+            Vaults::load(location).unwrap().roots(),
+            [PathBuf::from("antigo")]
         );
     }
 
