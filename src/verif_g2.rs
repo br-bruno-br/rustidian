@@ -67,7 +67,7 @@ fn verif_atalhos_de_tag_e_de_link_no_cofre() {
     grava("atalho.md", "[a b]\n\n[a b]:\n  a%20b.md\n");
     grava("tags.md", "---\ntags: [frente, ação]\n---\n\ntexto\n");
     grava("corpo.md", "com #ação e #\u{a0}nada\n");
-    let cofre = Vault::open_with_photo(pasta.path(), crate::vault::IndexPhoto::Off).unwrap();
+    let cofre = Vault::open_with_photo(pasta.path(), crate::index_photo::IndexPhoto::Off).unwrap();
     let mut origens: Vec<String> = cofre
         .backlinks(Path::new("a b.md"))
         .iter()
