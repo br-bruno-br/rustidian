@@ -385,11 +385,9 @@ impl Writer {
                     slug(&label)
                 ));
             }
-            Event::SoftBreak => self.out.push_str(if self.strict_breaks {
-                "\n"
-            } else {
-                "<br>\n"
-            }),
+            Event::SoftBreak => self
+                .out
+                .push_str(if self.strict_breaks { "\n" } else { "<br>\n" }),
             Event::HardBreak => self.out.push_str("<br>\n"),
             Event::Rule => self.out.push_str("<hr>\n"),
             Event::TaskListMarker(checked) => self.out.push_str(if checked {

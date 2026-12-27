@@ -52,13 +52,13 @@ mod tabela_formatar;
 mod tabela_quebra;
 mod tabela_setas;
 mod tarefas;
-mod u27_propriedades;
-mod u27_editor;
-mod u27_renomear;
-mod u27_leitura;
-mod u27_explorador;
 mod u27_abas;
 mod u27_desenho;
+mod u27_editor;
+mod u27_explorador;
+mod u27_leitura;
+mod u27_propriedades;
+mod u27_renomear;
 mod ux;
 
 /// Ctrl no Windows/Linux: o egui precisa dos dois marcadores para casar `COMMAND` e `CTRL`.

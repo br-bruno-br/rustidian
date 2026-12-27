@@ -2740,7 +2740,12 @@ mod tests {
         assert_eq!(videos[0].title, "Aula");
         assert_eq!(videos[0].url, "https://www.youtube.com/watch?v=dQw4w9WgXcQ");
         assert_eq!(videos[1].url, "https://exemplo.invalido/v");
-        assert!(parsed.blocks.iter().all(|block| !joined(block).contains("nada")));
+        assert!(
+            parsed
+                .blocks
+                .iter()
+                .all(|block| !joined(block).contains("nada"))
+        );
         let table = parsed
             .blocks
             .iter()

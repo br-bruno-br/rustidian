@@ -6,10 +6,7 @@ use std::path::Path;
 fn cofre() -> (tempfile::TempDir, Vault) {
     let folder = tempfile::tempdir().unwrap();
     for (name, text) in [
-        (
-            "Host.md",
-            "# Host\n",
-        ),
+        ("Host.md", "# Host\n"),
         ("Projeto.md", "# Projeto\n"),
         (
             "Tarefas/Alfa.md",
@@ -23,7 +20,10 @@ fn cofre() -> (tempfile::TempDir, Vault) {
             "Tarefas/Sub/Gama.md",
             "---\nstatus: aberto\n---\n[[Projeto]]\n",
         ),
-        ("Outra/Delta.md", "---\nstatus: aberto\nprioridade: 1\n---\n"),
+        (
+            "Outra/Delta.md",
+            "---\nstatus: aberto\nprioridade: 1\n---\n",
+        ),
     ] {
         let path = folder.path().join(name);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -80,7 +80,10 @@ fn a_tabela_tem_o_arquivo_como_link_e_as_colunas_pedidas() {
 #[test]
 fn without_id_tira_a_coluna_do_arquivo() {
     let (_folder, vault) = cofre();
-    let table = table(&vault, "table without id file.name, file.folder from \"Tarefas\"");
+    let table = table(
+        &vault,
+        "table without id file.name, file.folder from \"Tarefas\"",
+    );
     assert!(!table.with_id);
     assert_eq!(table.rows[2].len(), 2);
     assert_eq!(text(&table.rows[2][0]), "Gama");
@@ -93,7 +96,11 @@ fn from_une_pastas_e_links_com_or() {
     let table_links = table(&vault, "TABLE FROM [[Projeto]]");
     assert_eq!(names(&table_links), ["Alfa", "Gama"]);
     let both = table(&vault, "TABLE FROM [[Projeto]] OR \"Outra\"");
-    assert_eq!(names(&both), ["Delta", "Alfa", "Gama"], "pela ordem do caminho");
+    assert_eq!(
+        names(&both),
+        ["Delta", "Alfa", "Gama"],
+        "pela ordem do caminho"
+    );
     assert_eq!(table(&vault, "TABLE FROM \"Nada\"").total, 0);
     assert_eq!(table(&vault, "TABLE FROM [[Inexistente]]").total, 0);
 }
@@ -110,13 +117,22 @@ fn where_compara_numeros_textos_e_datas() {
     assert_eq!(get("status = \"aberto\""), ["Alfa", "Gama"]);
     assert_eq!(get("status != \"aberto\""), ["Beta"]);
     assert_eq!(get("prioridade > 2"), ["Beta"]);
-    assert_eq!(get("prioridade >= 2 and prioridade <= 10"), ["Alfa", "Beta"]);
+    assert_eq!(
+        get("prioridade >= 2 and prioridade <= 10"),
+        ["Alfa", "Beta"]
+    );
     assert_eq!(get("prazo < date(today)"), ["Beta"]);
     assert_eq!(get("prazo <= date(today) + dur(3 days)"), ["Alfa", "Beta"]);
     assert_eq!(get("prazo >= date(today) - dur(1 day)"), ["Alfa"]);
     assert_eq!(get("!prazo"), ["Gama"]);
-    assert_eq!(get("!(status = \"aberto\" or prioridade > 5)"), Vec::<String>::new());
-    assert_eq!(get("status = \"feito\" or prioridade = 2"), ["Alfa", "Beta"]);
+    assert_eq!(
+        get("!(status = \"aberto\" or prioridade > 5)"),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        get("status = \"feito\" or prioridade = 2"),
+        ["Alfa", "Beta"]
+    );
     assert_eq!(get("próxima-ação = \"ligar\""), ["Alfa"]);
     assert_eq!(get("file.name = \"Gama\""), ["Gama"]);
 }
@@ -139,7 +155,10 @@ fn contains_vale_para_lista_texto_e_tags() {
 #[test]
 fn sort_ordena_por_tipo_e_o_vazio_vem_primeiro_na_crescente() {
     let (_folder, vault) = cofre();
-    let ascending = table(&vault, "TABLE prioridade FROM \"Tarefas\" SORT prioridade ASC");
+    let ascending = table(
+        &vault,
+        "TABLE prioridade FROM \"Tarefas\" SORT prioridade ASC",
+    );
     assert_eq!(names(&ascending), ["Gama", "Alfa", "Beta"]);
     let descending = table(&vault, "TABLE FROM \"Tarefas\" SORT prioridade DESC");
     assert_eq!(names(&descending), ["Beta", "Alfa", "Gama"]);

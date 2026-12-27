@@ -97,8 +97,7 @@ impl Query {
                     .matches(note, &note.text, note.folded_text())
             }
             std::borrow::Cow::Owned(texto) => {
-                self.expression
-                    .matches(note, &texto, &texto.to_lowercase())
+                self.expression.matches(note, &texto, &texto.to_lowercase())
             }
         }
     }

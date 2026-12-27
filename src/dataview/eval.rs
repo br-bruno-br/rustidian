@@ -377,16 +377,12 @@ fn contains(container: &Value, value: &Value) -> bool {
 
 fn evaluate(expr: &Expr, row: &Row<'_>, today: NaiveDate) -> Value {
     match expr {
-        Expr::Or(terms) => Value::Bool(
-            terms
-                .iter()
-                .any(|term| truthy(&evaluate(term, row, today))),
-        ),
-        Expr::And(terms) => Value::Bool(
-            terms
-                .iter()
-                .all(|term| truthy(&evaluate(term, row, today))),
-        ),
+        Expr::Or(terms) => {
+            Value::Bool(terms.iter().any(|term| truthy(&evaluate(term, row, today))))
+        }
+        Expr::And(terms) => {
+            Value::Bool(terms.iter().all(|term| truthy(&evaluate(term, row, today))))
+        }
         Expr::Not(term) => Value::Bool(!truthy(&evaluate(term, row, today))),
         Expr::Compare(left, op, right) => Value::Bool(compare(
             &evaluate(left, row, today),

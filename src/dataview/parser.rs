@@ -303,7 +303,10 @@ impl Parser {
         }
         loop {
             if columns.len() >= MAX_COLUMNS {
-                return Err(reason("dataview: too many columns", &MAX_COLUMNS.to_string()));
+                return Err(reason(
+                    "dataview: too many columns",
+                    &MAX_COLUMNS.to_string(),
+                ));
             }
             let word = self.name()?;
             let field = field(&word)?;

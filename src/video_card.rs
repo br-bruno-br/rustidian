@@ -374,7 +374,13 @@ mod tests {
         let other = video("http://exemplo.invalido/v", Some("  Uma\n aula ")).unwrap();
         assert_eq!(other.url, "http://exemplo.invalido/v");
         assert_eq!(other.title, "Uma aula");
-        for src in ["javascript:alert(1)", "file:///c:/x", "data:text/html,x", "v.mp4", ""] {
+        for src in [
+            "javascript:alert(1)",
+            "file:///c:/x",
+            "data:text/html,x",
+            "v.mp4",
+            "",
+        ] {
             assert_eq!(video(src, None), None, "{src}");
         }
     }
@@ -386,17 +392,19 @@ mod tests {
         assert_eq!(pieces.len(), 2, "{pieces:?}");
         assert!(matches!(&pieces[0], Piece::Video(video) if video.title == "Meu vídeo"));
         assert_eq!(pieces[1], Piece::Text("Legenda & fim".into()));
-        assert_eq!(html_block("<table><iframe src=\"https://a.invalido/\"></iframe></table>"), None);
+        assert_eq!(
+            html_block("<table><iframe src=\"https://a.invalido/\"></iframe></table>"),
+            None
+        );
         assert_eq!(html_block("<iframe></iframe>"), None, "sem endereço");
         assert_eq!(html_block("<div></div>"), None);
     }
 
     #[test]
     fn o_oembed_da_o_titulo_e_o_canal_sem_rede() {
-        let meta = parse_oembed(
-            br#"{"title":"Aula 1","author_name":"Canal","type":"video","width":200}"#,
-        )
-        .unwrap();
+        let meta =
+            parse_oembed(br#"{"title":"Aula 1","author_name":"Canal","type":"video","width":200}"#)
+                .unwrap();
         assert_eq!(
             meta,
             Meta {
