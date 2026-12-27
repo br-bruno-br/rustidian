@@ -48,6 +48,9 @@ Local corrections after reproducing failures:
   starts on the unwrapped first row and wrap one hang earlier. The Live preview anchors a
   task's text so a long task wraps under its text, not under its checkbox
   (`patches/hanging-indent.patch`).
+- Start a mouse selection in `TextEdit` where the button went down (`press_origin`) when the
+  press and a move arrive in the same frame, instead of where the pointer already is
+  (`widgets/text_edit/builder.rs`).
 
 Application tests exercise glyph counts, original Unicode, mark ownership,
 mixed-row end carets, real selection painting and the paragraph base direction.

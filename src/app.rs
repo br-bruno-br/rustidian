@@ -5458,7 +5458,7 @@ impl NotesApp {
             .text
             .get(request.completion.range.clone())
             .ok_or("O link mudou. Escolha o bloco de novo.")?;
-        if typed != query && typed != format!("{query}]]") {
+        if !typed.starts_with(&query) {
             return Err("O link mudou. Escolha o bloco de novo.".into());
         }
         let target_indices: Vec<_> = self
@@ -9129,6 +9129,27 @@ impl NotesApp {
                             .size(11.0)
                             .weak(),
                         );
+                        // UPSTREAM-27 F-C: com seleção na nota, a contagem do trecho.
+                        if let Some(tab) = self.tabs.get(self.active)
+                            && matches!(tab.view, View::Live | View::Source | View::Split)
+                            && let Some(faixa) = self.editor.selected_chars(tab)
+                        {
+                            let trecho: String = tab
+                                .document
+                                .text
+                                .chars()
+                                .skip(faixa.start)
+                                .take(faixa.len())
+                                .collect();
+                            ui.label(
+                                RichText::new(rustidian::i18n::selecionados(
+                                    crate::word_goal::contar_palavras(&trecho),
+                                    trecho.chars().count(),
+                                ))
+                                .size(11.0)
+                                .weak(),
+                            );
+                        }
                         // Vários cursores (Alt+clique, Ctrl+D): a barra diz quantos há.
                         let cursores = self.tabs.get(self.active).map_or(1, |tab| {
                             if matches!(tab.view, View::Live | View::Source | View::Split) {

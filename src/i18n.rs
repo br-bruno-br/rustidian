@@ -317,6 +317,16 @@ pub fn cursores(n: usize) -> String {
     contagem(n, "cursor", "cursores")
 }
 
+// UPSTREAM-27 F-C
+/// A contagem da seleção na barra de status: "2 palavras, 11 caracteres selecionados".
+pub fn selecionados(palavras: usize, caracteres: usize) -> String {
+    format!(
+        "{}, {} selecionados",
+        contagem(palavras, "palavra", "palavras"),
+        contagem(caracteres, "caractere", "caracteres")
+    )
+}
+
 /// Um número de campo: sem casa quando é inteiro ("5") e com vírgula quando não ("1,5").
 fn numero_do_campo_em_texto(n: f64) -> String {
     let arredondado = (n * 10.0).round() / 10.0;

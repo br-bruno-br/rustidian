@@ -220,7 +220,31 @@ impl Table {
                     field.start <= draft.range.start && field.end >= draft.range.end
                 })
         });
-        let start = if let Some(range) = tracked
+        // Without outer pipes an empty first cell would turn the next pipe into the row's
+        // opening one, moving every cell to the left (and an empty last cell would drop one).
+        let line = source
+            [target.line.start + target.prefix.len()..target.line.end - target.ending.len()]
+            .trim_matches([' ', '\t']);
+        let exposed = encoded.trim().is_empty()
+            && (column == 0 && !line.starts_with('|')
+                || column + 1 == target.cells.len() && !line.ends_with('|'));
+        let start = if exposed {
+            let mut replacement = format!("{}|", target.prefix);
+            let mut start = 0;
+            for index in 0..target.cells.len() {
+                replacement.push(' ');
+                if index == column {
+                    start = target.line.start + replacement.len();
+                    replacement.push_str(&encoded);
+                } else {
+                    replacement.push_str(self.cell(source, row, index));
+                }
+                replacement.push_str(" |");
+            }
+            replacement.push_str(&target.ending);
+            source.replace_range(target.line.clone(), &replacement);
+            start
+        } else if let Some(range) = tracked
             .map(|draft| &draft.range)
             .or_else(|| target.cells.get(column))
         {
@@ -1000,6 +1024,35 @@ mod tests {
         rows.iter()
             .map(|row| row.iter().map(|cell| (*cell).to_owned()).collect())
             .collect()
+    }
+
+    #[test]
+    fn emptying_an_edge_cell_of_a_table_without_outer_pipes_keeps_the_columns() {
+        for (row, column, expected) in [
+            (1, 0, "a|b\n-|-\n|  | 2 |\n"),
+            (1, 1, "a|b\n-|-\n| 1 |  |\n"),
+            (0, 0, "|  | b |\n-|-\n1|2\n"),
+            (0, 1, "| a |  |\n-|-\n1|2\n"),
+        ] {
+            let mut source = String::from("a|b\n-|-\n1|2\n");
+            let draft = table(&source)
+                .edit_cell(&mut source, row, column, String::new(), None)
+                .unwrap();
+            assert_eq!(source, expected, "row {row}, column {column}");
+            // The other cell stays in its column, and typing goes on in the emptied one.
+            let model = table(&source);
+            assert_eq!(model.cell(&source, row, column), "");
+            model
+                .edit_cell(&mut source, row, column, "x".into(), Some(&draft))
+                .unwrap();
+            assert_eq!(table(&source).cell(&source, row, column), "x");
+        }
+        // With outer pipes only the cell changes.
+        let mut source = String::from("| a | b |\n|---|---|\n| 1 | 2 |\n");
+        table(&source)
+            .edit_cell(&mut source, 1, 0, String::new(), None)
+            .unwrap();
+        assert_eq!(source, "| a | b |\n|---|---|\n|  | 2 |\n");
     }
 
     #[test]

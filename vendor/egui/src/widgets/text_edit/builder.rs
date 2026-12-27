@@ -880,14 +880,44 @@ impl<'t> TextEdit<'t> {
                 text_selection::visuals::paint_cursor_end(&painter, ui.visuals(), cursor_rect);
             }
 
+            // Rustidian: a fast drag can press and move within one frame. The selection starts
+            // where the button went down, not where the pointer already is.
+            let pressed_from = ui
+                .input(|i| {
+                    i.pointer.press_origin().filter(|at| {
+                        i.pointer.primary_pressed() && Some(*at) != i.pointer.interact_pos()
+                    })
+                })
+                .map(|at| {
+                    let at = ui
+                        .ctx()
+                        .layer_transform_from_global(ui.layer_id())
+                        .map_or(at, |from_global| from_global * at);
+                    galley.cursor_from_pos(
+                        at - inner_rect.min + state.text_offset + vec2(galley.rect.left(), 0.0),
+                    )
+                });
+
             let is_being_dragged = ui.is_being_dragged(response.id);
             let did_interact = state.cursor.pointer_interaction(
                 ui,
                 &response,
-                cursor_at_pointer,
+                pressed_from.unwrap_or(cursor_at_pointer),
                 &galley,
                 is_being_dragged,
             );
+
+            // Rustidian: that same frame's move extends from the press to the pointer. A word or
+            // line selection (double click) is extended by the next frame, by its own units.
+            if did_interact
+                && is_being_dragged
+                && pressed_from.is_some()
+                && state.cursor.granular_drag().is_none()
+                && let Some(mut range) = state.cursor.range(&galley)
+            {
+                range.primary = cursor_at_pointer;
+                state.cursor.set_char_range(Some(range));
+            }
 
             if did_interact || response.clicked() {
                 ui.memory_mut(|mem| mem.request_focus(response.id));
