@@ -441,16 +441,63 @@ fn puxar_a_ponta_de_seta_com_folga_grande_e_voltar_nao_solta_a_ligacao() {
 }
 
 #[test]
-fn redimensionar_girar_e_mover_varios_e_voltar_nao_grava() {
+fn redimensionar_pelo_meio_da_alca_e_mover_varios_e_voltar_nao_grava() {
     let mut session = aberto(AMOSTRA);
     clicar(&mut session, NA_CAIXA);
-    let canto = na_tela(&session, [260.0, 150.0]) + egui::vec2(4.0, 4.0);
+    let canto = na_tela(&session, [260.0, 150.0]);
     ir_e_voltar(&mut session, canto, egui::vec2(60.0, 40.0));
     nada_mudou(&mut session, AMOSTRA, "redimensionar um");
     session.key(CTRL, egui::Key::A);
     let de = na_tela(&session, NA_CAIXA);
     ir_e_voltar(&mut session, de, egui::vec2(60.0, 40.0));
     nada_mudou(&mut session, AMOSTRA, "mover tudo");
+}
+
+#[test]
+fn pegar_a_alca_fora_do_centro_e_voltar_nao_grava() {
+    let mut session = aberto(AMOSTRA);
+    clicar(&mut session, NA_CAIXA);
+    let canto = na_tela(&session, [260.0, 150.0]) + egui::vec2(4.0, 4.0);
+    ir_e_voltar(&mut session, canto, egui::vec2(60.0, 40.0));
+    nada_mudou(&mut session, AMOSTRA, "alça pega a 4 px do centro");
+}
+
+/// Um texto que a gravação recusa (ver o teste do espaço de largura zero).
+const RECUSADO: &str = "a \u{200B}^b";
+
+fn campo_com_texto_recusado() -> Session {
+    let mut session = cofre_com(ARQUIVO, AMOSTRA);
+    abrir(&mut session, "Home.md");
+    session.app_mut().open_note_at(Path::new(ARQUIVO), true);
+    session.settle();
+    abrir_campo_do_texto(&mut session);
+    session.type_text(RECUSADO);
+    session
+}
+
+#[test]
+fn texto_que_nao_grava_impede_fechar_o_app_sem_perguntar() {
+    let mut session = campo_com_texto_recusado();
+    let ctx = session.harness.ctx.clone();
+    session.app_mut().on_close_request(&ctx);
+    let gravado = no_disco(&session, ARQUIVO) != AMOSTRA;
+    assert!(
+        gravado || session.app().pending.is_some(),
+        "o app fecha sem perguntar e o texto do campo se perde"
+    );
+}
+
+#[test]
+fn texto_que_nao_grava_impede_fechar_as_outras_abas() {
+    let mut session = campo_com_texto_recusado();
+    session.app_mut().active = 0;
+    session.app_mut().request_close_other_tabs();
+    session.settle();
+    let gravado = no_disco(&session, ARQUIVO) != AMOSTRA;
+    assert!(
+        gravado || session.app().tabs.len() == 2,
+        "a aba com o texto não gravado foi fechada"
+    );
 }
 
 #[test]
@@ -533,6 +580,7 @@ fn duplo_clique_na_seta_acrescenta_ponto_e_desfaz() {
     let mut session = aberto(AMOSTRA);
     clicar(&mut session, NA_SETA);
     duplo(&mut session, NA_SETA);
+    passar(&mut session, 900);
     let pontos = cena_de(&no_disco(&session, ARQUIVO))
         .elemento(SETA)
         .map(|e| e.geo.pontos.len());
@@ -1076,7 +1124,8 @@ fn codec_com_2000_elementos_presos_responde() {
     medir("gravar o desfeito", &mut || {
         texto_novo(&duplicado, &cena).expect("grava");
     });
-    eprintln!("MEDIDA codec {tempos:?}");
+    use std::io::Write;
+    let _ = writeln!(std::io::stderr(), "MEDIDA codec {tempos:?}");
     for (nome, tempo) in &tempos {
         assert!(*tempo < Duration::from_secs(8), "{nome}: {tempo:?}");
     }
@@ -1120,7 +1169,11 @@ fn na_tela_com_2000_elementos_arrasta_e_desfaz() {
     session.harness.step();
     session.harness.step();
     let desfazer = relogio.elapsed();
-    eprintln!("MEDIDA tela quadro {quadro:?}, soltar {soltar:?}, desfazer {desfazer:?}");
+    use std::io::Write;
+    let _ = writeln!(
+        std::io::stderr(),
+        "MEDIDA tela quadro {quadro:?}, soltar {soltar:?}, desfazer {desfazer:?}"
+    );
     assert!(quadro < Duration::from_secs(1), "quadro {quadro:?}");
     assert!(soltar < Duration::from_secs(5), "soltar {soltar:?}");
     assert!(desfazer < Duration::from_secs(5), "desfazer {desfazer:?}");
