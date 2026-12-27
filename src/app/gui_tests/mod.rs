@@ -61,6 +61,7 @@ mod u27_leitura;
 mod u27_propriedades;
 mod u27_renomear;
 mod u27_verif;
+mod u27b_g1;
 mod ux;
 
 /// Ctrl no Windows/Linux: o egui precisa dos dois marcadores para casar `COMMAND` e `CTRL`.

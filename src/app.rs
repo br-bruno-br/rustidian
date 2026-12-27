@@ -4,6 +4,7 @@ mod conflito;
 pub(crate) mod escritor_ui;
 #[path = "historico_ui.rs"]
 pub(crate) mod historico_ui;
+mod renomear_fundo;
 #[path = "replace_ui.rs"]
 pub(crate) mod replace_ui;
 #[path = "settings_ui.rs"]
@@ -125,6 +126,26 @@ struct Loading {
 impl Drop for Loading {
     fn drop(&mut self) {
         self.cancelled.store(true, Ordering::Relaxed);
+    }
+}
+
+/// O começo (em caracteres) do título de `#` anterior ou seguinte à linha de `caret`. O título
+/// sublinhado (setext) e o `#` dentro de bloco de código ficam de fora.
+fn heading_near(text: &str, caret: usize, next: bool) -> Option<usize> {
+    let line_of = |character: usize| text.chars().take(character).filter(|c| *c == '\n').count();
+    let current = line_of(caret);
+    let mut headings = rustidian::structure::outline(text)
+        .into_iter()
+        .map(|heading| heading.character)
+        .filter(|character| {
+            text.chars().skip(*character).find(|c| !c.is_whitespace()) == Some('#')
+        });
+    if next {
+        headings.find(|character| line_of(*character) > current)
+    } else {
+        headings
+            .take_while(|character| line_of(*character) < current)
+            .last()
     }
 }
 
@@ -307,6 +328,12 @@ pub struct NotesApp {
     pub(crate) card_tabs: Vec<Tab>,
     pub(crate) always_update_links: bool,
     sync: sync_ui::SyncPanel,
+    /// O renomear gravando em segundo plano (ver `renomear_fundo`).
+    rename_job: Option<renomear_fundo::Job>,
+    /// Quanto o quadro espera o renomear acabar antes de deixá-lo em segundo plano.
+    pub(crate) rename_wait: Duration,
+    /// A pergunta "atualizar os links?" aberta veio de um renomear: a resposta grava em fundo.
+    links_from_rename: bool,
 }
 
 impl NotesApp {
@@ -446,6 +473,10 @@ impl NotesApp {
             card_tabs: Vec::new(),
             always_update_links: false,
             sync: Default::default(),
+            rename_job: None,
+            // Nos testes o renomear termina antes de o teste seguir; o de segundo plano zera isto.
+            rename_wait: Duration::from_millis(if cfg!(test) { 30_000 } else { 15 }),
+            links_from_rename: false,
         };
         theme::palette::select(&cc.egui_ctx, app.palette);
         app.load_vault(root);
@@ -705,6 +736,7 @@ impl NotesApp {
     }
 
     fn load_vault(&mut self, root: &Path) {
+        self.settle_rename();
         self.settle_saves();
         #[cfg(feature = "agente")]
         {
@@ -862,13 +894,16 @@ impl NotesApp {
         );
         let finished = self.autosave.finished();
         self.commit_saves(finished);
+        self.poll_rename();
+        // Durante o renomear os avisos do disco esperam: aplicados depois, sobre o índice novo.
+        let renaming = self.renaming();
         if self.watch_overflow.swap(false, Ordering::Relaxed) {
             self.refresh_required = true;
             self.refresh_due = Some(Instant::now() + Duration::from_millis(150));
             self.conflict.check = true;
         }
         let mut renamed = Vec::new();
-        if let Some(events) = &self.watch_events {
+        if !renaming && let Some(events) = &self.watch_events {
             for _ in 0..256 {
                 let Ok(event) = events.try_recv() else {
                     break;
@@ -957,7 +992,10 @@ impl NotesApp {
             }
             self.persist_session();
         }
-        if self.loading.is_none() && self.refresh_due.is_some_and(|due| Instant::now() >= due) {
+        if !renaming
+            && self.loading.is_none()
+            && self.refresh_due.is_some_and(|due| Instant::now() >= due)
+        {
             self.refresh_due = None;
             let paths = std::mem::take(&mut self.refresh_paths);
             let required = std::mem::take(&mut self.refresh_required);
@@ -971,6 +1009,7 @@ impl NotesApp {
         let result = self
             .loading
             .as_ref()
+            .filter(|_| !renaming || self.loading_root.is_some())
             .and_then(|loading| match loading.receiver.try_recv() {
                 Ok(result) => Some(result),
                 Err(mpsc::TryRecvError::Empty) => None,
@@ -1122,6 +1161,9 @@ impl NotesApp {
                         if !restored && let Some(path) = first {
                             self.open_note(&path);
                         }
+                        if self.startup_document.is_none() && self.startup_uri.is_none() {
+                            self.open_startup_note();
+                        }
                         if let Some(path) = self.startup_document.take() {
                             self.open_note_at(&path, true);
                         }
@@ -1240,6 +1282,7 @@ impl NotesApp {
                 && tab.document.dirty()
                 && !tab.autosave_failed
                 && !self.has_conflict(tab.id())
+                && !self.rename_locked(&tab.document.path)
                 && !self.autosave.busy(tab.id())
                 && let Some(edited) = tab.edited_at
             {
@@ -1261,6 +1304,7 @@ impl NotesApp {
                 && !self.open_picker.active()
                 && tab.document.dirty()
                 && !tab.autosave_failed
+                && !self.rename_locked(&tab.document.path)
                 && !self.autosave.busy(tab.id())
                 && let Some(edited) = tab.edited_at
             {
@@ -1568,6 +1612,68 @@ impl NotesApp {
 
     fn open_note(&mut self, path: &Path) {
         self.open_note_at(path, false);
+    }
+
+    /// "Abrir uma nota" nas preferências: ela fica na frente no lugar das abas da sessão (as
+    /// fixadas ficam). Se a nota não existe, fica o que a sessão deixou, com um aviso.
+    fn open_startup_note(&mut self) {
+        let Some(name) = self
+            .editor_preferences
+            .startup_note
+            .as_deref()
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .map(str::to_owned)
+        else {
+            return;
+        };
+        let Some(vault) = &self.vault else {
+            return;
+        };
+        let typed = PathBuf::from(name.trim_start_matches(['/', '\\']));
+        let markdown = rustidian::paths::markdown_name(&typed);
+        let found = [typed, markdown]
+            .into_iter()
+            .find(|path| vault.note(path).is_some() || vault.attachments.contains(path))
+            .or_else(|| vault.resolve_destination(Path::new(""), &name));
+        let Some(path) = found else {
+            self.error =
+                Some(rustidian::i18n::t("The startup note was not found: {}").replace("{}", &name));
+            return;
+        };
+        // As abas da sessão continuam abertas: a nota de abertura só vem para a frente
+        // (ativa a aba que já a mostra, ou abre uma nova).
+        self.open_note(&path);
+    }
+
+    /// O cursor vai para o título (`#` a `######`) anterior ou seguinte à linha em que está.
+    fn go_to_heading(&mut self, ctx: &egui::Context, next: bool) {
+        if !self.editable_note() {
+            return;
+        }
+        let Some(tab) = self.tabs.get(self.active) else {
+            return;
+        };
+        let caret = ctx
+            .data(|data| data.get_temp::<egui::Id>(egui::Id::unique(("note-caret", tab.id()))))
+            .and_then(|id| egui::widgets::text_edit::TextEditState::load(ctx, id))
+            .and_then(|state| state.cursor.char_range())
+            .map_or(0, |range| range.primary.index.0);
+        let found = heading_near(&tab.document.text, caret, next);
+        match found {
+            Some(character) => {
+                self.editor.jump = Some(character);
+                self.focus_editor();
+            }
+            None => {
+                self.status = rustidian::i18n::t(if next {
+                    "There is no next heading"
+                } else {
+                    "There is no previous heading"
+                })
+                .to_owned();
+            }
+        }
     }
 
     fn open_note_at(&mut self, path: &Path, new_tab: bool) {
@@ -2444,6 +2550,10 @@ impl NotesApp {
     }
 
     fn ask_file(&mut self, dialog: Dialog, path: PathBuf) {
+        if matches!(dialog, Dialog::RenameNote | Dialog::TrashNote) && self.refuse_while_renaming()
+        {
+            return;
+        }
         self.ask(dialog);
         self.dialog_input = path.display().to_string();
         self.dialog_path = Some(path);
@@ -2706,6 +2816,7 @@ impl NotesApp {
     /// Close now, unsaved edits included: the user chose that in the
     /// unsaved-changes dialog, or a signal asked.
     fn quit(&mut self, ctx: &egui::Context, source: &'static str) {
+        self.settle_rename();
         self.persist_session();
         self.allow_close = true;
         crate::window::close(ctx, source);
@@ -2716,6 +2827,7 @@ impl NotesApp {
     /// ahead prints `close: <source>`.
     fn on_close_request(&mut self, ctx: &egui::Context) {
         let source = crate::window::take_close_source(ctx);
+        self.settle_rename();
         self.open_picker.cancel();
         let dirty = self.dirty();
         if !dirty {
@@ -5461,6 +5573,10 @@ impl NotesApp {
         if self.active >= self.tabs.len() {
             return;
         }
+        // Nota no renomear em andamento: só para leitura até ele terminar.
+        if self.rename_locked(&self.tabs[self.active].document.path) {
+            ui.disable();
+        }
         let (before, after) = self.tabs.split_at_mut(self.active);
         let (tab, after) = after.split_first_mut().expect("active tab was checked");
         if crate::canvas_ui::is_canvas_tab(tab) {
@@ -5566,6 +5682,15 @@ impl NotesApp {
         let id = ui
             .scope_id()
             .with(("note-editor", tab.id(), tab.editor_path()));
+        // Onde os comandos de título leem o cursor: o editor desta aba que teve o foco por último.
+        let caret_key = egui::Id::unique(("note-caret", tab.id()));
+        if self.editor.has_focus(ui.ctx(), id)
+            || ui
+                .data(|data| data.get_temp::<egui::Id>(caret_key))
+                .is_none()
+        {
+            ui.data_mut(|data| data.insert_temp(caret_key, id));
+        }
         if let Some(vault) = &self.vault {
             let shared =
                 crate::editor_ui::document_history(ui.ctx(), &vault.root, &tab.document.path);
@@ -6687,7 +6812,11 @@ impl NotesApp {
                         if always {
                             self.always_update_links = true;
                         }
-                        self.apply_move_links(updates);
+                        if std::mem::take(&mut self.links_from_rename) {
+                            self.start_link_updates(updates);
+                        } else {
+                            self.apply_move_links(updates);
+                        }
                         if let Err(error) = self.write_session() {
                             self.error = Some(error);
                         }
@@ -7521,6 +7650,10 @@ impl NotesApp {
     }
 
     fn move_entries(&mut self, sources: &[PathBuf], folder: &Path, create: bool) {
+        if self.refuse_while_renaming() {
+            return;
+        }
+        self.links_from_rename = false;
         if !self.save_all() {
             self.move_failed(
                 self.error
@@ -7571,6 +7704,9 @@ impl NotesApp {
     }
 
     fn trash_entries(&mut self, ctx: &egui::Context, sources: &[PathBuf]) {
+        if self.refuse_while_renaming() {
+            return;
+        }
         let paths = match self
             .vault
             .as_ref()
@@ -7669,6 +7805,9 @@ impl NotesApp {
     }
 
     fn ask_move_file(&mut self, source: PathBuf) {
+        if self.refuse_while_renaming() {
+            return;
+        }
         if let Some(vault) = &self.vault {
             self.file_move.open(vault, source);
             self.editor.focus = false;
@@ -7704,6 +7843,10 @@ impl NotesApp {
     }
 
     fn move_file(&mut self, source: &Path, folder: &Path, create: bool) {
+        if self.refuse_while_renaming() {
+            return;
+        }
+        self.links_from_rename = false;
         if !self.save_all() {
             let error = self
                 .error
@@ -8004,6 +8147,9 @@ impl NotesApp {
             };
         }
         if matches!(dialog, Dialog::RenameNote | Dialog::TrashNote) {
+            if self.refuse_while_renaming() {
+                return false;
+            }
             let Some(source) = self.dialog_path.clone() else {
                 self.error = Some("Escolha um arquivo primeiro.".into());
                 return false;
@@ -8011,11 +8157,7 @@ impl NotesApp {
             if !self.save_all() {
                 return false;
             }
-            let released = self.release_watches(std::slice::from_ref(&source));
-            // With "update links automatically" off, the rewrites wait here for the answer.
-            let automatic = self.always_update_links;
-            let mut ask_links = None;
-            let result = if dialog == Dialog::RenameNote {
+            if dialog == Dialog::RenameNote {
                 let mut target = PathBuf::from(&input);
                 if target.extension().is_none()
                     && !self
@@ -8029,74 +8171,34 @@ impl NotesApp {
                             .unwrap_or_else(|| std::ffi::OsStr::new("md")),
                     );
                 }
-                self.vault
-                    .as_mut()
+                // Os erros de nome e destino saem já, com o diálogo aberto; o resto é da thread.
+                let checked = self
+                    .vault
+                    .as_ref()
                     .ok_or_else(|| "Abra um cofre primeiro.".to_owned())
-                    .and_then(|vault| {
-                        let plan = vault.plan_rename(&source, &target)?;
-                        let mut updates = vault.begin_rename(plan)?;
-                        if !automatic {
-                            vault.retain_broken_links(&mut updates);
-                            if updates.counts().0 > 0 {
-                                let renamed = rustidian::operations::RenameOutcome {
-                                    path: updates.path().to_owned(),
-                                    updated_notes: 0,
-                                    warnings: Vec::new(),
-                                };
-                                ask_links = Some(updates);
-                                return Ok(Some(renamed));
-                            }
-                        }
-                        Ok(Some(vault.finish_link_updates(updates)))
-                    })
-            } else {
-                let in_vault = self.sync_trash_in_vault();
-                self.vault
-                    .as_mut()
-                    .ok_or_else(|| "Abra um cofre primeiro.".to_owned())
-                    .and_then(|vault| {
-                        if in_vault {
-                            vault.trash_entry_in_vault(&source)
-                        } else {
-                            vault.trash_entry(&source)
-                        }
-                        .map(|()| None)
-                    })
-            };
+                    .and_then(|vault| vault.check_rename(&source, &target));
+                if let Err(error) = checked {
+                    self.error = Some(error);
+                    return false;
+                }
+                return self.start_rename(source, target);
+            }
+            let released = self.release_watches(std::slice::from_ref(&source));
+            let in_vault = self.sync_trash_in_vault();
+            let result = self
+                .vault
+                .as_mut()
+                .ok_or_else(|| "Abra um cofre primeiro.".to_owned())
+                .and_then(|vault| {
+                    if in_vault {
+                        vault.trash_entry_in_vault(&source)
+                    } else {
+                        vault.trash_entry(&source)
+                    }
+                });
             self.watch_again(released);
             match result {
-                Ok(Some(outcome)) => {
-                    self.relocate_tabs(&source, &outcome.path);
-                    // "· 0 notas atualizadas" não dizia nada: a contagem só aparece com links
-                    // de fato atualizados, e com o plural certo.
-                    let nome = rustidian::paths::display_path(&outcome.path);
-                    self.status = if outcome.updated_notes == 0 {
-                        format!("Renomeado para {nome}")
-                    } else {
-                        format!(
-                            "Renomeado para {nome} · {} com links atualizados",
-                            rustidian::i18n::contagem(outcome.updated_notes, "nota", "notas")
-                        )
-                    };
-                    self.reveal_folder = self
-                        .vault
-                        .as_ref()
-                        .is_some_and(|vault| vault.folders.contains(&outcome.path))
-                        .then(|| outcome.path.clone());
-                    self.error = if outcome.warnings.is_empty() {
-                        None
-                    } else {
-                        Some(format!(
-                            "Arquivo renomeado. Alguns links precisam de revisão: {}",
-                            outcome.warnings.join("; ")
-                        ))
-                    };
-                    // The same "update links?" confirmation a move asks.
-                    if let Some(updates) = ask_links {
-                        self.file_move.moved(Some(updates));
-                    }
-                }
-                Ok(None) => {
+                Ok(()) => {
                     if self.dialog_skip_trash {
                         self.confirm_trash = false;
                     }
@@ -8460,6 +8562,8 @@ impl NotesApp {
                 self.editor.insert_text(tab, text);
             }
             "Open settings" => self.ask(Dialog::Settings),
+            rustidian::commands::PREVIOUS_HEADING => self.go_to_heading(ctx, false),
+            rustidian::commands::NEXT_HEADING => self.go_to_heading(ctx, true),
             rustidian::commands::INSERT_TABLE if self.editable_note() => {
                 self.ask(Dialog::InsertTable)
             }
@@ -8657,6 +8761,13 @@ impl NotesApp {
     fn editable_note(&mut self) -> bool {
         if self.can_edit_active() {
             true
+        } else if self
+            .tabs
+            .get(self.active)
+            .is_some_and(|tab| self.rename_locked(&tab.document.path))
+        {
+            self.refuse_while_renaming();
+            false
         } else {
             self.error = Some("Abra primeiro uma nota em um modo de edição.".into());
             false
@@ -8668,6 +8779,7 @@ impl NotesApp {
             !tab.document.is_blank()
                 && !tab.document.is_image()
                 && !matches!(tab.view, View::Read | View::Graph)
+                && !self.rename_locked(&tab.document.path)
         })
     }
 
@@ -9651,7 +9763,10 @@ impl NotesApp {
                 // abre saía ao abrir a primeira nota, e o total passava a não aparecer em lugar
                 // nenhum (pendência A9).
                 let notas;
-                let texto = if stale_saved || self.status.is_empty() {
+                let andamento = self.rename_status();
+                let texto = if let Some(andamento) = &andamento {
+                    andamento
+                } else if stale_saved || self.status.is_empty() {
                     notas = self.vault.as_ref().map_or_else(String::new, |vault| {
                         rustidian::i18n::contagem(vault.notes.len(), "nota", "notas")
                     });
