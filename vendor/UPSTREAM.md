@@ -107,3 +107,13 @@ Wrapped quote insets (31 Oct 2026)
 paragraph before wrapping and retains it on every row. Indents participate in
 paragraph reuse; the existing method keeps zero insets. Rustidian uses this for
 quotes so narrow wrapped text cannot cross its border or its right edge.
+
+Oversized images (27 Dec 2026)
+
+`DefaultTextureLoader` shrinks a decoded image whose width or height exceeds the
+backend's `max_texture_side` before uploading it, keeping the aspect ratio with a
+hand-written box filter; `egui_glow` asserts on a larger texture, which closed the
+app when a note showed a very large picture. The `SizedTexture` still reports the
+original size, so layout does not change, only the resolution. This is a local
+change in `egui/src/load/texture_loader.rs` with no separate patch file; a test in
+Rustidian's `src/image_view.rs` forces a small limit.

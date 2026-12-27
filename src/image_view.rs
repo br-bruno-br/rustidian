@@ -43,3 +43,59 @@ pub fn show(ui: &mut egui::Ui, absolute: &Path, id: egui::Id, scale: ImageScale)
             });
         });
 }
+
+#[cfg(test)]
+mod tests {
+    use eframe::egui::{self, load};
+    use std::sync::Arc;
+
+    /// Entrega uma imagem pronta, sem arquivo nem decodificador.
+    struct Larga;
+
+    impl load::ImageLoader for Larga {
+        fn id(&self) -> &'static str {
+            "rustidian::image_view::tests::Larga"
+        }
+
+        fn load(&self, _: &egui::Context, _: &str, _: load::SizeHint) -> load::ImageLoadResult {
+            Ok(load::ImagePoll::Ready {
+                image: Arc::new(egui::ColorImage::filled([3000, 600], egui::Color32::RED)),
+            })
+        }
+
+        fn forget(&self, _: &str) {}
+
+        fn forget_all(&self) {}
+
+        fn byte_size(&self) -> usize {
+            0
+        }
+    }
+
+    #[test]
+    fn imagem_maior_que_a_textura_e_reduzida_e_ocupa_o_mesmo_espaco() {
+        let ctx = egui::Context::default();
+        ctx.add_image_loader(Arc::new(Larga));
+        // 1024 é o menor lado que o atlas de fontes do egui aceita.
+        let input = egui::RawInput {
+            max_texture_side: Some(1024),
+            ..Default::default()
+        };
+        let _ = ctx.run_ui(input, |_| {});
+
+        let poll = ctx
+            .try_load_texture(
+                "teste://larga",
+                egui::TextureOptions::default(),
+                load::SizeHint::default(),
+            )
+            .unwrap();
+        let load::TexturePoll::Ready { texture } = poll else {
+            panic!("a imagem deveria estar pronta");
+        };
+
+        assert_eq!(texture.size, egui::vec2(3000.0, 600.0));
+        let enviada = ctx.tex_manager().read().meta(texture.id).unwrap().size;
+        assert_eq!(enviada, [1024, 204]);
+    }
+}
