@@ -81,7 +81,8 @@ mod tests {
             max_texture_side: Some(1024),
             ..Default::default()
         };
-        let _ = ctx.run_ui(input, |_| {});
+        let mut output = ctx.run_ui(input, |_| {});
+        output.textures_delta.clear();
 
         let poll = ctx
             .try_load_texture(
@@ -97,5 +98,9 @@ mod tests {
         assert_eq!(texture.size, egui::vec2(3000.0, 600.0));
         let enviada = ctx.tex_manager().read().meta(texture.id).unwrap().size;
         assert_eq!(enviada, [1024, 204]);
+        // As texturas pendentes saem num quadro e são descartadas, como nos outros testes.
+        ctx.forget_all_images();
+        let mut output = ctx.run_ui(egui::RawInput::default(), |_| {});
+        output.textures_delta.clear();
     }
 }
