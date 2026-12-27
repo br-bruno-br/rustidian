@@ -7,7 +7,8 @@
 //!    `Cena` (a mesma que a pintura usa); cada `Elemento` tem `id`, `geo` (tipo, geometria e
 //!    estilo) e `bruto` (o objeto JSON, a fonte da verdade).
 //! 2. Cada gesto chama uma ou mais operações (`mover`, `redimensionar`, `apagar`, `inserir`,
-//!    `alterar_texto`, `definir_link`, `embutir_arquivo`) e termina com `concluir_passo` (ou
+//!    `alterar_texto`, `definir_link`, `embutir_arquivo`, `girar`, `espelhar`, `duplicar`,
+//!    `reordenar`, `definir_tamanho_fonte`, `posicionar_texto`) e termina com `concluir_passo` (ou
 //!    `cancelar_passo`, no Esc). `desfazer` e `refazer` andam por passos; cada passo guarda só o
 //!    que mudou (antes e depois, por id).
 //! 3. No fim do gesto, `texto_novo(texto_atual, &cena)` devolve o texto a gravar, ou `None` se
@@ -139,11 +140,13 @@ struct MudancaDeArquivo {
 struct Passo {
     elementos: Vec<Mudanca>,
     arquivos: Vec<MudancaDeArquivo>,
+    /// Os ids na ordem de pintura antes e depois, quando o gesto mexeu nas camadas.
+    ordem: Option<(Vec<String>, Vec<String>)>,
 }
 
 impl Passo {
     fn vazio(&self) -> bool {
-        self.elementos.is_empty() && self.arquivos.is_empty()
+        self.elementos.is_empty() && self.arquivos.is_empty() && self.ordem.is_none()
     }
 }
 
@@ -497,6 +500,325 @@ impl CenaEditavel {
         Ok(())
     }
 
+    /// Gira o elemento para `angulo` (radianos, em torno do centro da caixa).
+    pub fn girar(&mut self, id: &str, angulo: f64) -> Result<(), ErroEscrita> {
+        if !angulo.is_finite() {
+            return Err(ErroEscrita::ValorInvalido("ângulo"));
+        }
+        let posicao = self.posicao(id)?;
+        if self.cena.elementos[posicao].geo.angulo != angulo {
+            self.mudar(posicao, |bruto| {
+                bruto.insert("angle".to_owned(), numero_json(angulo));
+            });
+        }
+        Ok(())
+    }
+
+    /// Troca o tamanho da fonte de um texto (a caixa é com `redimensionar`).
+    pub fn definir_tamanho_fonte(&mut self, id: &str, tamanho: f64) -> Result<(), ErroEscrita> {
+        if !tamanho.is_finite() || tamanho <= 0.0 {
+            return Err(ErroEscrita::ValorInvalido("tamanho da fonte"));
+        }
+        let posicao = self.posicao(id)?;
+        if self.cena.elementos[posicao].geo.tipo != Tipo::Texto {
+            return Err(ErroEscrita::ValorInvalido("o elemento não é um texto"));
+        }
+        self.mudar(posicao, |bruto| {
+            bruto.insert("fontSize".to_owned(), numero_json(tamanho));
+        });
+        Ok(())
+    }
+
+    /// Requebra e reposiciona um texto sem mudar o que ele diz (o texto preso numa forma que
+    /// mudou de tamanho).
+    pub fn posicionar_texto(
+        &mut self,
+        id: &str,
+        quebrado: &str,
+        caixa: CaixaNova,
+    ) -> Result<(), ErroEscrita> {
+        let CaixaNova {
+            x,
+            y,
+            largura,
+            altura,
+        } = caixa;
+        if ![x, y, largura, altura].iter().all(|v| v.is_finite()) {
+            return Err(ErroEscrita::ValorInvalido("caixa"));
+        }
+        let posicao = self.posicao(id)?;
+        if self.cena.elementos[posicao].geo.tipo != Tipo::Texto {
+            return Err(ErroEscrita::ValorInvalido("o elemento não é um texto"));
+        }
+        let quebrado = quebrado.to_owned();
+        self.mudar(posicao, |bruto| {
+            bruto.insert("text".to_owned(), Value::String(quebrado));
+            for (chave, valor) in [("x", x), ("y", y), ("width", largura), ("height", altura)] {
+                bruto.insert(chave.to_owned(), numero_json(valor));
+            }
+        });
+        Ok(())
+    }
+
+    /// Espelha os elementos (e o texto preso neles) em torno do eixo vertical `x = eixo`
+    /// (`horizontal`) ou do horizontal `y = eixo`. O texto muda de lugar, sem virar as letras.
+    pub fn espelhar(
+        &mut self,
+        ids: &[&str],
+        horizontal: bool,
+        eixo: f64,
+    ) -> Result<(), ErroEscrita> {
+        if !eixo.is_finite() {
+            return Err(ErroEscrita::ValorInvalido("eixo"));
+        }
+        for posicao in self.com_textos_presos(ids)? {
+            let geo = &self.cena.elementos[posicao].geo;
+            let linear = matches!(geo.tipo, Tipo::Linha | Tipo::Seta | Tipo::TracoLivre);
+            let imagem = geo.tipo == Tipo::Imagem;
+            let texto = geo.tipo == Tipo::Texto;
+            let (escala, angulo) = (geo.escala, geo.angulo);
+            let (chave, inicio, tamanho) = if horizontal {
+                ("x", geo.x, geo.largura)
+            } else {
+                ("y", geo.y, geo.altura)
+            };
+            // Em linha e traço, `x` e `y` são a origem dos pontos; nos outros, o canto.
+            let novo = if linear {
+                2.0 * eixo - inicio
+            } else {
+                2.0 * eixo - inicio - tamanho
+            };
+            self.mudar(posicao, |bruto| {
+                bruto.insert(chave.to_owned(), numero_json(novo));
+                if linear && let Some(Value::Array(pontos)) = bruto.get_mut("points") {
+                    let indice = usize::from(!horizontal);
+                    for ponto in pontos {
+                        let Value::Array(par) = ponto else { continue };
+                        if let Some(valor) = par.get_mut(indice)
+                            && let Some(n) = valor.as_f64()
+                        {
+                            *valor = numero_json(-n);
+                        }
+                    }
+                }
+                if imagem {
+                    let (sx, sy) = if horizontal {
+                        (-escala.0, escala.1)
+                    } else {
+                        (escala.0, -escala.1)
+                    };
+                    bruto.insert(
+                        "scale".to_owned(),
+                        Value::Array(vec![numero_json(sx), numero_json(sy)]),
+                    );
+                }
+                if angulo != 0.0 && !texto {
+                    let volta = std::f64::consts::TAU;
+                    bruto.insert(
+                        "angle".to_owned(),
+                        numero_json((volta - angulo).rem_euclid(volta)),
+                    );
+                }
+            });
+        }
+        Ok(())
+    }
+
+    /// Copia os elementos (e o texto preso neles), deslocados, por cima de todos. As ligações
+    /// entre os copiados são refeitas entre as cópias; as de fora ficam soltas. Devolve os ids
+    /// novos dos pedidos.
+    pub fn duplicar(&mut self, ids: &[&str], dx: f64, dy: f64) -> Result<Vec<String>, ErroEscrita> {
+        if !dx.is_finite() || !dy.is_finite() {
+            return Err(ErroEscrita::ValorInvalido("deslocamento"));
+        }
+        let mut posicoes = self.com_textos_presos(ids)?;
+        posicoes.sort_unstable();
+        let originais: Vec<(String, Map<String, Value>, Option<String>)> = posicoes
+            .iter()
+            .map(|&p| &self.cena.elementos[p])
+            .filter(|e| !e.geo.apagado)
+            .map(|e| {
+                (
+                    e.id.clone(),
+                    e.bruto.clone(),
+                    self.cena.textos_md.get(&e.id).cloned(),
+                )
+            })
+            .collect();
+        let mut novos: HashMap<String, String> = HashMap::new();
+        let mut grupos: HashMap<String, String> = HashMap::new();
+        for (antigo, bruto, cru) in &originais {
+            let mut dados = bruto.clone();
+            for chave in [
+                "id",
+                "index",
+                "seed",
+                "version",
+                "versionNonce",
+                "updated",
+                "isDeleted",
+                "boundElements",
+            ] {
+                dados.shift_remove(chave);
+            }
+            somar(&mut dados, "x", dx);
+            somar(&mut dados, "y", dy);
+            if let Some(cru) = cru {
+                dados.insert("rawText".to_owned(), Value::String(cru.clone()));
+            }
+            if let Some(Value::Array(lista)) = dados.get_mut("groupIds") {
+                for grupo in lista {
+                    let Value::String(nome) = grupo else { continue };
+                    let outro = match grupos.get(nome.as_str()) {
+                        Some(outro) => outro.clone(),
+                        None => {
+                            let outro = self.id_novo(21);
+                            grupos.insert(nome.clone(), outro.clone());
+                            outro
+                        }
+                    };
+                    *nome = outro;
+                }
+            }
+            let novo = self.inserir(dados)?;
+            novos.insert(antigo.clone(), novo);
+        }
+        for (antigo, bruto, _) in &originais {
+            let posicao = self.posicao(&novos[antigo])?;
+            let mapear = |valor: Option<&Value>| {
+                valor
+                    .and_then(Value::as_str)
+                    .and_then(|id| novos.get(id))
+                    .cloned()
+            };
+            let presos: Vec<Value> = bruto
+                .get("boundElements")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|item| {
+                    let id = mapear(item.get("id"))?;
+                    let mut item = item.as_object()?.clone();
+                    item.insert("id".to_owned(), Value::String(id));
+                    Some(Value::Object(item))
+                })
+                .collect();
+            let container = mapear(bruto.get("containerId"));
+            let ligar = |chave: &str| {
+                let ligacao = bruto.get(chave)?.as_object()?;
+                let id = mapear(ligacao.get("elementId"))?;
+                let mut ligacao = ligacao.clone();
+                ligacao.insert("elementId".to_owned(), Value::String(id));
+                Some(Value::Object(ligacao))
+            };
+            let (inicio, fim) = (ligar("startBinding"), ligar("endBinding"));
+            // O texto preso mantém a quebra de linha que tinha.
+            let quebrado = container
+                .is_some()
+                .then(|| bruto.get("text").cloned())
+                .flatten();
+            self.mudar(posicao, |novo| {
+                if !presos.is_empty() {
+                    novo.insert("boundElements".to_owned(), Value::Array(presos));
+                }
+                if novo.contains_key("containerId") {
+                    novo.insert(
+                        "containerId".to_owned(),
+                        container.map_or(Value::Null, Value::String),
+                    );
+                }
+                for (chave, valor) in [("startBinding", inicio), ("endBinding", fim)] {
+                    if novo.contains_key(chave) {
+                        novo.insert(chave.to_owned(), valor.unwrap_or(Value::Null));
+                    }
+                }
+                if let Some(quebrado) = quebrado {
+                    novo.insert("text".to_owned(), quebrado);
+                }
+            });
+        }
+        Ok(ids
+            .iter()
+            .filter_map(|&id| novos.get(id).cloned())
+            .collect())
+    }
+
+    /// Traz os elementos (e o texto preso neles) para a frente de todos, ou os manda para trás.
+    /// Só os movidos ganham um `index` fracionário novo.
+    pub fn reordenar(&mut self, ids: &[&str], para_frente: bool) -> Result<(), ErroEscrita> {
+        let escolhidos: HashSet<String> = self
+            .com_textos_presos(ids)?
+            .into_iter()
+            .map(|p| self.cena.elementos[p].id.clone())
+            .collect();
+        let antes = self.ids_em_ordem();
+        let (movidos, resto): (Vec<String>, Vec<String>) = antes
+            .iter()
+            .cloned()
+            .partition(|id| escolhidos.contains(id));
+        let quantos = movidos.len();
+        let nova: Vec<String> = if para_frente {
+            resto.into_iter().chain(movidos).collect()
+        } else {
+            movidos.into_iter().chain(resto).collect()
+        };
+        if nova == antes {
+            return Ok(());
+        }
+        self.desfeitos.clear();
+        if self.aberto.ordem.is_none() {
+            self.aberto.ordem = Some((antes, Vec::new()));
+        }
+        self.ordenar(&nova);
+        let total = self.cena.elementos.len();
+        let (inicio, fim) = if para_frente {
+            (total - quantos, total)
+        } else {
+            (0, quantos)
+        };
+        let indice = |e: &Elemento| {
+            e.bruto
+                .get("index")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        };
+        let mut anterior = inicio
+            .checked_sub(1)
+            .and_then(|p| indice(&self.cena.elementos[p]));
+        let seguinte = self.cena.elementos.get(fim).and_then(indice);
+        for posicao in inicio..fim {
+            // Arquivo antigo, sem `index`: a ordem da lista basta.
+            if !self.cena.elementos[posicao].bruto.contains_key("index") {
+                continue;
+            }
+            let novo = indice_entre(anterior.as_deref(), seguinte.as_deref());
+            anterior.clone_from(&novo);
+            self.mudar(posicao, |bruto| {
+                bruto.insert("index".to_owned(), novo.map_or(Value::Null, Value::String));
+            });
+        }
+        self.cena.revisao += 1;
+        Ok(())
+    }
+
+    fn ids_em_ordem(&self) -> Vec<String> {
+        self.cena.elementos.iter().map(|e| e.id.clone()).collect()
+    }
+
+    /// Põe os elementos na ordem dos ids dados (quem não está na lista vai para o fim).
+    fn ordenar(&mut self, ordem: &[String]) {
+        let lugar: HashMap<&str, usize> = ordem
+            .iter()
+            .enumerate()
+            .rev()
+            .map(|(posicao, id)| (id.as_str(), posicao))
+            .collect();
+        self.cena
+            .elementos
+            .sort_by_key(|e| lugar.get(e.id.as_str()).copied().unwrap_or(usize::MAX));
+        self.reindexar();
+    }
+
     /// Fecha o gesto: vira um passo do desfazer. `false` se nada mudou.
     pub fn concluir_passo(&mut self) -> bool {
         let mut passo = std::mem::take(&mut self.aberto);
@@ -508,6 +830,12 @@ impl CenaEditavel {
             mudanca.depois = self.cena.arquivos_md.get(&mudanca.file_id).cloned();
         }
         passo.arquivos.retain(|m| m.antes != m.depois);
+        if let Some((antes, _)) = passo.ordem.take() {
+            let depois = self.ids_em_ordem();
+            if antes != depois {
+                passo.ordem = Some((antes, depois));
+            }
+        }
         if passo.vazio() {
             return false;
         }
@@ -644,6 +972,13 @@ impl CenaEditavel {
                 &mudanca.depois
             };
             repor_entrada(&mut self.cena.arquivos_md, &mudanca.file_id, alvo.as_ref());
+        }
+        if let Some((antes, depois)) = &passo.ordem {
+            let alvo = if desfazendo { antes } else { depois };
+            // Num gesto cancelado o "depois" ainda não foi guardado.
+            if !alvo.is_empty() {
+                self.ordenar(alvo);
+            }
         }
         self.cena.revisao += 1;
     }
@@ -842,6 +1177,139 @@ fn completar(
     bruto
 }
 
+const BASE_62: &[u8; 62] = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+
+fn algarismo(c: u8) -> Option<usize> {
+    BASE_62.iter().position(|&a| a == c)
+}
+
+/// (parte inteira, fração) de um `index` fracionário.
+fn partes_do_indice(indice: &str) -> Option<(&str, &str)> {
+    let tamanho = match *indice.as_bytes().first()? {
+        c @ b'a'..=b'z' => usize::from(c - b'a') + 2,
+        c @ b'A'..=b'Z' => usize::from(b'Z' - c) + 2,
+        _ => return None,
+    };
+    if indice.len() < tamanho || !indice.bytes().all(|b| algarismo(b).is_some()) {
+        return None;
+    }
+    Some(indice.split_at(tamanho))
+}
+
+/// A parte inteira anterior.
+fn inteiro_antes(inteiro: &str) -> Option<String> {
+    let mut bytes = inteiro.bytes();
+    let cabeca = bytes.next()?;
+    let mut resto: Vec<u8> = bytes.collect();
+    let mut empresta = true;
+    for byte in resto.iter_mut().rev() {
+        if !empresta {
+            break;
+        }
+        match algarismo(*byte)? {
+            0 => *byte = BASE_62[61],
+            v => {
+                *byte = BASE_62[v - 1];
+                empresta = false;
+            }
+        }
+    }
+    let cabeca = match (empresta, cabeca) {
+        (false, c) => c,
+        (true, b'a') => return Some("Zz".to_owned()),
+        (true, b'A') => return None,
+        (true, c) => {
+            let anterior = c - 1;
+            if anterior < b'Z' {
+                resto.push(BASE_62[61]);
+            } else {
+                resto.pop();
+            }
+            anterior
+        }
+    };
+    Some(
+        std::iter::once(char::from(cabeca))
+            .chain(resto.into_iter().map(char::from))
+            .collect(),
+    )
+}
+
+/// Uma fração entre `a` e `b` (`None`: sem teto). Pede `a < b`.
+fn fracao_entre(a: &[u8], b: Option<&[u8]>) -> Option<Vec<u8>> {
+    if let Some(b) = b {
+        let mut comum = 0;
+        while comum < b.len() && a.get(comum).copied().unwrap_or(b'0') == b[comum] {
+            comum += 1;
+        }
+        if comum > 0 {
+            let mut saida = b[..comum].to_vec();
+            saida.extend(fracao_entre(
+                a.get(comum..).unwrap_or_default(),
+                Some(&b[comum..]),
+            )?);
+            return Some(saida);
+        }
+    }
+    let de = match a.first() {
+        Some(&c) => algarismo(c)?,
+        None => 0,
+    };
+    let ate = match b {
+        Some(b) => algarismo(*b.first()?)?,
+        None => BASE_62.len(),
+    };
+    if ate.checked_sub(de)? > 1 {
+        return Some(vec![BASE_62[(de + ate).div_ceil(2)]]);
+    }
+    if let Some(b) = b
+        && b.len() > 1
+    {
+        return Some(b[..1].to_vec());
+    }
+    let mut saida = vec![BASE_62[de]];
+    saida.extend(fracao_entre(a.get(1..).unwrap_or_default(), None)?);
+    Some(saida)
+}
+
+/// Um `index` fracionário entre dois (o `generateKeyBetween` do pacote `fractional-indexing`,
+/// que é de domínio público). `None` quando os vizinhos não permitem.
+fn indice_entre(a: Option<&str>, b: Option<&str>) -> Option<String> {
+    let juntar = |inteiro: &str, fracao: Vec<u8>| {
+        String::from_utf8(fracao)
+            .ok()
+            .map(|fracao| format!("{inteiro}{fracao}"))
+    };
+    match (a, b) {
+        (None, None) => indice_depois(None),
+        (Some(a), None) => indice_depois(Some(a)),
+        (None, Some(b)) => {
+            let (inteiro, fracao) = partes_do_indice(b)?;
+            if fracao.is_empty() {
+                inteiro_antes(inteiro)
+            } else {
+                Some(inteiro.to_owned())
+            }
+        }
+        (Some(a), Some(b)) => {
+            if a >= b {
+                return None;
+            }
+            let (ia, fa) = partes_do_indice(a)?;
+            let (ib, fb) = partes_do_indice(b)?;
+            if ia == ib {
+                return juntar(ia, fracao_entre(fa.as_bytes(), Some(fb.as_bytes()))?);
+            }
+            let proximo = indice_depois(Some(ia))?;
+            if proximo.as_str() < b {
+                Some(proximo)
+            } else {
+                juntar(ia, fracao_entre(fa.as_bytes(), None)?)
+            }
+        }
+    }
+}
+
 /// O índice fracionário (o `index` do Excalidraw, base 62) logo depois do maior que existe.
 /// `None` se o maior não está no formato: o Excalidraw conserta um índice nulo ao abrir.
 fn indice_depois(ultimo: Option<&str>) -> Option<String> {
@@ -927,6 +1395,22 @@ fn estimar(texto: &str, geo: &Geometria) -> (f64, f64) {
     (
         letras as f64 * tamanho * 0.55,
         linhas as f64 * tamanho * altura_linha,
+    )
+}
+
+// ---------------------------------------------------------------------------------------------
+// Desenho novo
+// ---------------------------------------------------------------------------------------------
+
+/// A linha de aviso que o plugin põe no começo do arquivo.
+const AVISO_DO_PLUGIN: &str = "==⚠  Switch to EXCALIDRAW VIEW in the MORE OPTIONS menu of this document. ⚠== You can decompress Drawing data with the command palette: 'Decompress current Excalidraw file'. For more info check in plugin settings under 'Saving'";
+const CENA_VAZIA: &str = "{\n\t\"type\": \"excalidraw\",\n\t\"version\": 2,\n\t\"source\": \"rustidian\",\n\t\"elements\": [],\n\t\"appState\": {\n\t\t\"theme\": \"light\",\n\t\t\"viewBackgroundColor\": \"#ffffff\",\n\t\t\"gridSize\": null\n\t},\n\t\"files\": {}\n}";
+
+/// O texto de um `.excalidraw.md` vazio, no molde da nossa amostra (bloco `compressed-json`).
+pub fn desenho_novo() -> String {
+    let bloco = em_pedacos("", &lz::comprimir_base64(CENA_VAZIA), "\n");
+    format!(
+        "---\n\nexcalidraw-plugin: parsed\ntags: [excalidraw]\n\n---\n{AVISO_DO_PLUGIN}\n\n\n# Excalidraw Data\n\n## Text Elements\n%%\n## Drawing\n```compressed-json\n{bloco}\n```\n%%"
     )
 }
 
@@ -2362,6 +2846,80 @@ mod tests {
         assert_eq!(bruto(&depois, LAPIS), bruto(&antes, LAPIS));
         assert_eq!(bruto(&depois, APAGADO), bruto(&antes, APAGADO));
         assert!(!depois.textos_md.contains_key(APAGADO));
+    }
+
+    #[test]
+    fn indice_fracionario_entre_dois() {
+        for (a, b) in [
+            (None, None),
+            (None, Some("a0")),
+            (None, Some("a0V")),
+            (Some("a0"), Some("a1")),
+            (Some("a0"), Some("a0V")),
+            (Some("a0V"), Some("a1")),
+            (Some("a1"), Some("a3")),
+            (Some("Zz"), Some("a0")),
+            (Some("az"), None),
+        ] {
+            let meio = indice_entre(a, b).unwrap_or_else(|| panic!("{a:?} {b:?}"));
+            assert!(a.is_none_or(|a| a < meio.as_str()), "{a:?} < {meio}");
+            assert!(b.is_none_or(|b| meio.as_str() < b), "{meio} < {b:?}");
+        }
+        assert_eq!(indice_entre(Some("a1"), Some("a1")), None);
+    }
+
+    #[test]
+    fn camadas_vao_e_voltam_com_o_desfazer() {
+        let original = amostra!("amostra-completa.excalidraw.md");
+        let mut cena = abrir(original);
+        cena.reordenar(&[CAIXA], true).unwrap();
+        assert!(cena.concluir_passo());
+        let novo = gravar(original, &cena);
+        let depois = reler(&novo);
+        let ids: Vec<&str> = depois.elementos.iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(&ids[ids.len() - 2..], [CAIXA, TEXTO_NA_CAIXA]);
+        let indices: Vec<&str> = depois
+            .elementos
+            .iter()
+            .map(|e| e.bruto["index"].as_str().unwrap())
+            .collect();
+        assert!(indices.windows(2).all(|p| p[0] < p[1]), "{indices:?}");
+        assert!(cena.desfazer());
+        let volta = reler(&gravar(&novo, &cena));
+        assert_eq!(volta.elementos[0].id, CAIXA);
+        assert_eq!(volta.elementos[0].bruto["index"], json!("a0"));
+    }
+
+    #[test]
+    fn duplicar_refaz_o_texto_preso_e_espelhar_vira_os_pontos() {
+        let original = amostra!("amostra-completa.excalidraw.md");
+        let mut cena = abrir(original);
+        let novos = cena.duplicar(&[CAIXA], 10.0, 20.0).unwrap();
+        cena.espelhar(&[LAPIS], true, 0.0).unwrap();
+        let depois = reler(&gravar(original, &cena));
+        let copia = bruto(&depois, &novos[0]);
+        assert_eq!(copia["x"], json!(50));
+        let preso = copia["boundElements"][0]["id"].as_str().unwrap();
+        assert_ne!(preso, TEXTO_NA_CAIXA);
+        assert_eq!(bruto(&depois, preso)["containerId"], json!(novos[0]));
+        assert_eq!(bruto(&depois, LAPIS)["points"][4], json!([-30.5, 18]));
+    }
+
+    #[test]
+    fn desenho_novo_abre_e_aceita_o_primeiro_elemento() {
+        let original = desenho_novo();
+        let caminho = std::path::Path::new("Desenho 2026-12-27 10h00.excalidraw.md");
+        assert!(super::super::e_desenho(caminho, &original));
+        let envelope = Envelope::ler(&original).unwrap();
+        assert_eq!(envelope.tipo, TipoBloco::Comprimido);
+        assert!(reler(&original).elementos.is_empty());
+        let mut cena = abrir(&original);
+        assert_eq!(tentar(&original, &cena).unwrap(), None);
+        cena.inserir(mapa(json!({"type": "text", "text": "Oi"})))
+            .unwrap();
+        let depois = reler(&gravar(&original, &cena));
+        assert_eq!(depois.elementos.len(), 1);
+        assert_eq!(depois.textos_md.len(), 1);
     }
 
     #[test]

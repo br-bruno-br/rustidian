@@ -822,7 +822,7 @@ fn suave(pontos: &[Ponto]) -> Vec<Ponto> {
 }
 
 /// Os pontos absolutos de uma linha, seta ou traço livre, já girados.
-fn pontos_absolutos(g: &Geometria) -> Vec<Ponto> {
+pub(super) fn pontos_absolutos(g: &Geometria) -> Vec<Ponto> {
     let absolutos: Vec<Ponto> = g.pontos.iter().map(|&(x, y)| [g.x + x, g.y + y]).collect();
     let Some(caixa) = Caixa::de_pontos(absolutos.iter().copied()) else {
         return absolutos;

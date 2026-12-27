@@ -1,14 +1,17 @@
-//! A aba de desenho **só para ver** e o desenho embutido numa nota (`![[x.excalidraw]]`).
+//! A aba de desenho e o desenho embutido numa nota (`![[x.excalidraw]]`).
 //! Zoom com Ctrl+roda (ou pinça) no ponteiro, roda para rolar, botão do meio ou Espaço+arrastar
-//! para mover, "Ajustar", "Ver como Markdown" e "Exportar SVG…".
+//! para mover, "Ajustar", "Ver como Markdown" e "Exportar SVG…". Com a edição ligada, a aba
+//! também edita (`editor.rs`); o desenho embutido é só para ver.
 //!
 //! Nada aqui toca no documento: a vista recebe o texto emprestado (`&str`) e devolve pedidos
-//! (`Saida`) para o app. A câmera vive na memória, por aba, e nunca vai para o arquivo.
+//! (`Saida`) para o app, entre eles o texto novo ao fim de um gesto. A câmera vive na memória,
+//! por aba, e nunca vai para o arquivo.
 
 use super::cena::{Alinhamento, Cena};
 use super::desenho::{self, Caixa, Cor, Fonte, Imagem, Pintura, Ponto, Prim, Texto};
+use super::editor::{Base, Edicao, Ferramenta};
 use super::exportar::{self, Aviso, Exportacao, Trabalho};
-use super::{Envelope, ModoTexto, resolver_desenho};
+use super::{Envelope, ModoTexto, nome_de_desenho_puro, resolver_desenho, texto_novo};
 use crate::{i18n::t, vault::Vault};
 use eframe::egui::{
     self, Color32, FontId, Pos2, Rect, Sense, Shape, Stroke, Vec2,
@@ -46,6 +49,8 @@ pub struct Saida {
     pub seguir: Option<String>,
     pub aviso: Option<String>,
     pub erro: Option<String>,
+    /// O texto novo do documento, ao fim de um gesto de edição.
+    pub novo_texto: Option<String>,
     /// Retângulos para o `ui_probe` do app.
     pub marcas: Vec<(&'static str, Rect)>,
 }
@@ -76,8 +81,8 @@ pub struct Estado {
     /// O texto do documento de onde a cena saiu: se muda, relê.
     fonte: String,
     carga: Carga,
-    /// A pintura do tema (claro ou escuro) em que foi feita.
-    pintura: Option<(bool, Arc<Pintura>)>,
+    /// A pintura, com o tema (claro ou escuro) e a revisão da cena em que foi feita.
+    pintura: Option<(bool, u64, Arc<Pintura>)>,
     /// O ponto do desenho que fica no canto de cima à esquerda.
     pan: [f64; 2],
     zoom: f32,
@@ -85,6 +90,7 @@ pub struct Estado {
     area: Rect,
     /// Caminho do `[[...]]` → URI do arquivo do cofre.
     uris: HashMap<String, String>,
+    edicao: Edicao,
 }
 
 impl Estado {
@@ -119,6 +125,7 @@ impl Estado {
             ajustar: true,
             area: Rect::NOTHING,
             uris: HashMap::new(),
+            edicao: Edicao::default(),
         }
     }
 
@@ -164,7 +171,41 @@ impl Estado {
     pub fn itens(&self) -> usize {
         self.pintura
             .as_ref()
-            .map_or(0, |(_, pintura)| pintura.itens.len())
+            .map_or(0, |(_, _, pintura)| pintura.itens.len())
+    }
+
+    /// Os ids selecionados na edição.
+    pub fn selecao(&self) -> &[String] {
+        &self.edicao.selecao
+    }
+
+    /// Fecha o gesto de edição: o texto novo sai em `saida` para o app salvar.
+    fn gravar(&mut self, saida: &mut Saida) {
+        if let Some(erro) = self.edicao.erro.take() {
+            saida.erro = Some(erro);
+        }
+        if !std::mem::take(&mut self.edicao.pendente) {
+            return;
+        }
+        let Some(cena) = self.edicao.cena.as_ref() else {
+            return;
+        };
+        match texto_novo(&self.fonte, cena) {
+            Ok(Some(novo)) => {
+                if let Carga::Pronta(lido) = &mut self.carga {
+                    lido.cena = cena.cena().clone();
+                }
+                self.fonte.clone_from(&novo);
+                saida.novo_texto = Some(novo);
+            }
+            Ok(None) => {}
+            // O que não se grava também não fica na tela.
+            Err(erro) => {
+                saida.erro = Some(erro.to_string());
+                self.edicao.cena = None;
+                self.pintura = None;
+            }
+        }
     }
 
     /// Os dados para exportar o desenho como está (sempre no tema claro: é um documento).
@@ -210,7 +251,8 @@ impl Gerente {
         self.exportacao.poll(ctx)
     }
 
-    /// Desenha a aba `aba`, que mostra o documento `caminho` com o texto `texto`.
+    /// Desenha a aba `aba`, que mostra o documento `caminho` com o texto `texto`. Com `editar`
+    /// desligado, a aba é só para ver.
     pub fn show(
         &mut self,
         ui: &mut egui::Ui,
@@ -218,6 +260,7 @@ impl Gerente {
         caminho: &Path,
         texto: &str,
         vault: Option<&Vault>,
+        editar: bool,
     ) -> Saida {
         let ctx = ui.ctx().clone();
         let guardado = self
@@ -231,6 +274,7 @@ impl Gerente {
                 && let Some(antigo) = self.abas.get(&aba)
             {
                 (novo.pan, novo.zoom, novo.ajustar) = (antigo.pan, antigo.zoom, antigo.ajustar);
+                novo.edicao.herdar(&antigo.edicao);
             }
             self.abas.insert(aba, novo);
         }
@@ -240,6 +284,10 @@ impl Gerente {
             return saida;
         };
         estado.receber();
+        if !editar && estado.edicao.cena.is_some() {
+            estado.edicao = Edicao::default();
+            estado.pintura = None;
+        }
 
         let pronta = matches!(estado.carga, Carga::Pronta(_));
         let mut exportar = false;
@@ -261,6 +309,11 @@ impl Gerente {
                 ui.weak(format!("{:.0}%", estado.zoom * 100.0));
             }
         });
+        if editar && pronta {
+            estado
+                .edicao
+                .barra(ui, nome_de_desenho_puro(caminho), &mut saida.marcas);
+        }
         ui.add_space(4.0);
 
         let erro = estado.erro().map(str::to_owned);
@@ -278,7 +331,8 @@ impl Gerente {
                 ui.label(t("Opening drawing…"));
             });
         } else {
-            tela(ui, estado, vault, &mut saida);
+            tela(ui, estado, vault, &mut saida, editar.then_some(aba));
+            estado.gravar(&mut saida);
         }
 
         if exportar && let Some(trabalho) = estado.trabalho(vault) {
@@ -312,21 +366,21 @@ fn ajuste(caixa: Option<Caixa>, tamanho: Vec2) -> ([f64; 2], f32) {
 }
 
 #[derive(Clone, Copy)]
-struct Camera {
+pub(super) struct Camera {
     origem: Pos2,
     pan: [f64; 2],
-    zoom: f32,
+    pub(super) zoom: f32,
 }
 
 impl Camera {
-    fn tela(&self, p: Ponto) -> Pos2 {
+    pub(super) fn tela(&self, p: Ponto) -> Pos2 {
         Pos2::new(
             self.origem.x + (p[0] - self.pan[0]) as f32 * self.zoom,
             self.origem.y + (p[1] - self.pan[1]) as f32 * self.zoom,
         )
     }
 
-    fn desenho(&self, p: Pos2) -> Ponto {
+    pub(super) fn desenho(&self, p: Pos2) -> Ponto {
         [
             self.pan[0] + f64::from((p.x - self.origem.x) / self.zoom),
             self.pan[1] + f64::from((p.y - self.origem.y) / self.zoom),
@@ -334,24 +388,55 @@ impl Camera {
     }
 }
 
-/// A tela do desenho: câmera, gestos e pintura.
-fn tela(ui: &mut egui::Ui, estado: &mut Estado, vault: Option<&Vault>, saida: &mut Saida) {
+/// A pintura guardada, refeita quando o tema ou a cena mudam.
+fn pintura_de(
+    guardada: &mut Option<(bool, u64, Arc<Pintura>)>,
+    cena: &Cena,
+    modo: ModoTexto,
+    revisao: u64,
+    escuro: bool,
+) -> Arc<Pintura> {
+    match guardada {
+        Some((tema, qual, pintura)) if *tema == escuro && *qual == revisao => pintura.clone(),
+        _ => {
+            let nova = Arc::new(desenho::pintar(cena, modo, escuro));
+            *guardada = Some((escuro, revisao, nova.clone()));
+            nova
+        }
+    }
+}
+
+/// A tela do desenho: câmera, gestos e pintura. `editar` traz o id da aba quando se pode editar.
+fn tela(
+    ui: &mut egui::Ui,
+    estado: &mut Estado,
+    vault: Option<&Vault>,
+    saida: &mut Saida,
+    editar: Option<u64>,
+) {
     let escuro = ui.visuals().dark_mode;
     let Carga::Pronta(lido) = &estado.carga else {
         return;
     };
-    let pintura = match &estado.pintura {
-        Some((tema, pintura)) if *tema == escuro => pintura.clone(),
-        _ => {
-            let nova = Arc::new(desenho::pintar(&lido.cena, lido.modo, escuro));
-            estado.pintura = Some((escuro, nova.clone()));
-            nova
-        }
-    };
+    let pintura = pintura_de(
+        &mut estado.pintura,
+        estado.edicao.cena(&lido.cena),
+        lido.modo,
+        estado.edicao.revisao(),
+        escuro,
+    );
     let fundo = desenho::cor_de_fundo(&lido.cena);
 
     let area = ui.available_rect_before_wrap();
-    let resposta = ui.allocate_rect(area, Sense::click_and_drag());
+    // O id é fixo para o foco (e o teclado) ficar no desenho entre os quadros.
+    let resposta = match editar {
+        Some(aba) => {
+            ui.advance_cursor_after_rect(area);
+            let id = ui.scope_id().with(("excalidraw-canvas", aba));
+            ui.interact(area, id, Sense::click_and_drag())
+        }
+        None => ui.allocate_rect(area, Sense::click_and_drag()),
+    };
     resposta.widget_info(|| {
         egui::WidgetInfo::labeled(egui::Role::Image, true, t("Excalidraw drawing"))
     });
@@ -393,7 +478,7 @@ fn tela(ui: &mut egui::Ui, estado: &mut Estado, vault: Option<&Vault>, saida: &m
 
     // Mover: botão do meio, ou Espaço+arrastar.
     let espaco =
-        !ui.ctx().egui_wants_keyboard_input() && ui.input(|input| input.key_down(egui::Key::Space));
+        !ui.ctx().text_edit_focused() && ui.input(|input| input.key_down(egui::Key::Space));
     if resposta.dragged_by(egui::PointerButton::Middle)
         || espaco && resposta.dragged_by(egui::PointerButton::Primary)
     {
@@ -419,15 +504,36 @@ fn tela(ui: &mut egui::Ui, estado: &mut Estado, vault: Option<&Vault>, saida: &m
             .filter(|item| item.caixa.contem(ponto))
             .find_map(|item| item.link.as_deref())
     };
-    if !espaco && resposta.hovered() && ponteiro.and_then(link_em).is_some() {
+    // Com uma ferramenta de criar na mão, o clique não segue link.
+    let selecionando = editar.is_none() || estado.edicao.ferramenta == Ferramenta::Selecao;
+    if !espaco && selecionando && resposta.hovered() && ponteiro.and_then(link_em).is_some() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     if !espaco
-        && resposta.clicked()
+        && selecionando
+        && resposta.clicked_by(egui::PointerButton::Primary)
         && let Some(link) = resposta.interact_pointer_pos().and_then(link_em)
     {
         saida.seguir = Some(destino_do_link(link).to_owned());
     }
+
+    let base = editar.map(|aba| Base {
+        lido: &lido.cena,
+        fonte: &estado.fonte,
+        vault,
+        aba,
+    });
+    if let Some(base) = &base {
+        estado.edicao.interagir(ui, &resposta, camera, base, espaco);
+    }
+    // Um gesto deste quadro já aparece nele.
+    let pintura = pintura_de(
+        &mut estado.pintura,
+        estado.edicao.cena(&lido.cena),
+        lido.modo,
+        estado.edicao.revisao(),
+        escuro,
+    );
 
     let pintor = ui.painter_at(area);
     // No tema escuro o fundo é o do app.
@@ -448,6 +554,18 @@ fn tela(ui: &mut egui::Ui, estado: &mut Estado, vault: Option<&Vault>, saida: &m
         uri_da_imagem(vault, caminho, fonte)
     };
     pintar_itens(ui.ctx(), &pintor, camera, &pintura, area, &mut resolver);
+    if let Some(base) = &base {
+        let visual = ui.visuals();
+        let (cor, miolo) = (visual.hyperlink_color, visual.extreme_bg_color);
+        estado
+            .edicao
+            .pintar_sobre(&pintor, camera, &lido.cena, cor, miolo);
+        if estado.edicao.dono(resposta.id) {
+            estado.edicao.campo_de_texto(ui, camera, area, base);
+            let centro = camera.desenho(area.center());
+            estado.edicao.escolher_imagem(ui.ctx(), centro, base);
+        }
+    }
 }
 
 /// `[[Nota]]` → `Nota`; um endereço fica como está.

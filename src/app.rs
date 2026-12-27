@@ -3933,6 +3933,7 @@ impl NotesApp {
                 ),
                 FileAction::NewNote(folder) => self.create_note_in(&folder),
                 FileAction::NewCanvas(folder) => self.create_canvas_in(&folder),
+                FileAction::NewDrawing(folder) => self.create_drawing_in(&folder),
                 FileAction::NewFolder(folder) => {
                     self.ask(Dialog::NewFolder);
                     self.dialog_path = Some(folder);
@@ -5517,7 +5518,8 @@ impl NotesApp {
             }
             return;
         }
-        // O desenho do Excalidraw: só para ver, o documento vai emprestado e nada é gravado.
+        // O desenho do Excalidraw: a vista devolve o texto novo ao fim de cada gesto, e ele segue
+        // o salvar de sempre. Com a edição desligada, é só para ver.
         if tab.is_drawing_tab() {
             self.pending_anchor = None;
             let outcome = self.desenhos.show(
@@ -5526,11 +5528,17 @@ impl NotesApp {
                 &tab.document.path,
                 &tab.document.text,
                 self.vault.as_ref(),
+                self.editor_preferences.excalidraw_edit,
             );
             if crate::ui_probe::enabled() {
                 for (name, rect) in &outcome.marcas {
                     crate::ui_probe::record(ui.ctx(), *name, *rect);
                 }
+            }
+            if let Some(texto) = outcome.novo_texto {
+                tab.document.text = texto;
+                tab.edited();
+                ui.ctx().request_repaint();
             }
             if let Some(error) = outcome.erro {
                 self.error = Some(error);
@@ -8480,6 +8488,15 @@ impl NotesApp {
             }
             "New note" => self.create_note(),
             "New canvas" => self.create_canvas_in(Path::new("")),
+            rustidian::commands::NEW_DRAWING => {
+                let pasta = self
+                    .tabs
+                    .get(self.active)
+                    .and_then(|tab| tab.document.path.parent())
+                    .map(Path::to_owned)
+                    .unwrap_or_default();
+                self.create_drawing_in(&pasta);
+            }
             "New folder" => self.ask(Dialog::NewFolder),
             "Add property" => self.ask(Dialog::AddProperty),
             "Rename or move file" => {
@@ -9233,6 +9250,67 @@ impl NotesApp {
         } else {
             self.tabs.push(Tab::new(document));
             self.active = self.tabs.len() - 1;
+        }
+        self.ctx.request_repaint();
+    }
+
+    /// "Novo desenho": um `.excalidraw.md` vazio em `folder`, sem sobrescrever nada, já aberto.
+    fn create_drawing_in(&mut self, folder: &Path) {
+        use rustidian::i18n::t;
+        let Some(vault) = &mut self.vault else {
+            self.error = Some(t("Open a vault before creating a drawing.").into());
+            return;
+        };
+        let base = format!("Desenho {}", chrono::Local::now().format("%Y-%m-%d %Hh%M"));
+        let mut created = None;
+        for number in 1..10_000u32 {
+            let name = if number == 1 {
+                format!("{base}.excalidraw.md")
+            } else {
+                format!("{base} {number}.excalidraw.md")
+            };
+            let path = folder.join(name);
+            let absolute = vault.root.join(&path);
+            if std::fs::symlink_metadata(&absolute).is_ok() {
+                continue;
+            }
+            let mut document = Document::new(path);
+            document.text = rustidian::excalidraw::desenho_novo();
+            match vault.save(&mut document) {
+                Ok(()) => {
+                    created = Some(document.path);
+                    break;
+                }
+                // Outra janela pode ter criado este nome agora: tenta o próximo.
+                Err(_) if std::fs::symlink_metadata(&absolute).is_ok() => continue,
+                Err(error) => {
+                    self.error = Some(error);
+                    return;
+                }
+            }
+        }
+        let Some(path) = created else {
+            self.error = Some(t("No free drawing name was found.").into());
+            return;
+        };
+        self.refresh_file_views();
+        self.dialog = None;
+        self.error = None;
+        self.status = format!(
+            "{}: {}",
+            t("Drawing created"),
+            rustidian::paths::display_path(&path)
+        );
+        let new_tab = !self
+            .tabs
+            .get(self.active)
+            .is_some_and(|tab| tab.document.is_blank() && !tab.pinned);
+        self.open_note_at(&path, new_tab);
+        // A aba em branco reaproveitada também abre desenhada.
+        if let Some(tab) = self.tabs.get_mut(self.active)
+            && tab.document.path == path
+        {
+            tab.open_drawing_view();
         }
         self.ctx.request_repaint();
     }
