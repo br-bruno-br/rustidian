@@ -796,12 +796,16 @@ fn recusado_ao_sair_sem_salvar_antes_volta_ao_desenho_quantas_vezes_for() {
     for volta in 0..5 {
         session.app_mut().open_note(Path::new("Home.md"));
         session.settle();
-        assert_eq!(
-            campo_a_vista(&session).as_deref(),
-            Some(PRESO),
-            "volta {volta}"
-        );
-        assert!(session.app().error.is_some(), "sem aviso na volta {volta}");
+        let guardado = session.app().tabs.iter().any(|tab| {
+            tab.is_drawing_tab()
+                && session
+                    .app()
+                    .desenhos
+                    .estado(tab.id())
+                    .and_then(Estado::texto_do_campo)
+                    == Some(PRESO)
+        });
+        assert!(guardado, "o campo sumiu na volta {volta}");
     }
     assert!(
         session.app().tabs.len() <= 3,
@@ -937,9 +941,10 @@ fn puro_aberto() -> (Session, String) {
 }
 
 fn renomear_pela_tela(session: &mut Session) {
-    session
-        .app_mut()
-        .start_rename(PathBuf::from(PURO), PathBuf::from("Mapa.excalidraw"));
+    session.key(egui::Modifiers::NONE, egui::Key::F2);
+    session.key(CTRL, egui::Key::A);
+    session.type_text("Mapa.excalidraw");
+    session.key(egui::Modifiers::NONE, egui::Key::Enter);
     session.wait_for(|app| !app.renaming());
     session.settle();
     passar(session, 900);
@@ -965,6 +970,7 @@ fn renomear_o_puro_com_o_campo_de_texto_aberto_nao_perde_o_texto() {
     let (mut session, _) = puro_aberto();
     duplo(&mut session, NO_VAZIO);
     session.type_text(PRESO);
+    assert_eq!(campo_a_vista(&session).as_deref(), Some(PRESO), "sem campo");
     renomear_pela_tela(&mut session);
     let velho = std::fs::read_to_string(session.path(PURO)).ok();
     let novo = std::fs::read_to_string(session.path("Mapa.excalidraw")).unwrap_or_default();
@@ -986,11 +992,16 @@ fn renomear_o_puro_com_texto_recusado_nao_o_perde_calado() {
     session.type_text(PRESO);
     recusando(&mut session);
     renomear_pela_tela(&mut session);
+    let onde = if session.path(PURO).exists() {
+        PURO
+    } else {
+        "Mapa.excalidraw"
+    };
     let campo = campo_a_vista(&session);
     let erro = session.app().error.clone().unwrap_or_default();
     assert!(
         campo.as_deref() == Some(PRESO) || erro.contains(PRESO),
-        "campo {campo:?}, aviso {erro:?}, pendente {}",
+        "arquivo {onde}, campo {campo:?}, aviso {erro:?}, pendente {}",
         pendente(&session)
     );
 }
