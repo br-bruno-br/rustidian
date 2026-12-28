@@ -18,8 +18,10 @@ use rustidian::excalidraw::{Cena, Envelope};
 use serde_json::{Value, json};
 
 const FPS: f32 = 12.0;
-/// Doze segundos, o teto de cada vídeo.
+/// Doze segundos, o teto de cada vídeo (menos o da arte, que leva mais para ser desenhada).
 const MAXIMO: usize = 144;
+/// Vinte segundos.
+const MAXIMO_DA_ARTE: usize = 240;
 const NENHUM: egui::Modifiers = egui::Modifiers::NONE;
 
 struct Filme {
@@ -34,27 +36,7 @@ struct Filme {
 impl Filme {
     /// Abre o app num cofre `Caderno/` com estes arquivos, do tamanho do vídeo.
     fn novo(cena: &str, arquivos: &[(&str, &str)], paleta: Palette, escuro: bool) -> Self {
-        isolate_user_state();
-        let folder = tempfile::tempdir().expect("cofre temporário");
-        let root = folder.path().join("Caderno");
-        std::fs::create_dir_all(&root).expect("pasta do cofre");
-        for (nome, texto) in arquivos {
-            let caminho = root.join(nome);
-            std::fs::create_dir_all(caminho.parent().expect("pasta da nota"))
-                .expect("pasta da nota");
-            std::fs::write(caminho, texto).expect("arquivo do cofre");
-        }
-        let harness = Harness::builder()
-            .with_size(egui::vec2(1280.0, 800.0))
-            .with_pixels_per_point(1.0)
-            .with_step_dt(1.0 / FPS)
-            .with_render_cursor(true)
-            .allow_missing_glyphs()
-            .with_accessibility_check(false)
-            .build_eframe(move |cc| NotesApp::new(cc, &root, Instant::now(), None));
-        let mut session = Session { folder, harness };
-        session.wait_for(|app| app.vault.is_some() && app.loading.is_none());
-        vestir(&mut session, paleta, escuro);
+        let session = abrir_para_filmar(arquivos, paleta, escuro, 1.0);
         let dir = pasta().join("quadros").join(cena);
         std::fs::create_dir_all(&dir).expect("pasta dos quadros");
         Self {
@@ -177,10 +159,15 @@ impl Filme {
     }
 
     fn fim(self) {
+        self.fim_ate(MAXIMO);
+    }
+
+    fn fim_ate(self, maximo: usize) {
         eprintln!("cena {}: {} quadros", self.dir.display(), self.quadros);
         assert!(
-            self.quadros <= MAXIMO,
-            "a cena passou de 12 s: {} quadros",
+            self.quadros <= maximo,
+            "a cena passou de {} s: {} quadros",
+            maximo / FPS as usize,
             self.quadros
         );
         let legendas: String = self
@@ -190,6 +177,36 @@ impl Filme {
             .collect();
         std::fs::write(self.dir.join("legendas.txt"), legendas).expect("gravar as legendas");
     }
+}
+
+/// Abre o app num cofre `Caderno/` com estes arquivos, na janela do vídeo.
+fn abrir_para_filmar(
+    arquivos: &[(&str, &str)],
+    paleta: Palette,
+    escuro: bool,
+    escala: f32,
+) -> Session {
+    isolate_user_state();
+    let folder = tempfile::tempdir().expect("cofre temporário");
+    let root = folder.path().join("Caderno");
+    std::fs::create_dir_all(&root).expect("pasta do cofre");
+    for (nome, texto) in arquivos {
+        let caminho = root.join(nome);
+        std::fs::create_dir_all(caminho.parent().expect("pasta da nota")).expect("pasta da nota");
+        std::fs::write(caminho, texto).expect("arquivo do cofre");
+    }
+    let harness = Harness::builder()
+        .with_size(egui::vec2(1280.0, 800.0))
+        .with_pixels_per_point(escala)
+        .with_step_dt(1.0 / FPS)
+        .with_render_cursor(true)
+        .allow_missing_glyphs()
+        .with_accessibility_check(false)
+        .build_eframe(move |cc| NotesApp::new(cc, &root, Instant::now(), None));
+    let mut session = Session { folder, harness };
+    session.wait_for(|app| app.vault.is_some() && app.loading.is_none());
+    vestir(&mut session, paleta, escuro);
+    session
 }
 
 fn pedacos(texto: &str) -> Vec<String> {
@@ -519,6 +536,46 @@ impl Filme {
         self.clicar();
     }
 
+    /// Como o `botao`, um quadro mais ligeiro.
+    fn toque(&mut self, nome: &str) {
+        let alvo = self
+            .session
+            .harness
+            .query_all_by_label(nome)
+            .map(|no| no.rect())
+            .next()
+            .unwrap_or_else(|| panic!("o botão {nome}"))
+            .center();
+        self.mover(alvo, 4);
+        self.clicar();
+    }
+
+    /// Um traço à mão pelos pontos do desenho: vai até o começo em `ida` quadros, aperta, passa
+    /// por todos os pontos e solta. A ferramenta recebe cada ponto; o filme, `quadros` fotos.
+    fn riscar(&mut self, pontos: &[Pt], ida: usize, quadros: usize) {
+        let tela: Vec<egui::Pos2> = pontos.iter().map(|&p| self.no_desenho(p)).collect();
+        self.mover(tela[0], ida);
+        let botao = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: NENHUM,
+        };
+        self.session.harness.event(botao(tela[0], true));
+        self.session.harness.step();
+        let resto = tela.len() - 1;
+        for (i, &ponto) in tela.iter().enumerate().skip(1) {
+            self.session.harness.hover_at(ponto);
+            self.session.harness.step();
+            if i * quadros / resto > (i - 1) * quadros / resto {
+                self.foto();
+            }
+        }
+        self.mouse = tela[resto];
+        self.session.harness.event(botao(self.mouse, false));
+        self.quadro();
+    }
+
     fn cena_gravada(&self) -> Cena {
         Cena::de(&Envelope::ler(&self.session.active_text()).expect("envelope")).expect("cena")
     }
@@ -631,6 +688,743 @@ fn videos_readme_desenho() {
     filme.tirar_mouse();
     filme.parar(6);
     filme.fim();
+}
+
+// ------------------------------------------------------------------ "Fim de tarde na serra"
+//
+// A ilustração do README, desenhada aqui em código: o fundo (céu, serra, lago, margem, casa e
+// pinheiros) já vem no arquivo, travado, e o filme desenha por cima com as ferramentas do app o
+// sol, o reflexo, a janela acesa, os pássaros, a grama e a assinatura.
+
+type Pt = [f32; 2];
+
+/// Catmull-Rom, a mesma do renderizador, com um ponto a cada 2,5 unidades: o lápis anda em curva.
+fn curva(controle: &[Pt]) -> Vec<Pt> {
+    let ultimo = controle.len() - 1;
+    let mut saida = vec![controle[0]];
+    for (i, par) in controle.windows(2).enumerate() {
+        let p0 = controle[i.saturating_sub(1)];
+        let (p1, p2) = (par[0], par[1]);
+        let p3 = controle[(i + 2).min(ultimo)];
+        let passos = ((p2[0] - p1[0]).hypot(p2[1] - p1[1]) / 2.5).ceil().max(1.0) as usize;
+        for passo in 1..=passos {
+            let t = passo as f32 / passos as f32;
+            let (t2, t3) = (t * t, t * t * t);
+            let eixo = |k: usize| {
+                0.5 * (2.0 * p1[k]
+                    + (p2[k] - p0[k]) * t
+                    + (2.0 * p0[k] - 5.0 * p1[k] + 4.0 * p2[k] - p3[k]) * t2
+                    + (3.0 * p1[k] - p0[k] - 3.0 * p2[k] + p3[k]) * t3)
+            };
+            saida.push([eixo(0), eixo(1)]);
+        }
+    }
+    saida
+}
+
+/// Os elementos do fundo, na ordem de pintura. Vão travados: o laço e o clique não os pegam.
+#[derive(Default)]
+struct Fundo(Vec<Value>);
+
+impl Fundo {
+    fn por(&mut self, tipo: &str, caixa: [i32; 4], mut extra: Value) {
+        extra["locked"] = json!(true);
+        let id = format!("fundo{:03}", self.0.len());
+        self.0.push(elemento(&id, tipo, caixa, extra));
+    }
+
+    /// Linha ou traço livre pelos pontos dados, com o resto do estilo em `extra`.
+    fn pelos_pontos(&mut self, tipo: &str, pontos: &[Pt], mut extra: Value) {
+        let decimo = |v: f32| (f64::from(v) * 10.0).round() / 10.0;
+        let [x, y] = pontos[0].map(f32::round);
+        let relativos: Vec<[f64; 2]> = pontos
+            .iter()
+            .map(|p| [decimo(p[0] - x), decimo(p[1] - y)])
+            .collect();
+        let medida = |k: usize| {
+            let (menor, maior) = relativos
+                .iter()
+                .fold((0.0_f64, 0.0_f64), |(a, b), p| (a.min(p[k]), b.max(p[k])));
+            (maior - menor).round() as i32
+        };
+        extra["points"] = json!(relativos);
+        self.por(tipo, [x as i32, y as i32, medida(0), medida(1)], extra);
+    }
+
+    /// Uma área de contorno livre. A borda da mesma cor alisa o serrilhado; translúcida, fica sem
+    /// borda (a sobreposição escureceria o contorno).
+    fn area(&mut self, cor: &str, contorno: &[Pt], opacidade: u32) {
+        let mut pontos = contorno.to_vec();
+        // Fecha meio ponto antes do começo: dois vértices no mesmo lugar atrapalham o corte em
+        // triângulos dos polígonos com reentrância.
+        let (primeiro, ultimo) = (pontos[0], pontos[pontos.len() - 1]);
+        let (dx, dy) = (ultimo[0] - primeiro[0], ultimo[1] - primeiro[1]);
+        let passo = 0.6 / dx.hypot(dy);
+        pontos.push([primeiro[0] + dx * passo, primeiro[1] + dy * passo]);
+        let borda = if opacidade < 100 { "transparent" } else { cor };
+        self.pelos_pontos(
+            "line",
+            &pontos,
+            json!({
+                "strokeColor": borda, "backgroundColor": cor, "strokeWidth": 1,
+                "opacity": opacidade
+            }),
+        );
+    }
+
+    fn risco(&mut self, cor: &str, pontos: &[Pt], espessura: u32, opacidade: u32) {
+        self.pelos_pontos(
+            "line",
+            pontos,
+            json!({"strokeColor": cor, "strokeWidth": espessura, "opacity": opacidade}),
+        );
+    }
+
+    /// Um retângulo ou elipse só de preenchimento.
+    fn cheio(&mut self, tipo: &str, cor: &str, caixa: [i32; 4], opacidade: u32) {
+        self.por(
+            tipo,
+            caixa,
+            json!({"strokeColor": "transparent", "backgroundColor": cor, "opacity": opacidade}),
+        );
+    }
+
+    /// O pinheiro de cinco saias, do chão em (`x`, `base`) até `altura` acima.
+    fn pinheiro(&mut self, x: f32, base: f32, altura: f32, cor: &str) {
+        self.cheio(
+            "rectangle",
+            "#2b2130",
+            [x as i32 - 3, base as i32 - 8, 6, 12],
+            100,
+        );
+        let mut esquerda = Vec::new();
+        for saia in 1..=5 {
+            let fracao = saia as f32 / 5.0;
+            let y = base - 8.0 - (altura - 8.0) * (1.0 - fracao);
+            let meia = altura * 0.27 * (0.35 + 0.65 * fracao);
+            esquerda.push([(x - meia).round(), y.round()]);
+            if saia < 5 {
+                let acima = y - (altura - 8.0) / 5.0 * 0.3;
+                esquerda.push([(x - meia * 0.45).round(), acima.round()]);
+            }
+        }
+        let mut contorno = vec![[x, base - altura]];
+        contorno.extend_from_slice(&esquerda);
+        contorno.extend(esquerda.iter().rev().map(|p| [2.0 * x - p[0], p[1]]));
+        self.area(cor, &contorno, 100);
+    }
+}
+
+const LARGURA_DA_ARTE: f32 = 860.0;
+const ALTURA_DA_ARTE: f32 = 540.0;
+const HORIZONTE: f32 = 350.0;
+
+/// Uma faixa de borda ondulada em `y`, de lado a lado, descendo até `base`.
+fn faixa(y: f32, onda: f32, fase: f32, base: f32) -> Vec<Pt> {
+    let mut pontos: Vec<Pt> = (0..=43)
+        .map(|i| {
+            let x = (i as f32 * 20.0).min(LARGURA_DA_ARTE);
+            let desvio =
+                onda * (x / 97.0 + fase).sin() + onda * 0.5 * (x / 41.0 + 2.0 * fase).sin();
+            [x, (y + desvio).round()]
+        })
+        .collect();
+    pontos.extend([[LARGURA_DA_ARTE, base], [0.0, base]]);
+    pontos
+}
+
+/// Uma nuvem comprida, de pontas redondas.
+fn capsula([cx, cy]: Pt, largura: f32, altura: f32) -> Vec<Pt> {
+    let raio = altura / 2.0;
+    let mut pontos = Vec::new();
+    for (centro, inicio) in [
+        (cx + largura / 2.0 - raio, -90.0_f32),
+        (cx - largura / 2.0 + raio, 90.0),
+    ] {
+        for i in 0..=10 {
+            let angulo = (inicio + 18.0 * i as f32).to_radians();
+            pontos.push([centro + raio * angulo.cos(), cy + raio * angulo.sin()]);
+        }
+    }
+    pontos
+}
+
+/// O reflexo de um perfil de serra na água, achatado.
+fn espelho(perfil: &[Pt], achatar: f32) -> Vec<Pt> {
+    perfil
+        .iter()
+        .map(|&[x, y]| [x, HORIZONTE + (HORIZONTE - y) * achatar])
+        .collect()
+}
+
+fn ceu(fundo: &mut Fundo) {
+    let largura = LARGURA_DA_ARTE as i32;
+    fundo.cheio(
+        "rectangle",
+        "#2c2858",
+        [0, 0, largura, HORIZONTE as i32],
+        100,
+    );
+    let faixas = [
+        ("#43316c", 38.0),
+        ("#633b76", 72.0),
+        ("#8a4676", 106.0),
+        ("#b35672", 138.0),
+        ("#d86967", 170.0),
+        ("#ee8560", 200.0),
+        ("#f6a163", 232.0),
+        ("#fabd6f", 264.0),
+        ("#fcd486", 296.0),
+        ("#fde6a4", 324.0),
+    ];
+    for (i, (cor, y)) in faixas.into_iter().enumerate() {
+        fundo.area(cor, &faixa(y, 5.0, i as f32 * 1.9, HORIZONTE), 100);
+    }
+    for [x, y, lado] in [
+        [48, 18, 4],
+        [131, 40, 3],
+        [224, 14, 3],
+        [318, 30, 4],
+        [437, 12, 3],
+        [520, 38, 3],
+        [667, 20, 4],
+        [742, 48, 3],
+        [818, 16, 3],
+        [388, 52, 2],
+    ] {
+        fundo.cheio("ellipse", "#fff1d0", [x, y, lado, lado], 80);
+    }
+    // O clarão onde o sol vai nascer do lápis.
+    fundo.cheio("ellipse", "#fff0b0", [475, 132, 200, 200], 10);
+    fundo.cheio("ellipse", "#fff0b0", [505, 162, 140, 140], 20);
+    for (centro, largura, altura, cor, opacidade) in [
+        ([160.0, 112.0], 210.0, 11.0, "#c96a86", 80),
+        ([226.0, 124.0], 150.0, 8.0, "#c96a86", 60),
+        ([722.0, 150.0], 190.0, 10.0, "#f0907a", 70),
+        ([668.0, 162.0], 120.0, 8.0, "#f0907a", 60),
+        ([110.0, 214.0], 170.0, 9.0, "#fbc49a", 80),
+        ([468.0, 262.0], 150.0, 8.0, "#fde0b0", 80),
+        ([690.0, 268.0], 210.0, 9.0, "#fde0b0", 70),
+        ([420.0, 100.0], 90.0, 6.0, "#a85a80", 70),
+    ] {
+        fundo.area(cor, &capsula(centro, largura, altura), opacidade);
+    }
+}
+
+// Coordenadas em pares, várias por linha, para o contorno se ler de uma vez.
+#[rustfmt::skip]
+fn serra(fundo: &mut Fundo) {
+    fundo.area(
+        "#b67393",
+        &[
+            [0.0, 262.0], [58.0, 230.0], [118.0, 250.0], [206.0, 182.0], [258.0, 222.0],
+            [322.0, 212.0], [392.0, 262.0], [462.0, 280.0], [540.0, 300.0], [606.0, 294.0],
+            [668.0, 248.0], [736.0, 196.0], [792.0, 236.0], [830.0, 226.0], [860.0, 232.0],
+            [860.0, HORIZONTE], [0.0, HORIZONTE],
+        ],
+        100,
+    );
+    // As encostas que ainda pegam sol.
+    for face in [
+        &[
+            [206.0, 182.0], [258.0, 222.0], [322.0, 212.0], [352.0, 238.0], [300.0, 236.0],
+            [268.0, 250.0], [240.0, 222.0], [222.0, 212.0],
+        ][..],
+        &[
+            [736.0, 196.0], [668.0, 248.0], [640.0, 270.0], [682.0, 262.0], [700.0, 240.0],
+            [718.0, 236.0],
+        ],
+        &[[58.0, 230.0], [118.0, 250.0], [96.0, 258.0], [78.0, 244.0]],
+    ] {
+        fundo.area("#d18a96", face, 100);
+    }
+    fundo.area(
+        "#804a7d",
+        &[
+            [0.0, 296.0], [46.0, 272.0], [108.0, 292.0], [168.0, 254.0], [232.0, 298.0],
+            [300.0, 322.0], [372.0, 298.0], [430.0, 320.0], [520.0, 332.0], [612.0, 320.0],
+            [668.0, 292.0], [724.0, 258.0], [776.0, 292.0], [822.0, 268.0], [860.0, 282.0],
+            [860.0, HORIZONTE], [0.0, HORIZONTE],
+        ],
+        100,
+    );
+    for face in [
+        &[
+            [168.0, 254.0], [232.0, 298.0], [262.0, 310.0], [214.0, 304.0], [190.0, 286.0],
+            [178.0, 274.0],
+        ][..],
+        &[[724.0, 258.0], [668.0, 292.0], [636.0, 312.0], [682.0, 304.0], [706.0, 282.0]],
+        &[[372.0, 298.0], [430.0, 320.0], [404.0, 322.0], [386.0, 310.0]],
+    ] {
+        fundo.area("#97578a", face, 100);
+    }
+    // A mata na beira do lago: uma linha de morros com copas pontudas.
+    let perfil: [Pt; 12] = [
+        [0.0, 314.0], [70.0, 304.0], [150.0, 330.0], [230.0, 344.0], [330.0, 347.0],
+        [420.0, 348.0], [520.0, 347.0], [600.0, 344.0], [680.0, 336.0], [750.0, 318.0],
+        [800.0, 310.0], [860.0, 316.0],
+    ];
+    let altura_em = |x: f32| {
+        perfil
+            .windows(2)
+            .find(|p| (p[0][0]..=p[1][0]).contains(&x))
+            .map_or(316.0, |p| {
+                p[0][1] + (p[1][1] - p[0][1]) * (x - p[0][0]) / (p[1][0] - p[0][0])
+            })
+    };
+    let mut mata = vec![perfil[0]];
+    for i in 0..86 {
+        let x = 5.0 + 10.0 * i as f32;
+        let mut copa = [9.0, 6.0, 11.0, 7.0, 8.0, 5.0_f32][i % 6];
+        // No meio, ao longe, as árvores são miúdas.
+        if x > 440.0 && x < 640.0 {
+            copa = (copa / 3.0).floor().max(2.0);
+        }
+        let depois = (x + 5.0).min(LARGURA_DA_ARTE);
+        mata.push([x, (altura_em(x) - copa).round()]);
+        mata.push([depois, (altura_em(depois) + 1.0).round()]);
+    }
+    mata.extend([
+        [LARGURA_DA_ARTE, 316.0],
+        [LARGURA_DA_ARTE, HORIZONTE],
+        [0.0, HORIZONTE],
+    ]);
+    fundo.area("#3d2b58", &mata, 100);
+}
+
+#[rustfmt::skip]
+fn lago(fundo: &mut Fundo) {
+    let (topo, altura) = (HORIZONTE as i32, (ALTURA_DA_ARTE - HORIZONTE) as i32);
+    fundo.cheio(
+        "rectangle",
+        "#fbd089",
+        [0, topo, LARGURA_DA_ARTE as i32, altura],
+        100,
+    );
+    let faixas = [
+        ("#f5a96c", 358.0),
+        ("#de7a68", 372.0),
+        ("#b4606f", 392.0),
+        ("#8a4d74", 416.0),
+        ("#654073", 444.0),
+        ("#473669", 474.0),
+    ];
+    for (i, (cor, y)) in faixas.into_iter().enumerate() {
+        fundo.area(cor, &faixa(y, 2.0, i as f32 * 2.3, ALTURA_DA_ARTE), 100);
+    }
+    let longe_esquerda = [
+        [0.0, 350.0], [0.0, 262.0], [58.0, 230.0], [118.0, 250.0], [206.0, 182.0],
+        [258.0, 222.0], [322.0, 212.0], [392.0, 262.0], [462.0, 290.0], [500.0, 350.0],
+    ];
+    let longe_direita = [
+        [620.0, 350.0], [668.0, 248.0], [736.0, 196.0], [792.0, 236.0], [830.0, 226.0],
+        [860.0, 232.0], [860.0, 350.0],
+    ];
+    let perto_esquerda = [
+        [0.0, 350.0], [0.0, 300.0], [46.0, 276.0], [108.0, 294.0], [168.0, 258.0],
+        [232.0, 300.0], [300.0, 344.0], [330.0, 350.0],
+    ];
+    let perto_direita = [
+        [640.0, 350.0], [668.0, 296.0], [724.0, 262.0], [776.0, 294.0], [822.0, 272.0],
+        [860.0, 284.0], [860.0, 350.0],
+    ];
+    fundo.area("#5a3a6e", &espelho(&longe_esquerda, 0.55), 30);
+    fundo.area("#5a3a6e", &espelho(&longe_direita, 0.55), 30);
+    fundo.area("#33254f", &espelho(&perto_esquerda, 0.4), 40);
+    fundo.area("#33254f", &espelho(&perto_direita, 0.4), 40);
+    fundo.risco(
+        "#ffe9b8",
+        &[[0.0, HORIZONTE], [LARGURA_DA_ARTE, HORIZONTE]],
+        2,
+        80,
+    );
+    for (x, y, comprimento, opacidade) in [
+        (262.0, 362.0, 54.0, 80),
+        (330.0, 362.0, 18.0, 60),
+        (396.0, 372.0, 62.0, 70),
+        (262.0, 386.0, 34.0, 60),
+        (452.0, 394.0, 30.0, 60),
+        (700.0, 366.0, 70.0, 80),
+        (786.0, 384.0, 40.0, 60),
+        (646.0, 398.0, 46.0, 60),
+        (330.0, 410.0, 70.0, 50),
+        (724.0, 424.0, 58.0, 50),
+        (480.0, 440.0, 44.0, 40),
+        (372.0, 452.0, 30.0, 40),
+        (620.0, 456.0, 60.0, 30),
+    ] {
+        fundo.risco("#ffe3ad", &[[x, y], [x + comprimento, y]], 2, opacidade);
+    }
+}
+
+#[rustfmt::skip]
+fn margem_e_casa(fundo: &mut Fundo) {
+    fundo.area(
+        "#66704a",
+        &[
+            [0.0, 404.0], [54.0, 396.0], [140.0, 398.0], [214.0, 412.0], [276.0, 438.0],
+            [330.0, 474.0], [402.0, 496.0], [500.0, 498.0], [590.0, 484.0], [660.0, 478.0],
+            [744.0, 462.0], [806.0, 446.0], [860.0, 438.0], [860.0, 540.0], [0.0, 540.0],
+        ],
+        100,
+    );
+    fundo.area(
+        "#3f4a3a",
+        &[[0.0, 486.0], [70.0, 470.0], [150.0, 480.0], [230.0, 506.0], [300.0, 540.0], [0.0, 540.0]],
+        100,
+    );
+    fundo.area(
+        "#3f4a3a",
+        &[[690.0, 540.0], [740.0, 512.0], [800.0, 498.0], [860.0, 488.0], [860.0, 540.0]],
+        100,
+    );
+    // O caminho até a porta: as duas beiras em curva.
+    let mut caminho = curva(&[
+        [154.0, 420.0], [170.0, 446.0], [150.0, 470.0], [176.0, 500.0], [212.0, 533.0],
+    ]);
+    caminho.extend(curva(&[
+        [172.0, 533.0], [146.0, 502.0], [126.0, 468.0], [150.0, 444.0], [138.0, 420.0],
+    ]));
+    fundo.area("#c9a27a", &caminho, 100);
+    // A casinha, sem a janela da frente: quem acende é o filme.
+    fundo.cheio("rectangle", "#6e2b40", [189, 338, 13, 30], 100);
+    fundo.cheio("rectangle", "#eab58c", [116, 372, 96, 48], 100);
+    fundo.cheio("rectangle", "#c98a70", [116, 372, 42, 48], 100);
+    fundo.area("#5c2136", &[[106.0, 376.0], [137.0, 340.0], [168.0, 376.0]], 100);
+    fundo.area(
+        "#8d3349",
+        &[[137.0, 340.0], [194.0, 342.0], [222.0, 376.0], [168.0, 376.0]],
+        100,
+    );
+    fundo.cheio("rectangle", "#d59a7c", [116, 370, 48, 8], 100);
+    fundo.area("#c98a70", &[[116.0, 377.0], [137.0, 352.0], [158.0, 377.0]], 100);
+    fundo.cheio("rectangle", "#5c2a38", [137, 392, 18, 28], 100);
+    fundo.cheio("ellipse", "#5c2a38", [131, 358, 13, 13], 100);
+    let fumaca = curva(&[
+        [196.0, 334.0], [200.0, 322.0], [192.0, 312.0], [200.0, 300.0], [214.0, 294.0],
+        [212.0, 282.0], [226.0, 274.0], [244.0, 274.0], [252.0, 264.0],
+    ]);
+    fundo.pelos_pontos(
+        "freedraw",
+        &fumaca,
+        json!({
+            "strokeColor": "#f9dcc8", "strokeWidth": 4, "opacity": 60,
+            "pressures": [], "simulatePressure": true
+        }),
+    );
+    for (x, base, altura, cor) in [
+        (262.0, 426.0, 70.0, "#2c4a4a"),
+        (240.0, 414.0, 48.0, "#35544f"),
+        (84.0, 406.0, 74.0, "#2c4a4a"),
+        (44.0, 474.0, 150.0, "#1f3538"),
+        (80.0, 496.0, 108.0, "#2c4a4a"),
+        (776.0, 494.0, 142.0, "#1f3538"),
+        (808.0, 480.0, 178.0, "#2c4a4a"),
+        (738.0, 502.0, 92.0, "#35544f"),
+    ] {
+        fundo.pinheiro(x, base, altura, cor);
+    }
+}
+
+/// O arquivo do desenho com o fundo pronto.
+fn desenho_da_arte() -> String {
+    let mut fundo = Fundo::default();
+    ceu(&mut fundo);
+    serra(&mut fundo);
+    lago(&mut fundo);
+    margem_e_casa(&mut fundo);
+    let (largura, altura) = (LARGURA_DA_ARTE as i32, ALTURA_DA_ARTE as i32);
+    // A borda do quadro e, por fora, o fio do passe-partout que abraça a assinatura.
+    fundo.por(
+        "rectangle",
+        [0, 0, largura, altura],
+        json!({"strokeColor": "#3a2540", "strokeWidth": 3}),
+    );
+    fundo.por(
+        "rectangle",
+        [-14, -14, largura + 28, altura + 84],
+        json!({"strokeColor": "#cdb89a", "strokeWidth": 1}),
+    );
+    let cena = json!({
+        "type": "excalidraw", "version": 2, "source": "rustidian", "elements": fundo.0,
+        "appState": {"gridSize": null, "viewBackgroundColor": "#fbf5ea"}, "files": {}
+    });
+    format!(
+        "---\n\nexcalidraw-plugin: parsed\ntags: [excalidraw]\n\n---\n\n# Excalidraw Data\n\n## Text Elements\n%%\n## Drawing\n```json\n{cena}\n```\n%%\n"
+    )
+}
+
+/// O reflexo do sol: riscos ondulados que encurtam para baixo.
+fn reflexo_da_arte() -> Vec<Vec<Pt>> {
+    [
+        (365.0, 546.0, 608.0),
+        (382.0, 534.0, 620.0),
+        (399.0, 550.0, 604.0),
+        (417.0, 561.0, 595.0),
+        (433.0, 569.0, 587.0),
+    ]
+    .into_iter()
+    .map(|(y, de, ate): (f32, f32, f32)| {
+        let controle: Vec<Pt> = (0..=4)
+            .map(|i| {
+                let desce = if i % 2 == 0 { -2.0 } else { 2.0 };
+                [de + (ate - de) * i as f32 / 4.0, y + desce]
+            })
+            .collect();
+        curva(&controle)
+    })
+    .collect()
+}
+
+fn passaros_da_arte() -> [Vec<Pt>; 3] {
+    [
+        ([352.0, 152.0], 1.15),
+        ([404.0, 126.0], 0.85),
+        ([318.0, 188.0], 0.7),
+    ]
+    .map(|([x, y], t): (Pt, f32)| {
+        let asas = [
+            [-18.0, 1.0],
+            [-11.0, -7.0],
+            [-4.0, -5.0],
+            [0.0, 2.0],
+            [4.0, -6.0],
+            [11.0, -9.0],
+            [19.0, -2.0],
+        ];
+        curva(&asas.map(|p: Pt| [x + p[0] * t, y + p[1] * t]))
+    })
+}
+
+/// Três tufos: cada folha sobe torta, dá a volta na ponta e volta ao chão.
+fn grama_da_arte() -> [Vec<Pt>; 3] {
+    let tufo = |x: f32, y: f32, folhas: &[[f32; 2]]| {
+        let mut controle = vec![[x, y]];
+        for (i, &[dx, h]) in folhas.iter().enumerate() {
+            let pe = x + i as f32 * 5.0;
+            controle.extend([
+                [pe + dx * 0.35 + 1.0, y - h * 0.65],
+                [pe + dx, y - h],
+                [pe + dx * 0.45 + 3.0, y - h * 0.55],
+                [pe + 5.0, y],
+            ]);
+        }
+        curva(&controle)
+    };
+    [
+        tufo(
+            226.0,
+            502.0,
+            &[
+                [-11.0, 19.0],
+                [-7.0, 30.0],
+                [1.0, 38.0],
+                [10.0, 28.0],
+                [15.0, 16.0],
+            ],
+        ),
+        tufo(
+            452.0,
+            532.0,
+            &[
+                [-14.0, 18.0],
+                [-8.0, 32.0],
+                [-1.0, 42.0],
+                [4.0, 30.0],
+                [11.0, 37.0],
+                [16.0, 21.0],
+            ],
+        ),
+        tufo(
+            634.0,
+            522.0,
+            &[
+                [-10.0, 16.0],
+                [-4.0, 33.0],
+                [5.0, 26.0],
+                [12.0, 31.0],
+                [16.0, 15.0],
+            ],
+        ),
+    ]
+}
+
+/// "Rustidian" à mão, no passe-partout: a palavra num traço só, depois o corte do t e os pingos.
+#[rustfmt::skip]
+fn assinatura_da_arte() -> [Vec<Pt>; 4] {
+    const LETRAS: &[Pt] = &[
+        // R
+        [0.0, 0.0], [2.0, -13.0], [3.0, -27.0], [3.0, -12.0], [2.0, -26.0], [11.0, -29.0],
+        [17.0, -23.0], [13.0, -16.0], [4.0, -13.0], [10.0, -10.0], [14.0, -2.0], [18.0, 0.0],
+        // u
+        [21.0, -7.0], [23.0, -13.0], [22.0, -4.0], [25.0, 0.0], [29.0, -3.0], [31.0, -13.0],
+        [31.0, -3.0], [34.0, 0.0], [37.0, -3.0],
+        // s
+        [40.0, -9.0], [43.0, -13.0], [44.0, -8.0], [46.0, -3.0], [43.0, 0.0], [39.0, -2.0],
+        [44.0, -1.0], [49.0, -4.0],
+        // t
+        [52.0, -14.0], [55.0, -25.0], [54.0, -12.0], [53.0, -3.0], [56.0, 0.0], [60.0, -3.0],
+        // i
+        [63.0, -13.0], [62.0, -4.0], [65.0, 0.0], [69.0, -3.0],
+        // d
+        [76.0, -11.0], [73.0, -13.0], [69.0, -7.0], [70.0, -1.0], [74.0, -1.0], [78.0, -10.0],
+        [80.0, -20.0], [82.0, -28.0], [80.0, -14.0], [79.0, -3.0], [82.0, 0.0], [86.0, -3.0],
+        // i
+        [89.0, -13.0], [88.0, -4.0], [91.0, 0.0], [95.0, -3.0],
+        // a
+        [103.0, -11.0], [99.0, -13.0], [95.0, -6.0], [97.0, 0.0], [101.0, -3.0], [104.0, -12.0],
+        [103.0, -3.0], [106.0, 0.0], [109.0, -3.0],
+        // n
+        [112.0, -13.0], [112.0, -6.0], [112.0, 0.0], [113.0, -6.0], [118.0, -13.0],
+        [122.0, -11.0], [122.0, -4.0], [124.0, 0.0], [128.0, -1.0], [134.0, -6.0],
+    ];
+    let no_papel = |pontos: &[Pt]| {
+        let pontos: Vec<Pt> = pontos
+            .iter()
+            .map(|p| [666.0 + p[0] * 1.4, 590.0 + p[1] * 1.4])
+            .collect();
+        curva(&pontos)
+    };
+    [
+        no_papel(LETRAS),
+        no_papel(&[[49.0, -17.0], [55.0, -18.0], [62.0, -18.0]]),
+        no_papel(&[[63.0, -20.0], [65.5, -19.0]]),
+        no_papel(&[[89.0, -20.0], [91.5, -19.0]]),
+    ]
+}
+
+#[test]
+#[ignore = "README: vídeo da ilustração sendo desenhada; precisa de RUSTIDIAN_PRINTS_DIR"]
+fn videos_readme_arte() {
+    const ARQUIVO: &str = "Fim de tarde na serra.excalidraw.md";
+    let desenho = desenho_da_arte();
+    let cofre = [(ARQUIVO, desenho.as_str()), ("Home.md", "# Início\n")];
+    let mut filme = Filme::novo("arte", &cofre, Palette::ElpisGold, false);
+    filme.session.app_mut().show_left = false;
+    abrir_o_desenho(&mut filme.session, ARQUIVO);
+    filme.mouse = egui::pos2(640.0, 420.0);
+    filme.parar(2);
+
+    // O sol: uma elipse, amarela por dentro e laranja na borda.
+    filme.toque("Elipse");
+    let de = filme.no_desenho([533.0, 190.0]);
+    filme.mover(de, 4);
+    let ate = filme.no_desenho([617.0, 274.0]);
+    filme.arrastar(ate, 7);
+    // A coluna de estilo aparece no quadro seguinte ao da seleção.
+    filme.parar(2);
+    filme.toque("Fundo #ffec99");
+    filme.toque("Traço #f08c00");
+    filme.parar(2);
+    filme.tecla(NENHUM, egui::Key::Escape);
+
+    // O reflexo a lápis, cercado com o laço e pintado de laranja de uma vez.
+    filme.toque("Lápis");
+    for traco in reflexo_da_arte() {
+        filme.riscar(&traco, 2, 2);
+    }
+    filme.toque("Laço");
+    let laco = curva(&[
+        [520.0, 355.0],
+        [580.0, 348.0],
+        [640.0, 355.0],
+        [636.0, 400.0],
+        [612.0, 448.0],
+        [570.0, 455.0],
+        [534.0, 440.0],
+        [516.0, 395.0],
+        [520.0, 358.0],
+    ]);
+    filme.riscar(&laco, 2, 8);
+    filme.parar(2);
+    filme.toque("Traço #f08c00");
+    filme.parar(3);
+    filme.tecla(NENHUM, egui::Key::Escape);
+
+    // A janela acende.
+    filme.toque("Retângulo");
+    let de = filme.no_desenho([172.0, 385.0]);
+    filme.mover(de, 3);
+    let ate = filme.no_desenho([200.0, 408.0]);
+    filme.arrastar(ate, 4);
+    filme.parar(2);
+    filme.toque("Fundo #ffec99");
+    filme.parar(3);
+    filme.tecla(NENHUM, egui::Key::Escape);
+
+    // Pássaros, grama e a assinatura.
+    filme.toque("Lápis");
+    for traco in passaros_da_arte() {
+        filme.riscar(&traco, 2, 4);
+    }
+    for traco in grama_da_arte() {
+        filme.riscar(&traco, 2, 5);
+    }
+    let [letras, resto @ ..] = assinatura_da_arte();
+    filme.riscar(&letras, 3, 24);
+    for traco in resto {
+        filme.riscar(&traco, 1, 1);
+    }
+    filme.tirar_mouse();
+    filme.parar(24);
+
+    // O que o vídeo mostra está no arquivo.
+    let cena = filme.cena_gravada();
+    let novos: Vec<_> = cena.vivos().filter(|e| !e.geo.travado).collect();
+    let com = |tipo: &str, traco: &str, fundo: &str| {
+        novos
+            .iter()
+            .filter(|e| {
+                e.bruto["type"] == tipo
+                    && e.bruto["strokeColor"] == traco
+                    && e.bruto["backgroundColor"] == fundo
+            })
+            .count()
+    };
+    assert_eq!(com("ellipse", "#f08c00", "#ffec99"), 1, "o sol");
+    assert_eq!(com("rectangle", "#1e1e1e", "#ffec99"), 1, "a janela");
+    assert_eq!(com("freedraw", "#f08c00", "transparent"), 5, "o reflexo");
+    assert_eq!(
+        com("freedraw", "#1e1e1e", "transparent"),
+        10,
+        "pássaros, grama e assinatura"
+    );
+    assert_eq!(novos.len(), 17, "nada além do que se desenhou");
+
+    // A obra pronta, parada, no dobro da resolução.
+    let pronta = filme.session.active_text();
+    let mut session = abrir_para_filmar(
+        &[(ARQUIVO, pronta.as_str())],
+        Palette::ElpisGold,
+        false,
+        2.0,
+    );
+    session.app_mut().show_left = false;
+    abrir_o_desenho(&mut session, ARQUIVO);
+    session.harness.remove_cursor();
+    session.settle();
+    // Duas renderizações: a primeira põe no atlas as letras que acabaram de aparecer.
+    let _ = session.harness.render();
+    session.settle();
+    session
+        .harness
+        .render()
+        .expect("renderização com wgpu")
+        .save(filme.dir.join("foto.png"))
+        .expect("gravar a foto da arte");
+    filme.fim_ate(MAXIMO_DA_ARTE);
+}
+
+/// Abre o `.excalidraw.md` e espera o desenho aparecer.
+fn abrir_o_desenho(session: &mut Session, arquivo: &str) {
+    session.app_mut().open_note(Path::new(arquivo));
+    session.wait_for(|app| {
+        app.tabs
+            .get(app.active)
+            .and_then(|tab| app.desenhos.estado(tab.id()))
+            .is_some_and(|estado| estado.itens() > 0 && estado.erro().is_none())
+    });
+    session.settle();
 }
 
 #[test]

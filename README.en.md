@@ -68,7 +68,7 @@ Recorded frame by frame by the app itself, with no screen, on CI. Each one also 
   </tr>
   <tr>
     <td width="50%"><img src="docs/images/readme/video/abrir.gif" alt="Ctrl+O"><br><sub><b>Ctrl+O</b>. Open any note by name without leaving the keyboard. <a href="docs/images/readme/video/abrir.mp4">MP4</a></sub></td>
-    <td width="50%"><img src="docs/images/readme/video/desenho.gif" alt="A drawing being edited"><br><sub><b>Drawing</b>. A box with text, a bound arrow that follows the shape, a colour from the panel and the elbow arrow moved aside. <a href="docs/images/readme/video/desenho.mp4">MP4</a></sub></td>
+    <td width="50%"><img src="docs/images/readme/video/arte.gif" alt="An evening landscape being drawn in the editor"><br><sub><b>Drawing</b>. Sun, reflection, lit window, birds, grass and signature drawn with the editor's own tools, over a sky, mountains and lake prepared beforehand. <a href="docs/images/readme/video/arte.mp4">MP4</a></sub></td>
   </tr>
 </table>
 
@@ -205,7 +205,10 @@ The same note (a travel plan) in each palette. Switch in **Settings → Appearan
 <table>
   <tr>
     <td width="50%"><img src="docs/images/readme/quadro.png" alt="Board with live note cards"><br><sub><b>Heptabase-style boards</b> (<code>.canvas</code> files): every note becomes a live card, editable in place, with sections, nested boards, mind maps and labels.</sub></td>
-    <td width="50%"><img src="docs/images/readme/desenho.png" alt="Excalidraw drawing of an order flow"><br><sub><b>Excalidraw drawings</b> (<code>.excalidraw.md</code>): create and edit them in their tab, with shapes, text, images, pencil, bound arrows (elbow arrows already in a drawing reroute when a shape moves), groups, library, lasso, search, minimap and SVG export. Frames already in the file move and resize with their contents. Opening a file never rewrites it.</sub></td>
+    <td width="50%"><img src="docs/images/readme/video/desenho.gif" alt="A flowchart being edited: new box, bound arrow and a new colour"><br><sub><b>Excalidraw drawings</b> (<code>.excalidraw.md</code>): create and edit them in their tab, with shapes, text, images, pencil, bound arrows (elbow arrows already in a drawing reroute when a shape moves), groups, library, lasso, search, minimap and SVG export. Frames already in the file move and resize with their contents. Opening a file never rewrites it. <a href="docs/images/readme/video/desenho.mp4">MP4</a></sub></td>
+  </tr>
+  <tr>
+    <td colspan="2"><img src="docs/images/readme/arte.png" width="100%" alt="The illustration Evening in the hills open in the drawing editor"><br><sub><b>Evening in the hills</b> (<i>Fim de tarde na serra</i>): the landscape from the video, finished, in an <code>.excalidraw.md</code>. Filled areas, opacity, pencil and shapes, with no imported image.</sub></td>
   </tr>
 </table>
 
