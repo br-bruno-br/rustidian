@@ -347,16 +347,13 @@ mod tests {
             modo: None,
             bruto: Default::default(),
         };
+        let perto = |p: Ponto, x: f64, y: f64| (p[0] - x).hypot(p[1] - y) < 1e-6;
         let (p, r) = ancora(&caixa, &ligacao(Some((1.0, 0.25))), [0.0, 0.0], 4.0);
-        assert_eq!((p, r), ([264.0, 82.5], [1.0, 0.0]));
+        assert!(perto(p, 264.0, 82.5) && r == [1.0, 0.0], "{p:?} {r:?}");
         // No meio da forma, vale o lado que olha para a outra ponta.
-        let (p, r) = ancora(
-            &caixa,
-            &ligacao(Some((0.5001, 0.5001))),
-            [150.0, 600.0],
-            4.0,
-        );
-        assert_eq!((p, r), ([150.0, 154.0], [0.0, 1.0]));
+        let meio_da_forma = ligacao(Some((0.5001, 0.5001)));
+        let (p, r) = ancora(&caixa, &meio_da_forma, [150.0, 600.0], 4.0);
+        assert!(perto(p, 150.0, 154.0) && r == [0.0, 1.0], "{p:?} {r:?}");
     }
 
     #[test]

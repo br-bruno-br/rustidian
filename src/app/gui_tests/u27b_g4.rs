@@ -895,7 +895,7 @@ fn o_duplo_clique_num_ponto_o_tira_e_a_ponta_tirada_se_solta() {
     let fim = pontos_da_seta(&cena(&sem))[1];
     duplo_clique(&mut session, [fim.0 as f32, fim.1 as f32]);
     session.settle();
-    assert_eq!(pontos_da_seta(&cena(session.active_text())).len(), 2);
+    assert_eq!(pontos_da_seta(&cena(&session.active_text())).len(), 2);
     session.key(CTRL, egui::Key::Z);
     let desfeito = esperar_gravar(&mut session, ARQUIVO, &sem);
     assert_eq!(pontos_da_seta(&cena(&desfeito)).len(), 3);
