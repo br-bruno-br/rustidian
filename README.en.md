@@ -205,7 +205,7 @@ The same note (a travel plan) in each palette. Switch in **Settings → Appearan
 <table>
   <tr>
     <td width="50%"><img src="docs/images/readme/quadro.png" alt="Board with live note cards"><br><sub><b>Heptabase-style boards</b> (<code>.canvas</code> files): every note becomes a live card, editable in place, with sections, nested boards, mind maps and labels.</sub></td>
-    <td width="50%"><img src="docs/images/readme/desenho.png" alt="Excalidraw drawing of an order flow"><br><sub><b>Excalidraw drawings</b> (<code>.excalidraw.md</code>): create and edit them in their tab, with shapes, text, images, pencil, bound arrows (elbow arrows already in a drawing reroute when a shape moves), groups, frames, library, lasso, search, minimap and SVG export. Opening a file never rewrites it.</sub></td>
+    <td width="50%"><img src="docs/images/readme/desenho.png" alt="Excalidraw drawing of an order flow"><br><sub><b>Excalidraw drawings</b> (<code>.excalidraw.md</code>): create and edit them in their tab, with shapes, text, images, pencil, bound arrows (elbow arrows already in a drawing reroute when a shape moves), groups, library, lasso, search, minimap and SVG export. Frames already in the file move and resize with their contents. Opening a file never rewrites it.</sub></td>
   </tr>
 </table>
 

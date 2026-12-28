@@ -203,7 +203,7 @@ A mesma nota (um roteiro de viagem) em cada paleta. Troca em **Configurações �
 <table>
   <tr>
     <td width="50%"><img src="docs/images/readme/quadro.png" alt="Quadro com cartões vivos de notas"><br><sub><b>Quadro estilo Heptabase</b> (arquivos <code>.canvas</code>): cada nota vira um cartão vivo, editável no lugar, com seções, quadro dentro de quadro, mapa mental e etiquetas.</sub></td>
-    <td width="50%"><img src="docs/images/readme/desenho.png" alt="Desenho Excalidraw de um fluxo de pedido"><br><sub><b>Desenhos do Excalidraw</b> (<code>.excalidraw.md</code>): criar e editar na própria aba, com formas, texto, imagem, lápis, setas presas (as de cotovelo que já estão no desenho se refazem quando a forma anda), grupos, molduras, biblioteca, laço, busca, minimapa e exportação em SVG. O arquivo nunca é regravado só por ser aberto.</sub></td>
+    <td width="50%"><img src="docs/images/readme/desenho.png" alt="Desenho Excalidraw de um fluxo de pedido"><br><sub><b>Desenhos do Excalidraw</b> (<code>.excalidraw.md</code>): criar e editar na própria aba, com formas, texto, imagem, lápis, setas presas (as de cotovelo que já estão no desenho se refazem quando a forma anda), grupos, biblioteca, laço, busca, minimapa e exportação em SVG. As molduras que vêm no arquivo se movem e se redimensionam com o conteúdo. O arquivo nunca é regravado só por ser aberto.</sub></td>
   </tr>
 </table>
 

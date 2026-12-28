@@ -51,8 +51,8 @@ PASSOS = [
 # O primeiro é o destaque: ocupa a largura toda.
 FERRAMENTAS = [
     ("desenho", None, {
-        "pt": ("Desenho", "Excalidraw criado e editado no app: setas presas, grupos, molduras, biblioteca, laço e minimapa."),
-        "en": ("Drawing", "Excalidraw, created and edited in the app: bound arrows, groups, frames, library, lasso and minimap."),
+        "pt": ("Desenho", "Excalidraw criado e editado no app: formas, setas presas, grupos, biblioteca, laço e minimapa."),
+        "en": ("Drawing", "Excalidraw, created and edited in the app: shapes, bound arrows, groups, library, lasso and minimap."),
     }),
     ("grafo", (334, 155, 1280, 746), {
         "pt": ("Grafo", "O cofre inteiro, com grupos, filtros e animação no tempo."),
