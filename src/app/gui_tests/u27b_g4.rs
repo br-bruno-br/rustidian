@@ -727,3 +727,359 @@ fn girar_a_forma_leva_a_seta_presa() {
     assert!((numero(&depois, CAIXA, "angle") - std::f64::consts::FRAC_PI_2).abs() < 0.02);
     assert!((numero(&depois, SETA, "x") - 199.0).abs() < 0.8);
 }
+
+// ---------------------------------------------------------------------------------------------
+// U27B G4: cotovelo, tirar ponto, moldura, "Criar nota", coluna estreita, troca de cofre e o que
+// se lembra entre sessões
+// ---------------------------------------------------------------------------------------------
+
+/// Um elemento com o que todo elemento tem; `extra` troca ou acrescenta chaves.
+fn el(id: &str, tipo: &str, [x, y, w, h]: [i32; 4], extra: serde_json::Value) -> serde_json::Value {
+    let mut base = serde_json::json!({
+        "id": id, "type": tipo, "x": x, "y": y, "width": w, "height": h, "angle": 0,
+        "strokeColor": "#1e1e1e", "backgroundColor": "transparent", "fillStyle": "solid",
+        "strokeWidth": 2, "strokeStyle": "solid", "roughness": 1, "opacity": 100,
+        "groupIds": [], "frameId": null, "roundness": null, "seed": 7, "version": 1,
+        "versionNonce": 1, "isDeleted": false, "boundElements": [], "updated": 1,
+        "link": null, "locked": false
+    });
+    let chaves = base.as_object_mut().expect("objeto");
+    chaves.extend(extra.as_object().expect("objeto").clone());
+    base
+}
+
+fn desenho_com(elementos: Vec<serde_json::Value>) -> String {
+    let cena = serde_json::json!({
+        "type": "excalidraw", "version": 2, "source": "rustidian", "elements": elementos,
+        "appState": {"gridSize": null, "viewBackgroundColor": "#ffffff"}, "files": {}
+    });
+    format!(
+        "---\n\nexcalidraw-plugin: parsed\ntags: [excalidraw]\n\n---\n\n# Excalidraw Data\n\n## Text Elements\n%%\n## Drawing\n```json\n{cena}\n```\n%%\n"
+    )
+}
+
+fn aberto_com(desenho: &str) -> Session {
+    let mut session = Session::open_with(&[(ARQUIVO, desenho.as_bytes())]);
+    abrir(&mut session);
+    session
+}
+
+/// Duas caixas e uma seta de cotovelo da direita da primeira à esquerda da segunda.
+fn com_cotovelo() -> String {
+    use serde_json::json;
+    let presa = json!([{"id": "cotovelo", "type": "arrow"}]);
+    desenho_com(vec![
+        el(
+            "caixaA",
+            "rectangle",
+            [0, 0, 100, 60],
+            json!({"index": "a0", "boundElements": presa}),
+        ),
+        el(
+            "caixaB",
+            "rectangle",
+            [300, 200, 100, 60],
+            json!({"index": "a1", "boundElements": presa}),
+        ),
+        el(
+            "cotovelo",
+            "arrow",
+            [104, 30, 192, 200],
+            json!({
+                "index": "a2", "points": [[0, 0], [96, 0], [96, 200], [192, 200]],
+                "elbowed": true, "startArrowhead": null, "endArrowhead": "arrow",
+                "startBinding": {"elementId": "caixaA", "fixedPoint": [1, 0.5], "focus": 0, "gap": 4},
+                "endBinding": {"elementId": "caixaB", "fixedPoint": [0, 0.5], "focus": 0, "gap": 4}
+            }),
+        ),
+    ])
+}
+
+fn caminho_de(texto: &str, id: &str) -> Vec<(f64, f64)> {
+    let cena = cena(texto);
+    let g = &cena.elemento(id).expect("seta").geo;
+    g.pontos.iter().map(|&(x, y)| (g.x + x, g.y + y)).collect()
+}
+
+#[track_caller]
+fn confere_caminho(texto: &str, esperado: &[(f64, f64)]) {
+    let caminho = caminho_de(texto, "cotovelo");
+    let perto = caminho.len() == esperado.len()
+        && caminho
+            .iter()
+            .zip(esperado)
+            .all(|(a, b)| (a.0 - b.0).abs() < 0.6 && (a.1 - b.1).abs() < 0.6);
+    assert!(perto, "{caminho:?} != {esperado:?}");
+}
+
+#[test]
+fn a_seta_de_cotovelo_refaz_o_caminho_quando_a_forma_anda() {
+    let desenho = com_cotovelo();
+    let mut session = aberto_com(&desenho);
+    clicar(&mut session, [350.0, 230.0]);
+    arrastar(&mut session, [350.0, 230.0], [0.0, 100.0]);
+    let movido = esperar_gravar(&mut session, ARQUIVO, &desenho);
+    confere_caminho(
+        &movido,
+        &[(104.0, 30.0), (200.0, 30.0), (200.0, 330.0), (296.0, 330.0)],
+    );
+    session.key(CTRL, egui::Key::Z);
+    let desfeito = esperar_gravar(&mut session, ARQUIVO, &movido);
+    assert_eq!(
+        caminho_de(&desfeito, "cotovelo"),
+        caminho_de(&desenho, "cotovelo")
+    );
+}
+
+#[test]
+fn os_trechos_do_cotovelo_se_levam_e_ficam_fixados() {
+    let desenho = com_cotovelo();
+    let mut session = aberto_com(&desenho);
+    clicar(&mut session, [200.0, 80.0]);
+    assert_eq!(estado(&session).selecao(), ["cotovelo"]);
+    // O trecho em pé, pelo meio, para a direita.
+    arrastar(&mut session, [200.0, 130.0], [40.0, 0.0]);
+    let levado = esperar_gravar(&mut session, ARQUIVO, &desenho);
+    confere_caminho(
+        &levado,
+        &[(104.0, 30.0), (240.0, 30.0), (240.0, 230.0), (296.0, 230.0)],
+    );
+    let fixos = cena(&levado).elemento("cotovelo").expect("seta").bruto["fixedSegments"].clone();
+    assert_eq!(fixos[0]["index"], 2, "{fixos}");
+    assert_eq!(fixos.as_array().map(Vec::len), Some(1));
+
+    // A forma presa anda e o trecho fixado fica onde a pessoa o pôs.
+    clicar(&mut session, [350.0, 230.0]);
+    arrastar(&mut session, [350.0, 230.0], [0.0, 60.0]);
+    let movido = esperar_gravar(&mut session, ARQUIVO, &levado);
+    confere_caminho(
+        &movido,
+        &[(104.0, 30.0), (240.0, 30.0), (240.0, 290.0), (296.0, 290.0)],
+    );
+
+    // O primeiro trecho: a ponta fica, e nasce um toco atravessado.
+    clicar(&mut session, [240.0, 100.0]);
+    arrastar(&mut session, [172.0, 30.0], [0.0, -50.0]);
+    let toco = esperar_gravar(&mut session, ARQUIVO, &movido);
+    confere_caminho(
+        &toco,
+        &[
+            (104.0, 30.0),
+            (104.0, -20.0),
+            (240.0, -20.0),
+            (240.0, 290.0),
+            (296.0, 290.0),
+        ],
+    );
+    session.key(CTRL, egui::Key::Z);
+    let desfeito = esperar_gravar(&mut session, ARQUIVO, &toco);
+    assert_eq!(
+        caminho_de(&desfeito, "cotovelo"),
+        caminho_de(&movido, "cotovelo")
+    );
+}
+
+#[test]
+fn o_duplo_clique_num_ponto_o_tira_e_a_ponta_tirada_se_solta() {
+    let mut session = cofre();
+    abrir(&mut session);
+    clicar(&mut session, [340.0, 105.0]);
+    duplo_clique(&mut session, [340.0, 105.0]);
+    let com = esperar_gravar(&mut session, ARQUIVO, AMOSTRA);
+    assert_eq!(pontos_da_seta(&cena(&com)).len(), 3);
+    duplo_clique(&mut session, [340.0, 105.0]);
+    let sem = esperar_gravar(&mut session, ARQUIVO, &com);
+    assert_eq!(pontos_da_seta(&cena(&sem)).len(), 2);
+    assert_eq!(estado(&session).selecao(), [SETA]);
+    // Com dois pontos não há o que tirar.
+    let fim = pontos_da_seta(&cena(&sem))[1];
+    duplo_clique(&mut session, [fim.0 as f32, fim.1 as f32]);
+    session.settle();
+    assert_eq!(pontos_da_seta(&cena(session.active_text())).len(), 2);
+    session.key(CTRL, egui::Key::Z);
+    let desfeito = esperar_gravar(&mut session, ARQUIVO, &sem);
+    assert_eq!(pontos_da_seta(&cena(&desfeito)).len(), 3);
+    // A primeira ponta, presa na caixa: sai o ponto e a ligação dele.
+    let inicio = pontos_da_seta(&cena(&desfeito))[0];
+    duplo_clique(&mut session, [inicio.0 as f32, inicio.1 as f32]);
+    let solta = esperar_gravar(&mut session, ARQUIVO, &desfeito);
+    let seta = cena(&solta).elemento(SETA).expect("seta").clone();
+    assert_eq!(seta.geo.pontos.len(), 2);
+    assert!(seta.geo.ligacao_inicio.is_none());
+    assert!(seta.geo.ligacao_fim.is_some());
+}
+
+#[test]
+fn redimensionar_a_moldura_reavalia_quem_esta_dentro() {
+    use serde_json::json;
+    let desenho = desenho_com(vec![
+        el(
+            "moldura",
+            "frame",
+            [0, 0, 200, 200],
+            json!({"index": "a0", "name": "Quadro"}),
+        ),
+        el(
+            "dentro",
+            "rectangle",
+            [80, 40, 40, 40],
+            json!({"index": "a1", "frameId": "moldura"}),
+        ),
+        el(
+            "fora",
+            "rectangle",
+            [260, 60, 40, 40],
+            json!({"index": "a2"}),
+        ),
+    ]);
+    let moldura_de = |texto: &str, id: &str| {
+        cena(texto)
+            .elemento(id)
+            .expect("elemento")
+            .geo
+            .moldura
+            .clone()
+    };
+    let mut session = aberto_com(&desenho);
+    clicar(&mut session, [0.0, 150.0]);
+    assert_eq!(estado(&session).selecao(), ["moldura"]);
+    arrastar(&mut session, [200.0, 200.0], [150.0, 0.0]);
+    let maior = esperar_gravar(&mut session, ARQUIVO, &desenho);
+    assert_eq!(moldura_de(&maior, "dentro").as_deref(), Some("moldura"));
+    assert_eq!(moldura_de(&maior, "fora").as_deref(), Some("moldura"));
+    arrastar(&mut session, [350.0, 200.0], [-290.0, 0.0]);
+    let menor = esperar_gravar(&mut session, ARQUIVO, &maior);
+    assert_eq!(moldura_de(&menor, "dentro"), None);
+    assert_eq!(moldura_de(&menor, "fora"), None);
+    session.key(CTRL, egui::Key::Z);
+    let desfeito = esperar_gravar(&mut session, ARQUIVO, &menor);
+    assert_eq!(moldura_de(&desfeito, "dentro").as_deref(), Some("moldura"));
+    assert_eq!(moldura_de(&desfeito, "fora").as_deref(), Some("moldura"));
+}
+
+#[test]
+fn o_link_para_nota_que_falta_pergunta_antes_de_criar() {
+    let mut session = cofre();
+    abrir(&mut session);
+    let nota = session.path("Lista de compras.md");
+    session.click_label("Abrir link");
+    assert!(session.has_label("Esta nota não existe"));
+    session.click_label("Cancelar");
+    session.settle();
+    assert!(!session.has_label("Esta nota não existe"));
+    assert!(!nota.exists(), "cancelar não cria");
+    session.click_label("Abrir link");
+    session.click_label("Criar nota");
+    session.wait_for(|app| {
+        app.tabs
+            .get(app.active)
+            .is_some_and(|tab| tab.document.path.ends_with("Lista de compras.md"))
+    });
+    assert!(nota.exists());
+    assert_eq!(no_disco(&session, ARQUIVO), AMOSTRA);
+}
+
+/// Recarrega o mesmo cofre, como ao abrir o aplicativo outra vez.
+fn reabrir_cofre(session: &mut Session) {
+    let raiz = session.app().vault.as_ref().expect("cofre").root.clone();
+    session.app_mut().load_vault(&raiz);
+    session.wait_for(|app| app.loading_root.is_none() && app.loading.is_none());
+    session.settle();
+}
+
+#[test]
+fn em_painel_estreito_a_coluna_vem_recolhida_e_a_escolha_e_lembrada() {
+    let mut session = cofre();
+    session.harness.set_size(egui::vec2(700.0, 800.0));
+    abrir(&mut session);
+    clicar(&mut session, NA_CAIXA);
+    assert!(
+        estado(&session).area().width() < 520.0,
+        "o painel ficou largo"
+    );
+    assert!(session.has_label("Mostrar o painel de estilo"));
+    assert_eq!(
+        session.app().editor_preferences.excalidraw_panel_collapsed,
+        None
+    );
+    session.click_label("Mostrar o painel de estilo");
+    session.settle();
+    assert!(session.has_label("Recolher o painel de estilo"));
+    assert_eq!(
+        session.app().editor_preferences.excalidraw_panel_collapsed,
+        Some(false)
+    );
+    reabrir_cofre(&mut session);
+    abrir(&mut session);
+    clicar(&mut session, NA_CAIXA);
+    assert!(
+        session.has_label("Recolher o painel de estilo"),
+        "não lembrou"
+    );
+}
+
+#[test]
+fn o_minimapa_e_lembrado_ao_reabrir_o_cofre() {
+    let mut session = cofre();
+    abrir(&mut session);
+    assert!(!session.has_label("Mapa do desenho"));
+    session.click_label("Minimapa");
+    session.settle();
+    assert!(session.app().editor_preferences.excalidraw_minimap);
+    // Reabrir zera as preferências antes de ler a sessão do cofre.
+    reabrir_cofre(&mut session);
+    abrir(&mut session);
+    assert!(session.has_label("Mapa do desenho"), "não lembrou");
+    assert_eq!(session.active_text(), AMOSTRA);
+}
+
+/// Abre o campo do texto solto e troca o que está nele, sem confirmar.
+fn escrever_no_campo(session: &mut Session, texto: Option<&str>) {
+    clicar(session, NO_TEXTO);
+    session.key(egui::Modifiers::NONE, egui::Key::Enter);
+    if let Some(texto) = texto {
+        session.key(CTRL, egui::Key::A);
+        session.type_text(texto);
+    }
+}
+
+#[test]
+fn trocar_de_cofre_com_o_campo_aberto_pergunta_e_nao_perde_o_texto() {
+    let outro = tempfile::tempdir().expect("outro cofre");
+    let raiz = outro.path().join("outro-cofre");
+    std::fs::create_dir(&raiz).expect("pasta");
+    std::fs::write(raiz.join("Outra.md"), "# Outra\n").expect("nota");
+    let chegou = |app: &NotesApp| {
+        app.loading_root.is_none()
+            && app.loading.is_none()
+            && app
+                .vault
+                .as_ref()
+                .is_some_and(|v| v.root.ends_with("outro-cofre"))
+    };
+
+    let mut session = cofre();
+    abrir(&mut session);
+    escrever_no_campo(&mut session, Some("Antes de trocar"));
+    session.app_mut().request_vault(raiz.clone());
+    session.settle();
+    if session.app().pending.is_some() {
+        session.click_label("Salvar e continuar");
+    }
+    session.wait_for(chegou);
+    assert!(
+        no_disco(&session, ARQUIVO).contains("Antes de trocar ^Tx2solto"),
+        "o texto do campo sumiu na troca"
+    );
+    assert!(!session.app().desenhos.tem_texto_pendente());
+
+    // Campo aberto sem nada mudado: troca sem perguntar e sem gravar.
+    let mut session = cofre();
+    abrir(&mut session);
+    escrever_no_campo(&mut session, None);
+    session.app_mut().request_vault(raiz);
+    session.settle();
+    assert!(session.app().pending.is_none(), "não havia o que salvar");
+    session.wait_for(chegou);
+    assert_eq!(no_disco(&session, ARQUIVO), AMOSTRA);
+}

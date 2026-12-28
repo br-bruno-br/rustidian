@@ -1282,15 +1282,9 @@ impl Vault {
         )
         // Só depois das notas: um desenho puro com o nome pedido.
         .or_else(|| {
-            let nome = Path::new(target.split('|').next()?.split('#').next()?.trim());
-            if !crate::excalidraw::nome_de_desenho_puro(nome) {
-                return None;
-            }
-            let ao_lado = from.parent().unwrap_or(Path::new("")).join(nome);
-            [ao_lado.as_path(), nome]
-                .into_iter()
-                .find(|p| self.attachments.iter().any(|a| a == p))
-                .map(Path::to_owned)
+            resolve_drawing(from, target, |path| {
+                self.attachments.iter().any(|a| a == path)
+            })
         })
     }
 
@@ -1662,6 +1656,25 @@ fn prepare_file(
         .sync_all()
         .map_err(|e| format!("Não foi possível gravar a nota no disco: {e}"))?;
     Ok(temporary)
+}
+
+/// O `.excalidraw` puro que o link nomeia: ao lado de quem o escreve ou a partir da raiz.
+pub(crate) fn resolve_drawing(
+    from: &Path,
+    target: &str,
+    exists: impl Fn(&Path) -> bool,
+) -> Option<PathBuf> {
+    let written = target.split('|').next()?.split('#').next()?.trim();
+    let decoded = crate::paths::decode(written).unwrap_or_else(|| written.to_owned());
+    let name = Path::new(&decoded);
+    if name.is_absolute() || !crate::excalidraw::nome_de_desenho_puro(name) {
+        return None;
+    }
+    let sibling = crate::paths::normalise(&from.parent().unwrap_or(Path::new("")).join(name));
+    [sibling, crate::paths::normalise(name)]
+        .into_iter()
+        .flatten()
+        .find(|path| exists(path))
 }
 
 pub fn is_markdown(path: &Path) -> bool {

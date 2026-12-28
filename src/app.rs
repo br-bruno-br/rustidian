@@ -5812,6 +5812,9 @@ impl NotesApp {
         // o salvar de sempre. Com a edição desligada, é só para ver.
         if tab.is_drawing_tab() {
             self.pending_anchor = None;
+            // O minimapa e a coluna recolhida moram nas preferências, e voltam com o cofre.
+            self.desenhos.minimapa = self.editor_preferences.excalidraw_minimap;
+            self.desenhos.painel_recolhido = self.editor_preferences.excalidraw_panel_collapsed;
             let outcome = self.desenhos.show(
                 ui,
                 tab.id(),
@@ -5841,6 +5844,14 @@ impl NotesApp {
             }
             if let Some(target) = outcome.seguir {
                 self.follow_link(&target);
+            }
+            if self.desenhos.minimapa != self.editor_preferences.excalidraw_minimap
+                || self.desenhos.painel_recolhido
+                    != self.editor_preferences.excalidraw_panel_collapsed
+            {
+                self.editor_preferences.excalidraw_minimap = self.desenhos.minimapa;
+                self.editor_preferences.excalidraw_panel_collapsed = self.desenhos.painel_recolhido;
+                self.persist_session();
             }
             return;
         }

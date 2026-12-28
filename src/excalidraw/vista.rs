@@ -290,7 +290,7 @@ pub struct Gerente {
     /// O minimapa no canto do desenho, ligado na barra.
     pub minimapa: bool,
     /// A coluna de estilo recolhida (`Some`: a pessoa escolheu; senão, depende da largura).
-    painel_recolhido: Option<bool>,
+    pub painel_recolhido: Option<bool>,
     /// Estados que saíram de uma aba com o campo de texto ainda aberto.
     orfaos: Vec<Estado>,
 }

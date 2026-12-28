@@ -944,3 +944,93 @@ fn prints_readme_desenho_editando() {
     clicar_em(&mut session, pos);
     fotografar(&mut session, "editando-12-dividido.png");
 }
+
+/// Conferência visual da seta de cotovelo: os trechos com alça, levados à mão e depois de a
+/// forma andar, e a coluna recolhida numa janela estreita. Não entra no README.
+#[test]
+#[ignore = "U27B G4: seta de cotovelo; precisa de RUSTIDIAN_PRINTS_DIR"]
+fn prints_readme_desenho_cotovelo() {
+    const ARQUIVO: &str = "Cotovelo.excalidraw.md";
+    let presa = json!([{"id": "s1", "type": "arrow"}]);
+    let elementos = vec![
+        elemento(
+            "f1",
+            "rectangle",
+            [0, 0, 190, 80],
+            json!({"backgroundColor": "#b2f2bb", "boundElements": presa}),
+        ),
+        elemento(
+            "f2",
+            "rectangle",
+            [460, 240, 190, 80],
+            json!({"backgroundColor": "#a5d8ff", "boundElements": presa}),
+        ),
+        elemento(
+            "s1",
+            "arrow",
+            [194, 40, 262, 240],
+            json!({
+                "points": [[0, 0], [131, 0], [131, 240], [262, 240]], "elbowed": true,
+                "startArrowhead": null, "endArrowhead": "arrow",
+                "startBinding": {"elementId": "f1", "fixedPoint": [1, 0.5], "focus": 0, "gap": 4},
+                "endBinding": {"elementId": "f2", "fixedPoint": [0, 0.5], "focus": 0, "gap": 4}
+            }),
+        ),
+    ];
+    let cena = json!({
+        "type": "excalidraw", "version": 2, "source": "rustidian", "elements": elementos,
+        "appState": {"gridSize": null, "viewBackgroundColor": "#ffffff"}, "files": {}
+    });
+    let desenho = format!(
+        "---\n\nexcalidraw-plugin: parsed\ntags: [excalidraw]\n\n---\n\n# Excalidraw Data\n\n## Text Elements\n%%\n## Drawing\n```json\n{cena}\n```\n%%\n"
+    );
+    let cofre = [(ARQUIVO, desenho.as_str()), ("Home.md", "# Início\n")];
+    let mut session = abrir(&cofre, Palette::Kanagawa, false);
+    nota(&mut session, ARQUIVO);
+    session.wait_for(|app| {
+        app.tabs
+            .get(app.active)
+            .and_then(|tab| app.desenhos.estado(tab.id()))
+            .is_some_and(|estado| estado.itens() > 0 && estado.erro().is_none())
+    });
+    assentar(&mut session);
+    let na_tela = |session: &Session, ponto: [f32; 2]| {
+        let app = session.app();
+        let estado = app
+            .desenhos
+            .estado(app.tabs[app.active].id())
+            .expect("desenho");
+        let (area, zoom, pan) = (estado.area(), estado.zoom(), estado.pan());
+        area.min + egui::vec2(ponto[0] - pan[0] as f32, ponto[1] - pan[1] as f32) * zoom
+    };
+    let arrastar = |session: &mut Session, de: [f32; 2], ate: [f32; 2]| {
+        let (de, ate) = (na_tela(session, de), na_tela(session, ate));
+        let botao = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        for evento in [
+            egui::Event::PointerMoved(de),
+            botao(de, true),
+            egui::Event::PointerMoved(ate),
+            botao(ate, false),
+        ] {
+            session.harness.event(evento);
+            session.harness.step();
+        }
+        session.settle();
+    };
+    // Selecionar a seta: os meios dos trechos ganham alça.
+    arrastar(&mut session, [325.0, 100.0], [325.0, 100.0]);
+    gravar(&mut session, "desenho-cotovelo.png");
+    // O trecho do meio para a direita e a segunda caixa para baixo.
+    arrastar(&mut session, [325.0, 160.0], [390.0, 160.0]);
+    arrastar(&mut session, [600.0, 300.0], [600.0, 370.0]);
+    arrastar(&mut session, [390.0, 100.0], [390.0, 100.0]);
+    gravar(&mut session, "desenho-cotovelo-levado.png");
+    session.harness.set_size(egui::vec2(720.0, 800.0));
+    assentar(&mut session);
+    gravar(&mut session, "desenho-estreito.png");
+}

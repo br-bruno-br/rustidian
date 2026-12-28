@@ -250,6 +250,16 @@ enum Gesto {
         pega: Ponto,
         arrastou: bool,
     },
+    /// Um trecho de seta de cotovelo sendo levado para o lado.
+    Trecho {
+        id: String,
+        /// O ponto em que o trecho acaba.
+        indice: usize,
+        deitado: bool,
+        tela: Pos2,
+        pega: f64,
+        arrastou: bool,
+    },
     Texto {
         em: Ponto,
     },
@@ -700,10 +710,45 @@ impl Edicao {
         {
             let ponto = camera.desenho(pos);
             let cena = self.cena(base.lido);
+            // Em cima de um ponto da linha selecionada (fora do rótulo), o duplo clique o tira.
+            let no_ponto = ponto_em(cena, &self.selecao, camera, pos).filter(|(id, _)| {
+                !texto_de(cena, id)
+                    .and_then(|texto| cena.elemento(&texto))
+                    .is_some_and(|texto| envoltoria(&texto.geo).contem(ponto))
+            });
+            if let Some((id, indice)) = no_ponto {
+                self.tirar_ponto(&id, indice, base);
+                return;
+            }
             match acertar(cena, ponto, tolerancia(camera)) {
                 Some(alvo) => self.duplo_clique(&alvo, ponto, camera, base),
                 None => self.texto_novo_em(ponto),
             }
+        }
+    }
+
+    /// Tira um ponto de uma linha ou seta (ficam pelo menos dois). A ponta que sai se solta.
+    fn tirar_ponto(&mut self, id: &str, indice: usize, base: &Base) {
+        let cena = self.cena(base.lido);
+        let Some(e) = cena.elemento(id) else {
+            return;
+        };
+        let mut pontos = desenho::pontos_absolutos(&e.geo);
+        let n = pontos.len();
+        if n <= 2 || indice >= n {
+            return;
+        }
+        pontos.remove(indice);
+        let seta = e.geo.tipo == Tipo::Seta;
+        let id = id.to_owned();
+        if self.aplicar(base.fonte, |cena| {
+            if seta && (indice == 0 || indice == n - 1) {
+                cena.ligar_ponta(&id, indice == 0, None)?;
+            }
+            cena.definir_pontos(&id, &pontos)?;
+            cena.acompanhar(&[&id])
+        }) {
+            self.concluir();
         }
     }
 
@@ -805,6 +850,18 @@ impl Edicao {
                 indice,
                 pega,
                 tela: pos,
+                arrastou: false,
+            });
+            return;
+        }
+        if let Some((id, trecho)) = trecho_em(cena, &self.selecao, camera, pos) {
+            let eixo = usize::from(trecho.deitado);
+            self.gesto = Some(Gesto::Trecho {
+                id,
+                indice: trecho.indice,
+                deitado: trecho.deitado,
+                tela: pos,
+                pega: trecho.meio[eixo] - ponto[eixo],
                 arrastou: false,
             });
             return;
@@ -1053,6 +1110,26 @@ impl Edicao {
                     });
                 }
             }
+            Gesto::Trecho {
+                id,
+                indice,
+                deitado,
+                tela,
+                pega,
+                arrastou,
+            } => {
+                *arrastou |= pos.distance(*tela) > LIMIAR;
+                if *arrastou {
+                    let valor = ponto[usize::from(*deitado)] + *pega;
+                    certo = self.aplicar(base.fonte, |cena| {
+                        cena.cancelar_passo();
+                        if pos == *tela {
+                            return Ok(());
+                        }
+                        cena.mover_trecho(id, *indice, valor)
+                    });
+                }
+            }
         }
         if certo {
             self.gesto = Some(gesto);
@@ -1076,7 +1153,8 @@ impl Edicao {
             }
             Gesto::Escalar { arrastou, .. }
             | Gesto::Girar { arrastou, .. }
-            | Gesto::Ponto { arrastou, .. } => {
+            | Gesto::Ponto { arrastou, .. }
+            | Gesto::Trecho { arrastou, .. } => {
                 if arrastou {
                     self.concluir();
                 }
@@ -1764,6 +1842,13 @@ impl Edicao {
         if ponto_em(cena, &self.selecao, camera, pos).is_some() {
             return ui.ctx().set_cursor_icon(CursorIcon::Grab);
         }
+        if let Some((_, trecho)) = trecho_em(cena, &self.selecao, camera, pos) {
+            return ui.ctx().set_cursor_icon(if trecho.deitado {
+                CursorIcon::ResizeVertical
+            } else {
+                CursorIcon::ResizeHorizontal
+            });
+        }
         let icone = match alca_em(cena, &self.selecao, quadro, camera, pos) {
             Some(None) => CursorIcon::Grab,
             Some(Some((0, _))) => CursorIcon::ResizeVertical,
@@ -1836,6 +1921,14 @@ impl Edicao {
         {
             for p in desenho::pontos_absolutos(&e.geo) {
                 pintor.circle(camera.tela(p), ALCA + 1.0, fundo, traco);
+            }
+        }
+        // Os meios dos trechos de uma seta de cotovelo, para levar de lado.
+        if let [id] = self.selecao.as_slice()
+            && let Some(e) = cena.elemento(id)
+        {
+            for trecho in trechos(&e.geo, camera) {
+                pintor.circle(camera.tela(trecho.meio), ALCA, fundo, traco);
             }
         }
         match &self.gesto {
@@ -2257,6 +2350,42 @@ fn ponto_em(cena: &Cena, ids: &[String], camera: Camera, pos: Pos2) -> Option<(S
         .filter(|(_, distancia)| *distancia <= FOLGA_DA_ALCA)
         .min_by(|a, b| a.1.total_cmp(&b.1))
         .map(|(n, _)| (id.clone(), n))
+}
+
+/// O meio de um trecho de seta de cotovelo.
+struct Trecho {
+    indice: usize,
+    meio: Ponto,
+    deitado: bool,
+}
+
+/// Os trechos com tamanho na tela para se pegar.
+fn trechos(g: &Geometria, camera: Camera) -> Vec<Trecho> {
+    if !g.cotovelo || !matches!(g.tipo, Tipo::Linha | Tipo::Seta) {
+        return Vec::new();
+    }
+    desenho::pontos_absolutos(g)
+        .windows(2)
+        .enumerate()
+        .filter(|(_, par)| camera.tela(par[0]).distance(camera.tela(par[1])) >= 3.0 * FOLGA_DA_ALCA)
+        .map(|(n, par)| Trecho {
+            indice: n + 1,
+            meio: [(par[0][0] + par[1][0]) / 2.0, (par[0][1] + par[1][1]) / 2.0],
+            deitado: (par[1][1] - par[0][1]).abs() < (par[1][0] - par[0][0]).abs(),
+        })
+        .collect()
+}
+
+/// O trecho da seta de cotovelo selecionada que está sob o ponteiro.
+fn trecho_em(cena: &Cena, ids: &[String], camera: Camera, pos: Pos2) -> Option<(String, Trecho)> {
+    let [id] = ids else {
+        return None;
+    };
+    let e = cena.elemento(id)?;
+    trechos(&e.geo, camera)
+        .into_iter()
+        .find(|t| camera.tela(t.meio).distance(pos) <= FOLGA_DA_ALCA)
+        .map(|t| (id.clone(), t))
 }
 
 /// Leva o ponto `indice` até `p`. A ponta de uma seta se prende na forma em que cai e se solta

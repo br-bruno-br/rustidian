@@ -279,6 +279,10 @@ impl CenaEditavel {
             bruto.insert("width".to_owned(), numero_json((max_x - min_x) * fx));
             bruto.insert("height".to_owned(), numero_json((max_y - min_y) * fy));
         });
+        let fixos = self.ler_fixos(posicao);
+        if !fixos.is_empty() {
+            self.gravar_fixos(posicao, &fixos);
+        }
         Ok(())
     }
 
@@ -667,6 +671,10 @@ impl CenaEditavel {
                     );
                 }
             });
+            let fixos = self.ler_fixos(posicao);
+            if !fixos.is_empty() {
+                self.gravar_fixos(posicao, &fixos);
+            }
         }
         Ok(())
     }
@@ -931,7 +939,7 @@ impl CenaEditavel {
 
     /// Depois de mexer nas formas ou linhas `ids`: as setas presas nelas refazem as pontas presas
     /// (por `focus` e `gap`) e os rótulos voltam para o meio do caminho. Só conta o que o gesto
-    /// mudou de fato: ir e voltar não mexe em seta nenhuma. Seta de cotovelo não é recalculada.
+    /// mudou de fato: ir e voltar não mexe em seta nenhuma. A de cotovelo refaz o caminho reto.
     pub fn acompanhar(&mut self, ids: &[&str]) -> Result<(), ErroEscrita> {
         let filhos = self.filhos_de_moldura(ids);
         let pedidos: HashSet<&str> = ids
@@ -964,18 +972,212 @@ impl CenaEditavel {
         Ok(())
     }
 
-    fn ajustar_pontas(&mut self, posicao: usize) {
-        let g = self.cena.elementos[posicao].geo.clone();
-        if g.cotovelo || g.pontos.len() < 2 {
+    /// A forma em que a ponta está presa, se ela ainda existe.
+    fn presa(&self, ligacao: &Option<Ligacao>) -> Option<(Ligacao, Geometria)> {
+        let ligacao = ligacao.as_ref()?;
+        let forma = self.cena.elemento(&ligacao.elemento_id)?;
+        (!forma.geo.apagado && ligacoes::ligavel(&forma.geo.tipo))
+            .then(|| (ligacao.clone(), forma.geo.clone()))
+    }
+
+    /// A geometria de antes do gesto em andamento (`None`: o elemento nasceu nele).
+    fn antes_de(&self, id: &str) -> Option<&Geometria> {
+        match self.aberto.anotados.get(id) {
+            Some(&n) => self.aberto.elementos[n].antes.as_ref().map(|a| &a.geo),
+            None => self.cena.elemento(id).map(|e| &e.geo),
+        }
+    }
+
+    /// Refaz o caminho de uma seta de cotovelo cuja forma presa mudou em relação a ela. A ponta
+    /// que não mudou fica onde está; com trechos fixados pela pessoa, só as pontas se ajeitam.
+    fn ajustar_cotovelo(&mut self, posicao: usize) {
+        let elemento = &self.cena.elementos[posicao];
+        let (id, g) = (elemento.id.clone(), elemento.geo.clone());
+        let n = g.pontos.len();
+        if n < 2 {
             return;
         }
-        let presa = |ligacao: &Option<Ligacao>| -> Option<(Ligacao, Geometria)> {
-            let ligacao = ligacao.as_ref()?;
-            let forma = self.cena.elemento(&ligacao.elemento_id)?;
-            (!forma.geo.apagado && ligacoes::ligavel(&forma.geo.tipo))
-                .then(|| (ligacao.clone(), forma.geo.clone()))
+        let mut pontos = desenho::pontos_absolutos(&g);
+        let (inicio, fim) = (self.presa(&g.ligacao_inicio), self.presa(&g.ligacao_fim));
+        let mudou = |ponta: &Option<(Ligacao, Geometria)>, no_inicio: bool| {
+            let Some((ligacao, forma)) = ponta else {
+                return false;
+            };
+            let (Some(seta), Some(antiga)) =
+                (self.antes_de(&id), self.antes_de(&ligacao.elemento_id))
+            else {
+                return true;
+            };
+            let era = if no_inicio {
+                &seta.ligacao_inicio
+            } else {
+                &seta.ligacao_fim
+            };
+            let lugar = |s: &Geometria, f: &Geometria| {
+                [f.x - s.x, f.y - s.y, f.largura, f.altura, f.angulo]
+            };
+            era.as_ref() != Some(ligacao)
+                || lugar(seta, antiga)
+                    .iter()
+                    .zip(lugar(&g, forma))
+                    .any(|(a, b)| (a - b).abs() > 0.011)
         };
-        let (inicio, fim) = (presa(&g.ligacao_inicio), presa(&g.ligacao_fim));
+        let (mudou_inicio, mudou_fim) = (mudou(&inicio, true), mudou(&fim, false));
+        if !mudou_inicio && !mudou_fim {
+            return;
+        }
+        let meio = |ponta: &Option<(Ligacao, Geometria)>, ou: Ponto| {
+            ponta
+                .as_ref()
+                .map_or(ou, |(_, f)| [f.x + f.largura / 2.0, f.y + f.altura / 2.0])
+        };
+        let nova = |ponta: &Option<(Ligacao, Geometria)>, outro: Ponto| {
+            ponta.as_ref().map(|(l, f)| {
+                let folga = l.gap.unwrap_or(5.0).clamp(0.0, 32.0);
+                ligacoes::ancora(f, l, outro, folga)
+            })
+        };
+        let ficou =
+            |de: Ponto, para: Ponto| (de, ligacoes::rumo([para[0] - de[0], para[1] - de[1]]));
+        let (s, rs) = nova(&inicio, meio(&fim, pontos[n - 1]))
+            .filter(|_| mudou_inicio)
+            .unwrap_or_else(|| ficou(pontos[0], pontos[1]));
+        let (e, re) = nova(&fim, meio(&inicio, pontos[0]))
+            .filter(|_| mudou_fim)
+            .unwrap_or_else(|| ficou(pontos[n - 1], pontos[n - 2]));
+        let fixos = self.ler_fixos(posicao);
+        if fixos.is_empty() || n < 3 {
+            pontos = ligacoes::rota(s, rs, e, re);
+        } else {
+            // Os trechos das pontas continuam retos: o vizinho acompanha a ponta.
+            for (ponta, vizinho, novo) in [(0, 1, s), (n - 1, n - 2, e)] {
+                let deitado = deitado(pontos[ponta], pontos[vizinho]);
+                let eixo = usize::from(deitado);
+                pontos[vizinho][eixo] = novo[eixo];
+                pontos[ponta] = novo;
+            }
+        }
+        if pontos.len() < 2 {
+            return;
+        }
+        self.escrever_pontos(posicao, &pontos);
+        if !fixos.is_empty() {
+            self.gravar_fixos(posicao, &fixos);
+        }
+    }
+
+    /// Os trechos que a pessoa fixou numa seta de cotovelo, pelo número do ponto em que acabam.
+    fn ler_fixos(&self, posicao: usize) -> Vec<usize> {
+        let n = self.cena.elementos[posicao].geo.pontos.len();
+        self.cena.elementos[posicao]
+            .bruto
+            .get("fixedSegments")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|t| t.get("index").and_then(Value::as_u64))
+            .map(|i| i as usize)
+            .filter(|&i| i >= 1 && i < n)
+            .collect()
+    }
+
+    /// Escreve `fixedSegments` com as posições atuais dos pontos.
+    fn gravar_fixos(&mut self, posicao: usize, indices: &[usize]) {
+        let pontos = &self.cena.elementos[posicao].geo.pontos;
+        let par = |p: (f64, f64)| Value::Array(vec![numero_json(p.0), numero_json(p.1)]);
+        let mut indices: Vec<usize> = indices
+            .iter()
+            .copied()
+            .filter(|&i| i >= 1 && i < pontos.len())
+            .collect();
+        indices.sort_unstable();
+        indices.dedup();
+        let lista: Vec<Value> = indices
+            .iter()
+            .map(|&i| json!({"index": i, "start": par(pontos[i - 1]), "end": par(pontos[i])}))
+            .collect();
+        let valor = if lista.is_empty() {
+            Value::Null
+        } else {
+            Value::Array(lista)
+        };
+        if self.cena.elementos[posicao].bruto.get("fixedSegments") != Some(&valor) {
+            self.mudar(posicao, |bruto| {
+                bruto.insert("fixedSegments".to_owned(), valor);
+            });
+        }
+    }
+
+    /// Leva o trecho que acaba no ponto `indice` de uma seta de cotovelo até `valor` (o `y` de um
+    /// trecho deitado, o `x` de um em pé) e o deixa fixado. As pontas não saem do lugar.
+    pub fn mover_trecho(&mut self, id: &str, indice: usize, valor: f64) -> Result<(), ErroEscrita> {
+        let posicao = self.posicao(id)?;
+        let g = &self.cena.elementos[posicao].geo;
+        if !matches!(g.tipo, Tipo::Linha | Tipo::Seta) || !g.cotovelo {
+            return Err(ErroEscrita::ValorInvalido("sem trechos editáveis"));
+        }
+        if !valor.is_finite() || indice == 0 || indice >= g.pontos.len() {
+            return Err(ErroEscrita::ValorInvalido("trecho"));
+        }
+        let mut pontos = desenho::pontos_absolutos(g);
+        let de_lado = deitado(pontos[indice - 1], pontos[indice]);
+        let eixo = usize::from(de_lado);
+        if (pontos[indice][eixo] - valor).abs() < 0.011 {
+            return Ok(());
+        }
+        let mut fixos: Vec<(Ponto, Ponto)> = self
+            .ler_fixos(posicao)
+            .into_iter()
+            .filter(|&i| i != indice)
+            .map(|i| (pontos[i - 1], pontos[i]))
+            .collect();
+        let mut i = indice;
+        // Na ponta, nasce junto dela o trecho atravessado que a liga ao trecho levado.
+        if i == 1 {
+            pontos.insert(0, pontos[0]);
+            i += 1;
+        }
+        if i == pontos.len() - 1 {
+            pontos.push(pontos[i]);
+        }
+        pontos[i - 1][eixo] = valor;
+        pontos[i][eixo] = valor;
+        fixos.push((pontos[i - 1], pontos[i]));
+        let pontos = ligacoes::enxugar(pontos);
+        if pontos.len() < 2 {
+            return Ok(());
+        }
+        let indices: Vec<usize> = fixos
+            .iter()
+            .filter_map(|&(a, b)| {
+                let lado = deitado(a, b);
+                let (fixo, corre) = (usize::from(lado), usize::from(!lado));
+                let (menor, maior) = (a[corre].min(b[corre]), a[corre].max(b[corre]));
+                (1..pontos.len()).find(|&j| {
+                    let (c, d) = (pontos[j - 1], pontos[j]);
+                    deitado(c, d) == lado
+                        && (d[fixo] - a[fixo]).abs() < 0.02
+                        && c[corre].min(d[corre]) < maior
+                        && c[corre].max(d[corre]) > menor
+                })
+            })
+            .collect();
+        self.escrever_pontos(posicao, &pontos);
+        self.gravar_fixos(posicao, &indices);
+        self.centrar_rotulo(posicao);
+        Ok(())
+    }
+
+    fn ajustar_pontas(&mut self, posicao: usize) {
+        let g = self.cena.elementos[posicao].geo.clone();
+        if g.cotovelo {
+            self.ajustar_cotovelo(posicao);
+            return;
+        }
+        if g.pontos.len() < 2 {
+            return;
+        }
+        let (inicio, fim) = (self.presa(&g.ligacao_inicio), self.presa(&g.ligacao_fim));
         if inicio.is_none() && fim.is_none() {
             return;
         }
@@ -1648,6 +1850,41 @@ impl CenaEditavel {
             })
             .filter_map(|m| self.cena.por_id.get(&m.id).copied())
             .collect();
+        // Uma moldura que mudou de tamanho reavalia quem está nela e quem passou a caber.
+        let redimensionadas: Vec<&(String, Geometria)> = molduras
+            .iter()
+            .filter(|(id, m)| {
+                self.antes_de(id).is_some_and(|a| {
+                    (a.largura - m.largura).abs() > 0.011 || (a.altura - m.altura).abs() > 0.011
+                })
+            })
+            .collect();
+        if !redimensionadas.is_empty() {
+            let mudou_de_lado = |e: &&Elemento| {
+                redimensionadas.iter().any(|(id, m)| {
+                    e.geo.moldura.as_ref() == Some(id) || dentro(m, centro_de(&e.geo))
+                })
+            };
+            let formas: HashSet<&str> = self
+                .cena
+                .vivos()
+                .filter(|e| !e.id_temporario && !e_moldura(&e.geo) && e.geo.container.is_none())
+                .filter(mudou_de_lado)
+                .map(|e| e.id.as_str())
+                .collect();
+            movidos.extend(
+                self.cena
+                    .vivos()
+                    .filter(|e| !e.id_temporario && !e_moldura(&e.geo))
+                    .filter(|e| match e.geo.container.as_deref() {
+                        Some(forma) => formas.contains(forma),
+                        None => formas.contains(e.id.as_str()),
+                    })
+                    .filter_map(|e| self.cena.por_id.get(&e.id).copied()),
+            );
+            movidos.sort_unstable();
+            movidos.dedup();
+        }
         // As formas antes dos textos presos nelas.
         movidos.sort_by_key(|&p| self.cena.elementos[p].geo.container.is_some());
         for posicao in movidos {
@@ -1868,6 +2105,11 @@ impl CenaEditavel {
             }
         }
     }
+}
+
+/// O trecho de `a` a `b` corre mais na horizontal que na vertical.
+fn deitado(a: Ponto, b: Ponto) -> bool {
+    (b[1] - a[1]).abs() < (b[0] - a[0]).abs()
 }
 
 fn e_moldura(g: &Geometria) -> bool {
@@ -2530,26 +2772,56 @@ fn em_ordem(elementos: &[Elemento]) -> bool {
 }
 
 /// O `index` (a ordem fracionária do Excalidraw) sai único e crescente na ordem da lista, venha a
-/// cena do desfazer, das camadas, de uma cópia ou de um link. Só é refeito o que está fora de
-/// ordem, e o mesmo conteúdo dá sempre o mesmo resultado. Um `index` nulo fica: o Excalidraw o
-/// conserta ao abrir.
+/// cena do desfazer, das camadas, de uma cópia ou de um link. Muda o mínimo: fica a maior
+/// sequência crescente dos elementos vivos (o apagado é o que cede lugar), e o mesmo conteúdo dá
+/// sempre o mesmo resultado. Um `index` nulo fica: o Excalidraw o conserta ao abrir.
 fn arrumar_indices(saida: &mut [Saida]) {
     fn indice(elemento: &Saida) -> Option<&str> {
         elemento.bruto.get("index").and_then(Value::as_str)
+    }
+    let vivos: Vec<(usize, &str)> = saida
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| e.bruto.get("isDeleted").and_then(Value::as_bool) != Some(true))
+        .filter_map(|(posicao, e)| indice(e).map(|i| (posicao, i)))
+        .collect();
+    // `pontas[n]`: o fim da sequência de tamanho `n + 1` que acaba no menor `index`.
+    let mut pontas: Vec<usize> = Vec::new();
+    let mut atras: Vec<Option<usize>> = Vec::with_capacity(vivos.len());
+    for (k, (_, valor)) in vivos.iter().enumerate() {
+        let lugar = pontas.partition_point(|&p| vivos[p].1 < *valor);
+        atras.push(lugar.checked_sub(1).map(|l| pontas[l]));
+        match pontas.get_mut(lugar) {
+            Some(ponta) => *ponta = k,
+            None => pontas.push(k),
+        }
+    }
+    let mut fica = vec![false; saida.len()];
+    let mut elo = pontas.last().copied();
+    while let Some(k) = elo {
+        fica[vivos[k].0] = true;
+        elo = atras[k];
+    }
+    // O `index` do próximo que fica, depois de cada lugar.
+    let mut tetos: Vec<Option<String>> = vec![None; saida.len()];
+    let mut teto: Option<String> = None;
+    for posicao in (0..saida.len()).rev() {
+        tetos[posicao].clone_from(&teto);
+        if fica[posicao] {
+            teto = indice(&saida[posicao]).map(str::to_owned);
+        }
     }
     let mut anterior: Option<String> = None;
     for posicao in 0..saida.len() {
         let Some(atual) = indice(&saida[posicao]) else {
             continue;
         };
-        if anterior.as_deref().is_none_or(|a| atual > a) {
+        let teto = tetos[posicao].as_deref();
+        let cabe = anterior.as_deref().is_none_or(|a| atual > a) && teto.is_none_or(|t| atual < t);
+        if fica[posicao] || cabe {
             anterior = Some(atual.to_owned());
             continue;
         }
-        let teto = saida[posicao + 1..]
-            .iter()
-            .find_map(indice)
-            .filter(|teto| anterior.as_deref().is_none_or(|a| *teto > a));
         let novo = teto
             .and_then(|teto| indice_entre(anterior.as_deref(), Some(teto)))
             .or_else(|| indice_depois(anterior.as_deref()));

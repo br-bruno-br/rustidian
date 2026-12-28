@@ -39,6 +39,10 @@ pub(crate) struct EditorPreferences {
     /// Editar os desenhos do Excalidraw na própria aba (ligado por padrão).
     #[serde(default = "ligado")]
     pub excalidraw_edit: bool,
+    /// U27B G4: o minimapa dos desenhos, como a pessoa o deixou.
+    pub excalidraw_minimap: bool,
+    /// A coluna de estilo dos desenhos recolhida pela pessoa (`None`: depende da largura).
+    pub excalidraw_panel_collapsed: Option<bool>,
 }
 
 fn ligado() -> bool {
@@ -64,6 +68,8 @@ impl Default for EditorPreferences {
             quick_capture_destination: Default::default(),
             startup_note: None,
             excalidraw_edit: true,
+            excalidraw_minimap: false,
+            excalidraw_panel_collapsed: None,
         }
     }
 }
