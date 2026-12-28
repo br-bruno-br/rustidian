@@ -875,7 +875,6 @@ fn nota_de_abertura_desenho_com_a_edicao_desligada_sobrevive_a_reabrir_o_cofre()
     session.app_mut().editor_preferences.excalidraw_edit = false;
     session.app_mut().editor_preferences.startup_note = Some(ARQUIVO.to_owned());
     session.app().persist_session();
-    session.app_mut().editor_preferences = Default::default();
     let raiz = session.app().vault.as_ref().expect("cofre").root.clone();
     session.app_mut().load_vault(&raiz);
     session.wait_for(|app| app.loading_root.is_none() && app.loading.is_none());
