@@ -1027,10 +1027,13 @@ fn prints_readme_desenho_cotovelo() {
     gravar(&mut session, "desenho-cotovelo.png");
     // O trecho do meio para a direita e a segunda caixa para baixo.
     arrastar(&mut session, [325.0, 160.0], [390.0, 160.0]);
-    arrastar(&mut session, [600.0, 300.0], [600.0, 370.0]);
+    // Pelo lado esquerdo da caixa: o direito fica debaixo da coluna de estilo.
+    arrastar(&mut session, [490.0, 300.0], [490.0, 370.0]);
     arrastar(&mut session, [390.0, 100.0], [390.0, 100.0]);
     gravar(&mut session, "desenho-cotovelo-levado.png");
     session.harness.set_size(egui::vec2(720.0, 800.0));
+    session.settle();
+    session.click_label("Ajustar");
     assentar(&mut session);
     gravar(&mut session, "desenho-estreito.png");
 }

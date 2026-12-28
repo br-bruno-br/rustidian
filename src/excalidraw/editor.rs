@@ -2226,6 +2226,10 @@ fn quadro_da_selecao(cena: &Cena, ids: &[String]) -> Option<Quadro> {
 
 /// As alças na tela: `Some((x, y))` redimensiona, `None` gira.
 fn alcas(cena: &Cena, ids: &[String], q: Quadro, camera: Camera) -> Vec<(Option<(i8, i8)>, Pos2)> {
+    // A seta de cotovelo se muda pelos trechos: esticar ou girar a caixa tiraria as retas do lugar.
+    if matches!(ids, [id] if cena.elemento(id).is_some_and(|e| e.geo.cotovelo)) {
+        return Vec::new();
+    }
     // Um texto solto só muda de tamanho pelos cantos (a fonte acompanha).
     let so_cantos =
         matches!(ids, [id] if cena.elemento(id).is_some_and(|e| e.geo.tipo == Tipo::Texto));

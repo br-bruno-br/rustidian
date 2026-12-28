@@ -651,6 +651,15 @@ impl CenaEditavel {
                     {
                         ligacao.insert("focus".to_owned(), numero_json(-desvio));
                     }
+                    // O ponto da forma em que a ponta se prende também vira do outro lado.
+                    if linear
+                        && let Some(Value::Object(ligacao)) = bruto.get_mut(chave)
+                        && let Some(Value::Array(par)) = ligacao.get_mut("fixedPoint")
+                        && let Some(valor) = par.get_mut(usize::from(!horizontal))
+                        && let Some(n) = valor.as_f64()
+                    {
+                        *valor = numero_json(1.0 - n);
+                    }
                 }
                 if imagem {
                     let (sx, sy) = if horizontal {
@@ -4140,6 +4149,18 @@ mod tests {
         let volta = reler(&gravar(&novo, &cena));
         assert_eq!(volta.elementos[0].id, CAIXA);
         assert_eq!(volta.elementos[0].bruto["index"], json!("a0"));
+    }
+
+    #[test]
+    fn espelhar_vira_o_fixed_point_da_ligacao() {
+        let desenho = amostra!("minimo-json.excalidraw.md")
+            .replace(r#""focus":0,"gap":1"#, r#""fixedPoint":[1,0.25],"gap":1"#);
+        let mut cena = CenaEditavel::ler(&desenho).expect("cena");
+        cena.espelhar(&["Ar9pQ0zN", "Bx81kLmZ"], true, 100.0)
+            .expect("espelhar");
+        let seta = cena.elemento("Ar9pQ0zN").expect("seta");
+        let inicio = seta.geo.ligacao_inicio.as_ref().expect("ligação");
+        assert_eq!(inicio.ponto_fixo, Some((0.0, 0.25)));
     }
 
     #[test]
