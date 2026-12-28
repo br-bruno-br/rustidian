@@ -2301,7 +2301,8 @@ impl NotesApp {
     fn after_note_saved(&mut self) {
         // Um diálogo aberto (o do histórico, o aviso de restaurar, os de nome e de pasta) mostra o
         // erro da própria ação: o salvamento de outra nota não pode apagá-lo.
-        if !self.dialog_com_erro_aberto() {
+        // O aviso de um texto de desenho que não gravou também fica (o Ctrl+S salva logo depois).
+        if !self.dialog_com_erro_aberto() && !self.desenhos.tem_texto_pendente() {
             self.error = None;
         }
         if let Some(vault) = &self.vault {
@@ -2587,6 +2588,50 @@ impl NotesApp {
         for sobra in sobras {
             self.gravar_sobra(sobra);
         }
+    }
+
+    /// Um campo de texto pendente nunca fica fora de vista: se a gravação o recusou e a aba
+    /// passou a outra coisa (um link, o explorador, o histórico, o Markdown), o desenho volta à
+    /// frente, com o campo e o aviso.
+    fn mostrar_campo_oculto(&mut self) {
+        let tabs = &self.tabs;
+        let Some(estado) = self.desenhos.retirar_campo_oculto(|aba, caminho| {
+            tabs.iter()
+                .any(|tab| tab.id() == aba && tab.is_drawing_tab() && tab.document.path == caminho)
+        }) else {
+            return;
+        };
+        let aviso = self.error.take();
+        let caminho = estado.caminho().to_owned();
+        let mut estado = Box::new(estado);
+        if !estado.quebrado() {
+            self.open_note_at(&caminho, true);
+            let aba = self
+                .tabs
+                .get_mut(self.active)
+                .filter(|tab| tab.document.path == caminho && tab.is_drawing())
+                .map(|tab| {
+                    tab.set_view(View::Read);
+                    tab.id()
+                });
+            if let Some(aba) = aba {
+                match self.desenhos.devolver(aba, *estado) {
+                    Ok(()) => {
+                        self.error = aviso;
+                        self.ctx.request_repaint();
+                        return;
+                    }
+                    Err(de_volta) => estado = de_volta,
+                }
+            }
+        }
+        // Não há onde mostrar o campo: o que foi escrito vai no aviso, para não sumir calado.
+        self.error = Some(format!(
+            "{}: {} — «{}»",
+            rustidian::i18n::t("The drawing changed and the edit was not saved"),
+            caminho.display(),
+            estado.texto_do_campo().unwrap_or_default()
+        ));
     }
 
     /// Grava o texto na aba que ainda tem o desenho; se nenhuma tem, direto no cofre. Nunca passa
@@ -9879,6 +9924,7 @@ impl eframe::App for NotesApp {
         self.draw(ui, frame);
         // O desenho que saiu da tela neste quadro (outra aba, outra nota) fecha o que ficou aberto.
         self.encerrar_desenhos(false);
+        self.mostrar_campo_oculto();
         self.status_follows_scope(&status_before);
     }
 }

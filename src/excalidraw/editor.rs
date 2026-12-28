@@ -45,6 +45,8 @@ const FOLGA_DO_TEXTO: f64 = 5.0;
 const MAIOR_IMAGEM: f64 = 400.0;
 /// A que distância de uma forma a ponta de uma seta nova se prende, em unidades do desenho.
 const FOLGA_DA_LIGACAO: f64 = 8.0;
+/// Até onde o `gap` de uma ligação que já existe a mantém.
+const TETO_DA_LIGACAO: f64 = 32.0;
 /// Quantas imagens a lista mostra de uma vez.
 const IMAGENS_NA_LISTA: usize = 200;
 
@@ -324,6 +326,8 @@ pub(super) struct Edicao {
     /// Há um passo concluído para gravar.
     pub(super) pendente: bool,
     pub(super) erro: Option<String>,
+    /// Só os testes ligam: a gravação do campo é recusada, como num arquivo que não se escreve.
+    pub(super) recusar_nos_testes: bool,
 }
 
 /// O que a edição precisa saber do desenho aberto.
@@ -338,6 +342,7 @@ pub(super) struct Base<'a> {
 impl Edicao {
     /// O que passa para a leitura nova quando o arquivo muda por fora.
     pub(super) fn herdar(&mut self, antiga: &Edicao) {
+        self.recusar_nos_testes = antiga.recusar_nos_testes;
         self.ferramenta = antiga.ferramenta;
         self.selecao.clone_from(&antiga.selecao);
         // O que está sendo digitado continua no campo.
@@ -357,6 +362,18 @@ impl Edicao {
     /// O campo tem texto escrito que ainda não entrou no desenho.
     pub(super) fn texto_pendente(&self) -> bool {
         self.campo.as_ref().is_some_and(|c| c.texto != c.antes)
+    }
+
+    /// O que está escrito no campo aberto.
+    pub(super) fn texto_do_campo(&self) -> Option<&str> {
+        self.campo.as_ref().map(|c| c.texto.as_str())
+    }
+
+    /// O campo volta a pedir o foco (mudou de lugar na tela).
+    pub(super) fn focar_campo(&mut self) {
+        if let Some(campo) = self.campo.as_mut() {
+            campo.focar = 2;
+        }
     }
 
     /// Fecha o campo sem gravar: quem usa escolheu descartar.
@@ -1519,7 +1536,10 @@ impl Edicao {
             let problema = self
                 .cena
                 .as_ref()
-                .and_then(|cena| texto_novo(fonte, cena).err());
+                .and_then(|cena| texto_novo(fonte, cena).err())
+                .or(self
+                    .recusar_nos_testes
+                    .then_some(ErroEscrita::Conferencia("recusa de teste")));
             match problema {
                 None => {
                     self.selecao = selecao;
@@ -2275,7 +2295,8 @@ fn puxar_ponto(
             .or_else(|| {
                 desta
                     .filter(|l| {
-                        let folga = l.gap.map_or(0.0, |gap| gap + 1.0);
+                        // Com teto: um `gap` enorme não pode prender a seta para sempre.
+                        let folga = l.gap.map_or(0.0, |gap| gap.min(TETO_DA_LIGACAO) + 0.5);
                         cena.cena()
                             .elemento(&l.elemento_id)
                             .is_some_and(|e| alcanca(e, p, folga))

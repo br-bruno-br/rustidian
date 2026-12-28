@@ -116,6 +116,8 @@ impl From<ErroDesenho> for ErroEscrita {
 struct Estado {
     posicao: usize,
     bruto: Map<String, Value>,
+    /// A do `bruto`, guardada para não a reler ao repor (um arrasto repõe a cada quadro).
+    geo: Geometria,
     texto_md: Option<String>,
     link_md: Option<String>,
 }
@@ -163,9 +165,6 @@ pub struct CenaEditavel {
     desfeitos: Vec<Passo>,
     /// Elementos que o desfazer tirou da cena (no arquivo, viram apagados).
     removidos: HashSet<String>,
-    /// O maior `index` já dado nesta edição: quem o desfazer tirou continua no arquivo, com o
-    /// dele, e o próximo elemento não pode repeti-lo.
-    maior_indice: Option<String>,
 }
 
 impl CenaEditavel {
@@ -178,7 +177,6 @@ impl CenaEditavel {
             feitos: Vec::new(),
             desfeitos: Vec::new(),
             removidos: HashSet::new(),
-            maior_indice: None,
         })
     }
 
@@ -212,11 +210,18 @@ impl CenaEditavel {
         if dx == 0.0 && dy == 0.0 {
             return Ok(());
         }
+        // Andar só muda `x` e `y`: reler a geometria inteira custaria caro num arrasto grande.
         for posicao in posicoes {
-            self.mudar(posicao, |bruto| {
-                somar(bruto, "x", dx);
-                somar(bruto, "y", dy);
-            });
+            self.anotar(posicao);
+            let elemento = &mut self.cena.elementos[posicao];
+            somar(&mut elemento.bruto, "x", dx);
+            somar(&mut elemento.bruto, "y", dy);
+            for (chave, valor) in [("x", &mut elemento.geo.x), ("y", &mut elemento.geo.y)] {
+                if let Some(lido) = elemento.bruto.get(chave).and_then(Value::as_f64) {
+                    *valor = lido;
+                }
+            }
+            self.cena.revisao += 1;
         }
         Ok(())
     }
@@ -380,11 +385,13 @@ impl CenaEditavel {
             .filter(|id| !curto || id.chars().count() == 8)
             .map(str::to_owned);
         let id = pedido.unwrap_or_else(|| self.id_novo(if curto { 8 } else { 21 }));
-        let novo_indice = indice_depois(self.ultimo_indice());
-        if novo_indice.is_some() {
-            self.maior_indice.clone_from(&novo_indice);
-        }
-        let indice = novo_indice.map_or(Value::Null, Value::String);
+        let ultimo = self
+            .cena
+            .elementos
+            .iter()
+            .filter_map(|e| e.bruto.get("index").and_then(Value::as_str))
+            .max();
+        let indice = indice_depois(ultimo).map_or(Value::Null, Value::String);
         let mut bruto = completar(dados, &tipo, &id, indice);
 
         let mut texto_md = None;
@@ -916,8 +923,8 @@ impl CenaEditavel {
         let Some(agora) = self.cena.elemento(id) else {
             return true;
         };
-        let antigo = Geometria::de_bruto(&antes.bruto);
-        !mesmo_lugar(&antigo, &agora.geo)
+        let antigo = &antes.geo;
+        !mesmo_lugar(antigo, &agora.geo)
             || antigo.ligacao_inicio != agora.geo.ligacao_inicio
             || antigo.ligacao_fim != agora.geo.ligacao_fim
     }
@@ -1139,16 +1146,9 @@ impl CenaEditavel {
                 self.mudar(outra, |atual| *atual = bruto);
             }
         }
-        // O antigo fica no arquivo, apagado, antes do novo: cada um com o seu `index`.
-        let indice = self.indice_de_quem_substitui(posicao);
         self.anotar(posicao);
         self.removidos.insert(id.to_owned());
         let elemento = &mut self.cena.elementos[posicao];
-        if let Some(indice) = indice {
-            elemento
-                .bruto
-                .insert("index".to_owned(), Value::String(indice));
-        }
         elemento.id.clone_from(&novo);
         elemento
             .bruto
@@ -1171,33 +1171,6 @@ impl CenaEditavel {
         self.reindexar();
         self.cena.revisao += 1;
         Ok(novo)
-    }
-
-    /// O maior `index` da cena e dos que o desfazer tirou dela.
-    fn ultimo_indice(&self) -> Option<&str> {
-        self.cena
-            .elementos
-            .iter()
-            .filter_map(|e| e.bruto.get("index").and_then(Value::as_str))
-            .chain(self.maior_indice.as_deref())
-            .max()
-    }
-
-    /// Um `index` entre o do elemento em `posicao` e o do seguinte, para quem toma o lugar dele.
-    fn indice_de_quem_substitui(&mut self, posicao: usize) -> Option<String> {
-        fn indice(e: &Elemento) -> Option<&str> {
-            e.bruto.get("index").and_then(Value::as_str)
-        }
-        let atual = indice(&self.cena.elementos[posicao])?;
-        let novo = match self.cena.elementos.get(posicao + 1).and_then(indice) {
-            Some(seguinte) => indice_entre(Some(atual), Some(seguinte)),
-            // No fim: depois de tudo que já foi dado.
-            None => indice_depois(self.ultimo_indice()),
-        };
-        if novo.as_deref() > self.maior_indice.as_deref() {
-            self.maior_indice.clone_from(&novo);
-        }
-        novo
     }
 
     /// O rótulo de uma linha ou seta fica no meio do caminho, sem girar.
@@ -1671,7 +1644,7 @@ impl CenaEditavel {
                     && !e_moldura(&agora.geo)
                     && m.antes
                         .as_ref()
-                        .is_none_or(|a| !mesmo_lugar(&Geometria::de_bruto(&a.bruto), &agora.geo))
+                        .is_none_or(|a| !mesmo_lugar(&a.geo, &agora.geo))
             })
             .filter_map(|m| self.cena.por_id.get(&m.id).copied())
             .collect();
@@ -1750,6 +1723,7 @@ impl CenaEditavel {
         Estado {
             posicao,
             bruto: elemento.bruto.clone(),
+            geo: elemento.geo.clone(),
             texto_md: self.cena.textos_md.get(&elemento.id).cloned(),
             link_md: self.cena.links_md.get(&elemento.id).cloned(),
         }
@@ -1811,7 +1785,7 @@ impl CenaEditavel {
                 Some(&posicao) => {
                     let elemento = &mut self.cena.elementos[posicao];
                     elemento.bruto = estado.bruto.clone();
-                    elemento.reler_geometria();
+                    elemento.geo = estado.geo.clone();
                 }
                 None => por.push((id, estado)),
             }
@@ -1838,7 +1812,7 @@ impl CenaEditavel {
                         id: id.to_owned(),
                         id_temporario: false,
                         bruto: estado.bruto.clone(),
-                        geo: Geometria::de_bruto(&estado.bruto),
+                        geo: estado.geo.clone(),
                         versao_lida: 0,
                     });
                 }
@@ -2475,33 +2449,18 @@ fn planejar_elementos(
     let mut saida = Vec::with_capacity(cena.cena.elementos.len());
     let editados = &cena.cena.elementos;
     for (elemento, chave) in editados.iter().zip(chaves(editados)) {
-        if let Some(&posicao) = no_disco.get(&chave) {
+        let origem = no_disco.get(&chave).copied();
+        if let Some(posicao) = origem {
             usados[posicao] = true;
-            let antigo = &disco.elementos[posicao].bruto;
-            let mudou = !igual_sem_carimbo(antigo, &elemento.bruto);
-            let bruto = if mudou {
-                let mut bruto = elemento.bruto.clone();
-                carimbar(&mut bruto, versao(antigo), agora_ms, sorteio());
-                bruto
-            } else {
-                antigo.clone()
-            };
-            saida.push(Saida {
-                bruto,
-                origem: Some(posicao),
-                mudou,
-            });
-        } else if !elemento.geo.apagado {
+        } else if elemento.geo.apagado {
             // Criado e apagado antes de gravar não chega ao arquivo.
-            let mut bruto = elemento.bruto.clone();
-            let anterior = versao(&bruto).saturating_sub(1);
-            carimbar(&mut bruto, anterior, agora_ms, sorteio());
-            saida.push(Saida {
-                bruto,
-                origem: None,
-                mudou: true,
-            });
+            continue;
         }
+        saida.push(Saida {
+            bruto: elemento.bruto.clone(),
+            origem,
+            mudou: false,
+        });
     }
     // O que está no arquivo e saiu da cena pelo desfazer fica, como apagado.
     for (posicao, elemento) in disco.elementos.iter().enumerate() {
@@ -2512,10 +2471,8 @@ fn planejar_elementos(
             return Err(ErroEscrita::ArquivoMudou);
         }
         let mut bruto = elemento.bruto.clone();
-        let mudou = !elemento.geo.apagado;
-        if mudou {
+        if !elemento.geo.apagado {
             bruto.insert("isDeleted".to_owned(), Value::Bool(true));
-            carimbar(&mut bruto, versao(&elemento.bruto), agora_ms, sorteio());
         }
         let lugar = if posicao == 0 {
             0
@@ -2530,11 +2487,70 @@ fn planejar_elementos(
             Saida {
                 bruto,
                 origem: Some(posicao),
-                mudou,
+                mudou: false,
             },
         );
     }
+    let igual_ao_disco =
+        |f: &Saida, posicao: usize| igual_sem_carimbo(&disco.elementos[posicao].bruto, &f.bruto);
+    let editou = saida.len() != disco.elementos.len()
+        || saida
+            .iter()
+            .enumerate()
+            .any(|(p, f)| f.origem != Some(p) || !igual_ao_disco(f, p));
+    // Sem edição, nada se conserta: abrir e fechar não grava um byte.
+    if editou {
+        arrumar_indices(&mut saida);
+    }
+    for elemento in &mut saida {
+        let Some(posicao) = elemento.origem else {
+            let anterior = versao(&elemento.bruto).saturating_sub(1);
+            carimbar(&mut elemento.bruto, anterior, agora_ms, sorteio());
+            elemento.mudou = true;
+            continue;
+        };
+        let antigo = &disco.elementos[posicao].bruto;
+        elemento.mudou = !igual_ao_disco(elemento, posicao);
+        if elemento.mudou {
+            carimbar(&mut elemento.bruto, versao(antigo), agora_ms, sorteio());
+        } else {
+            elemento.bruto.clone_from(antigo);
+        }
+    }
     Ok(saida)
+}
+
+/// O `index` (a ordem fracionária do Excalidraw) sai único e crescente na ordem da lista, venha a
+/// cena do desfazer, das camadas, de uma cópia ou de um link. Só é refeito o que está fora de
+/// ordem, e o mesmo conteúdo dá sempre o mesmo resultado. Um `index` nulo fica: o Excalidraw o
+/// conserta ao abrir.
+fn arrumar_indices(saida: &mut [Saida]) {
+    fn indice(elemento: &Saida) -> Option<&str> {
+        elemento.bruto.get("index").and_then(Value::as_str)
+    }
+    let mut anterior: Option<String> = None;
+    for posicao in 0..saida.len() {
+        let Some(atual) = indice(&saida[posicao]) else {
+            continue;
+        };
+        if anterior.as_deref().is_none_or(|a| atual > a) {
+            anterior = Some(atual.to_owned());
+            continue;
+        }
+        let teto = saida[posicao + 1..]
+            .iter()
+            .find_map(indice)
+            .filter(|teto| anterior.as_deref().is_none_or(|a| *teto > a));
+        let novo = teto
+            .and_then(|teto| indice_entre(anterior.as_deref(), Some(teto)))
+            .or_else(|| indice_depois(anterior.as_deref()));
+        if let Some(novo) = novo {
+            saida[posicao]
+                .bruto
+                .insert("index".to_owned(), Value::String(novo.clone()));
+            anterior = Some(novo);
+        }
+    }
 }
 
 /// Escolher o que já vale não é editar, mesmo que o arquivo não o diga por extenso (o padrão de
@@ -3039,6 +3055,22 @@ fn anexar(corpo: &mut String, linha: &str) {
     corpo.push_str("\n\n");
 }
 
+/// Acrescenta uma entrada de texto. Com linhas soltas (sem `^id`) no fim da seção, a entrada
+/// entra antes delas: depois, seria lida junto com elas. O plugin as tolera e elas ficam.
+fn anexar_texto(corpo: &mut String, linha: &str) {
+    let fim = secoes::entradas_de_texto(corpo).last().map_or(0, |e| e.fim);
+    if corpo[fim..].trim().is_empty() {
+        return anexar(corpo, linha);
+    }
+    let mut nova = String::new();
+    if fim > 0 && !corpo[..fim].ends_with("\n\n") {
+        nova.push('\n');
+    }
+    nova.push_str(linha);
+    nova.push_str("\n\n");
+    corpo.insert_str(fim, &nova);
+}
+
 /// Troca, tira ou acrescenta só as entradas de `## Text Elements` pedidas.
 fn editar_textos(corpo: &str, trocas: &[(String, Option<String>)]) -> String {
     let mut saida = corpo.to_owned();
@@ -3047,7 +3079,7 @@ fn editar_textos(corpo: &str, trocas: &[(String, Option<String>)]) -> String {
         entradas.retain(|e| &e.id == id);
         if entradas.is_empty() {
             if let Some(cru) = cru {
-                anexar(&mut saida, &format!("{} ^{id}", secoes::escapar(cru)));
+                anexar_texto(&mut saida, &format!("{} ^{id}", secoes::escapar(cru)));
             }
             continue;
         }

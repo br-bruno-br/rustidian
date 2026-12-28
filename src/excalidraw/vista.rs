@@ -177,6 +177,21 @@ impl Estado {
         self.zoom
     }
 
+    /// O arquivo do desenho.
+    pub fn caminho(&self) -> &Path {
+        &self.caminho
+    }
+
+    /// O que está escrito no campo de texto aberto.
+    pub fn texto_do_campo(&self) -> Option<&str> {
+        self.edicao.texto_do_campo()
+    }
+
+    /// O arquivo deixou de abrir como desenho: não há onde pintar o campo.
+    pub fn quebrado(&self) -> bool {
+        matches!(self.carga, Carga::Erro(_))
+    }
+
     pub fn pan(&self) -> [f64; 2] {
         self.pan
     }
@@ -337,6 +352,44 @@ impl Gerente {
         self.abas
             .get(&aba)
             .is_some_and(|estado| estado.edicao.campo_aberto())
+    }
+
+    /// Tira daqui o estado de um campo de texto que não se vê mais: a gravação o recusou e a aba
+    /// passou a outra coisa (`mostra` diz se a aba ainda mostra aquele desenho), ou o arquivo
+    /// deixou de abrir. Quem chama o mostra de novo (`devolver`) ou avisa o que se perdeu.
+    pub fn retirar_campo_oculto(&mut self, mostra: impl Fn(u64, &Path) -> bool) -> Option<Estado> {
+        let campo = |e: &Estado| e.edicao.campo_aberto();
+        if let Some(posicao) = self.orfaos.iter().position(|e| campo(e) && e.recusado) {
+            return Some(self.orfaos.remove(posicao));
+        }
+        let aba = self.abas.iter().find_map(|(&aba, e)| {
+            (campo(e) && (e.quebrado() || (e.recusado && !mostra(aba, &e.caminho)))).then_some(aba)
+        })?;
+        self.abas.remove(&aba)
+    }
+
+    /// O campo volta à tela, na aba `aba`. Se ela já tem outro campo aberto, o estado volta a quem
+    /// chamou.
+    pub fn devolver(&mut self, aba: u64, mut estado: Estado) -> Result<(), Box<Estado>> {
+        if self
+            .abas
+            .get(&aba)
+            .is_some_and(|atual| atual.edicao.campo_aberto())
+        {
+            return Err(Box::new(estado));
+        }
+        estado.recusado = false;
+        estado.edicao.focar_campo();
+        self.abas.insert(aba, estado);
+        Ok(())
+    }
+
+    /// Só para os testes: a próxima gravação do campo de texto da aba é recusada.
+    #[doc(hidden)]
+    pub fn simular_recusa(&mut self, aba: u64) {
+        if let Some(estado) = self.abas.get_mut(&aba) {
+            estado.edicao.recusar_nos_testes = true;
+        }
     }
 
     /// Há texto escrito num campo que ainda não entrou no desenho (nem pôde ser gravado).

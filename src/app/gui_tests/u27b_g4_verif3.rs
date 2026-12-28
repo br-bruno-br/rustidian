@@ -250,6 +250,10 @@ fn com_texto_recusado() -> Session {
     session.settle();
     duplo(&mut session, NO_VAZIO);
     session.type_text(PRESO);
+    // A linha solta já não faz a gravação recusar (é o que o primeiro teste cobra): a recusa,
+    // aqui, é provocada.
+    let aba = session.app().tabs[session.app().active].id();
+    session.app_mut().desenhos.simular_recusa(aba);
     session.key(CTRL, egui::Key::S);
     assert!(
         pendente(&session),

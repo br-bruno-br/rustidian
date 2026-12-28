@@ -127,9 +127,8 @@ fn desescapar(cru: &str) -> String {
     if !cru.contains(INVISIVEL) {
         return cru.to_owned();
     }
-    // Uma primeira linha vazia protegida: o que houver de linhas em branco antes dela é da seção.
-    let texto = cru.trim_start_matches('\n');
-    let cru = match texto.strip_prefix(INVISIVEL) {
+    // Uma primeira linha vazia protegida.
+    let cru = match cru.strip_prefix(INVISIVEL) {
         Some(resto) if resto.trim_start_matches(INVISIVEL).starts_with('\n') => resto,
         _ => cru,
     };
@@ -168,7 +167,8 @@ pub fn ler_textos(corpo: &str) -> Vec<TextoDaSecao> {
         .into_iter()
         .map(|entrada| TextoDaSecao {
             id: entrada.id,
-            cru: desescapar(&corpo[entrada.cru]),
+            // Linhas em branco depois do título são da seção; as do texto vêm protegidas.
+            cru: desescapar(corpo[entrada.cru].trim_start_matches('\n')),
         })
         .collect()
 }
