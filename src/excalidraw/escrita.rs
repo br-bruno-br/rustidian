@@ -2619,11 +2619,9 @@ fn planejar_secoes(disco: &Cena, editada: &Cena, saida: &[Saida]) -> Secoes {
         } else {
             continue;
         };
-        // Texto vazio não é listado; linha em branco no começo a seção não guarda.
-        let desejado = desejado
-            .map(|t| t.trim_start_matches('\n').to_owned())
-            .filter(|t| !t.trim().is_empty());
-        if desejado.as_deref() != md_antigo.map(|t| t.trim_start_matches('\n')) {
+        // Texto vazio não é listado.
+        let desejado = desejado.filter(|t| !t.trim().is_empty());
+        if desejado.as_ref() != md_antigo {
             secoes.textos.push((id.to_owned(), desejado));
         }
     }
