@@ -1,4 +1,4 @@
-use rustidian::{editor::Markdown, vault::Vault};
+use rustidian::{editor::Markdown, index_photo::IndexPhoto, vault::Vault};
 use std::{path::Path, time::Instant};
 
 fn main() {
@@ -8,7 +8,9 @@ fn main() {
     let mut samples = Vec::new();
     for _ in 0..5 {
         let started = Instant::now();
-        let vault = Vault::open(Path::new(&root)).unwrap();
+        // Sem a foto do índice: o original não tem cache equivalente, então a comparação
+        // é a de ler e analisar todas as notas, como na primeira abertura.
+        let vault = Vault::open_with_photo(Path::new(&root), IndexPhoto::Off).unwrap();
         let index_us = started.elapsed().as_micros();
         let mut searches = Vec::new();
         for query in ["connected", "note 04999", "你好", "absent_query_zzzz"] {

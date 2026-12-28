@@ -3,6 +3,7 @@ use crate::theme;
 use eframe::egui::{self, Color32, FontId, RichText, Stroke};
 use rustidian::vault::Vault;
 use std::{
+    borrow::Cow,
     collections::BTreeMap,
     path::{Component, Path, PathBuf},
 };
@@ -747,6 +748,102 @@ fn indented_row(
     response
 }
 
+/// U27B G1: o pedaço do fim que o corte não perde: a extensão e o número que a precede.
+fn fim_que_fica(chars: &[char]) -> usize {
+    let extensao = chars
+        .iter()
+        .rposition(|c| *c == '.')
+        .filter(|ponto| {
+            let resto = &chars[ponto + 1..];
+            *ponto > 0
+                && (1..=6).contains(&resto.len())
+                && resto.iter().all(|c| c.is_alphanumeric())
+        })
+        .unwrap_or(chars.len());
+    let mut inicio = extensao;
+    while inicio > 0 && (chars[inicio - 1].is_ascii_digit() || "-_.() ".contains(chars[inicio - 1]))
+    {
+        inicio -= 1;
+    }
+    // Só conta como número se há dígito; os separadores soltos no começo não entram.
+    let numero = chars[inicio..extensao]
+        .iter()
+        .position(|c| c.is_ascii_digit() || *c == '(')
+        .map_or(extensao, |i| inicio + i);
+    chars.len() - numero
+}
+
+/// Se `chars[i]` faz parte do caractere anterior: acento combinante (nomes em NFD), seletor de
+/// variação, ou a emenda de um emoji composto (o U+200D e o que vem depois dele).
+fn gruda_no_anterior(chars: &[char], i: usize) -> bool {
+    i > 0
+        && i < chars.len()
+        && (matches!(
+            chars[i],
+            '\u{300}'..='\u{36f}'
+                | '\u{1ab0}'..='\u{1aff}'
+                | '\u{1dc0}'..='\u{1dff}'
+                | '\u{20d0}'..='\u{20ff}'
+                | '\u{fe20}'..='\u{fe2f}'
+                | '\u{fe00}'..='\u{fe0f}'
+                | '\u{200d}'
+        ) || chars[i - 1] == '\u{200d}')
+}
+
+/// U27B G1: o nome com no máximo `max` caracteres: começo + "…" + fim. Nunca corta entre uma
+/// letra e o que gruda nela; nesse caso o resultado pode ficar menor que `max`.
+pub fn cortar_no_meio(nome: &str, max: usize) -> Cow<'_, str> {
+    let chars: Vec<char> = nome.chars().collect();
+    if chars.len() <= max {
+        return Cow::Borrowed(nome);
+    }
+    if max <= 1 {
+        return Cow::Borrowed("…");
+    }
+    let ficam = max - 1;
+    // O começo guarda ao menos um caractere quando há lugar para os dois lados.
+    let fim = (ficam * 2 / 5)
+        .max(1)
+        .max(fim_que_fica(&chars))
+        .min(ficam.saturating_sub(1).max(1));
+    // O fim recua até o começo do caractere; se não couber, avança.
+    let mut inicio = chars.len() - fim;
+    while gruda_no_anterior(&chars, inicio) {
+        inicio -= 1;
+    }
+    if chars.len() - inicio > fim && chars.len() - inicio >= ficam {
+        inicio = chars.len() - fim;
+        while gruda_no_anterior(&chars, inicio) {
+            inicio += 1;
+        }
+    }
+    let mut comeco = ficam - (chars.len() - inicio);
+    while gruda_no_anterior(&chars, comeco) {
+        comeco -= 1;
+    }
+    let mut curto: String = chars[..comeco].iter().collect();
+    curto.push('…');
+    curto.extend(&chars[inicio..]);
+    Cow::Owned(curto)
+}
+
+/// O corte no meio com o maior número de caracteres que ainda `cabe` na linha.
+fn caber_no_meio(nome: &str, cabe: impl Fn(&str) -> bool) -> Cow<'_, str> {
+    if cabe(nome) {
+        return Cow::Borrowed(nome);
+    }
+    let (mut menor, mut maior) = (1, nome.chars().count().saturating_sub(1).max(1));
+    while menor < maior {
+        let meio = menor + (maior - menor).div_ceil(2);
+        if cabe(&cortar_no_meio(nome, meio)) {
+            menor = meio;
+        } else {
+            maior = meio - 1;
+        }
+    }
+    cortar_no_meio(nome, menor)
+}
+
 /// An explorer row's frame and title; the dragged row's ghost reuses it.
 fn paint_row(
     ui: &egui::Ui,
@@ -772,16 +869,29 @@ fn paint_row(
     } else {
         ui.visuals().weak_text_color()
     };
-    let title_text = RichText::new(title).size(13.0).color(color);
+    let available = (rect.width() - 18.0 - indent).max(1.0);
+    let font = if selected {
+        FontId::new(13.0, egui::FontFamily::Name("semibold".into()))
+    } else {
+        FontId::proportional(13.0)
+    };
+    let shown = caber_no_meio(title, |text| {
+        painter
+            .layout_no_wrap(text.to_owned(), font.clone(), color)
+            .size()
+            .x
+            <= available
+    });
+    let title_text = RichText::new(shown.as_ref()).size(13.0).color(color);
     let text = egui::WidgetText::from(if selected {
-        title_text.font(FontId::new(13.0, egui::FontFamily::Name("semibold".into())))
+        title_text.font(font.clone())
     } else {
         title_text
     });
     let galley = text.into_galley(
         ui,
         Some(egui::TextWrapMode::Truncate),
-        (rect.width() - 18.0 - indent).max(1.0),
+        available,
         FontId::proportional(13.0),
     );
     let position = egui::pos2(
@@ -857,24 +967,21 @@ impl Tree {
     /// The files in the order the explorer draws them. Reversed, a note still comes before its
     /// board: the pairs flip, not the rows inside a pair.
     fn ordered(&self, reverse: bool) -> Vec<&PathBuf> {
-        let mut groups: Vec<Vec<&PathBuf>> = Vec::new();
-        for path in &self.files {
-            let previous = groups
-                .last()
-                .and_then(|group| group.last())
-                .map(|p| p.as_path());
-            if is_paired_board(path, previous) {
-                if let Some(group) = groups.last_mut() {
-                    group.push(path);
-                }
-            } else {
-                groups.push(vec![path]);
+        if !reverse {
+            return self.files.iter().collect();
+        }
+        // This runs at every frame, so the groups are cut from the list instead of collected.
+        let mut ordered = Vec::with_capacity(self.files.len());
+        let mut end = self.files.len();
+        while end > 0 {
+            let mut start = end - 1;
+            while start > 0 && is_paired_board(&self.files[start], Some(&self.files[start - 1])) {
+                start -= 1;
             }
+            ordered.extend(&self.files[start..end]);
+            end = start;
         }
-        if reverse {
-            groups.reverse();
-        }
-        groups.into_iter().flatten().collect()
+        ordered
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -912,7 +1019,7 @@ impl Tree {
             let id = format!("{prefix}/{name}");
             let entry = Path::new(id.trim_start_matches('/'));
             let persistent = ui.make_persistent_id(&id);
-            let selection_len = selection::record(ui.ctx(), [entry.to_owned()]);
+            let selection_len = selection::record(ui.ctx(), [entry]);
             let (selection_changed, collapse) = ui.ctx().data_mut(|data| {
                 let key = persistent.with("collapse");
                 let collapse = data
@@ -1088,7 +1195,7 @@ impl Tree {
             );
         }
         let files = self.ordered(reverse);
-        selection::record(ui.ctx(), files.iter().map(|path| (*path).clone()));
+        selection::record(ui.ctx(), files.iter().map(|path| path.as_path()));
         let row_height = 31.0 + ui.spacing().item_spacing.y;
         let top = ui.cursor().top();
         let first = (((ui.clip_rect().top() - top) / row_height).floor().max(0.0) as usize)
@@ -1194,7 +1301,7 @@ impl Tree {
 
 #[cfg(test)]
 mod tests {
-    use super::{copy_into, paste_target};
+    use super::{caber_no_meio, copy_into, cortar_no_meio, paste_target};
     use eframe::egui;
     use std::{
         fs,
@@ -1259,6 +1366,30 @@ mod tests {
     }
 
     #[test]
+    fn a_ordem_invertida_mantem_o_quadro_logo_depois_da_nota() {
+        let tree = super::Tree {
+            files: ["a.md", "a.canvas", "b.md", "c.canvas", "d.md", "d.canvas"]
+                .map(PathBuf::from)
+                .to_vec(),
+            ..Default::default()
+        };
+        let names = |reverse| {
+            tree.ordered(reverse)
+                .into_iter()
+                .map(|path| path.to_str().unwrap())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            names(false),
+            ["a.md", "a.canvas", "b.md", "c.canvas", "d.md", "d.canvas"]
+        );
+        assert_eq!(
+            names(true),
+            ["d.md", "d.canvas", "c.canvas", "b.md", "a.md", "a.canvas"]
+        );
+    }
+
+    #[test]
     fn o_destino_do_ctrl_v_vem_da_selecao() {
         let folders = [PathBuf::from("A"), PathBuf::from("A/B")];
         let target = |selected: &[&str]| {
@@ -1297,5 +1428,24 @@ mod tests {
         super::reveal(&ctx, note);
         super::cancel_reveal(&ctx);
         assert_eq!(super::pending_reveal(&ctx), None);
+    }
+
+    #[test]
+    fn nome_longo_e_cortado_no_meio_sem_perder_o_final() {
+        assert_eq!(cortar_no_meio("curto", 10), "curto");
+        let curto = cortar_no_meio("Reunião de planejamento da área 2026-12-27.png", 24);
+        assert_eq!(curto.chars().count(), 24);
+        assert!(curto.starts_with("Reunião"), "{curto}");
+        assert!(curto.ends_with("…2026-12-27.png"), "{curto}");
+        let acentos = cortar_no_meio("ááááááááááéééééééééé", 7);
+        assert_eq!(acentos, "áááá…éé");
+        assert_eq!(cortar_no_meio("abcdef", 1), "…");
+        assert_eq!(cortar_no_meio("abcdef", 2), "…f");
+        assert_eq!(cortar_no_meio("abcdef", 3), "a…f");
+        let cabe = caber_no_meio("Relatório trimestral de vendas 12", |s| {
+            s.chars().count() <= 15
+        });
+        assert_eq!(cabe.chars().count(), 15);
+        assert!(cabe.ends_with("12"), "{cabe}");
     }
 }

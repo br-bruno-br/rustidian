@@ -155,10 +155,7 @@ pub struct LinkCompletion {
 }
 
 pub fn link_completion(text: &str, caret: usize) -> Option<LinkCompletion> {
-    let caret = text
-        .char_indices()
-        .nth(caret)
-        .map_or(text.len(), |(i, _)| i);
+    let caret = char_byte(text, caret).unwrap_or(text.len());
     let line_start = text[..caret].rfind('\n').map_or(0, |i| i + 1);
     let line = &text[line_start..caret];
     let start = line_start + line.rfind("[[")?;
@@ -241,6 +238,8 @@ pub fn complete_link(text: &mut String, completion: &LinkCompletion, target: &st
 impl Markdown {
     pub fn parse(text: &str) -> Self {
         let mut all_maths = Vec::new();
+        // Where the code is, from the same pass, so the wiki links need no second parse.
+        let mut code = Vec::new();
         let mut styles = Styles::new(text.len());
         let mut heading_starts = Vec::new();
         let mut item_starts = Vec::new();
@@ -264,6 +263,9 @@ impl Markdown {
         .into_offset_iter()
         {
             all_maths.extend(crate::math::span(text, &event, range.clone()));
+            if matches!(event, Event::Code(_) | Event::Start(Tag::CodeBlock(_))) {
+                code.push(range.clone());
+            }
             match event {
                 Event::Start(Tag::Table(alignments)) => {
                     table = Some((range, alignments, Vec::new()));
@@ -437,7 +439,9 @@ impl Markdown {
             }
         }
         let mut maths = all_maths.clone();
+        let mut has_properties = false;
         if let Ok(Some(properties)) = crate::metadata::frontmatter(text) {
+            has_properties = true;
             maths.retain(|math| !properties.range.contains(&math.range.start));
             heading_starts.retain(|start| !properties.range.contains(start));
             item_starts.retain(|start| !properties.range.contains(start));
@@ -530,7 +534,18 @@ impl Markdown {
                 style.callout_header = true;
             });
         }
-        for (range, _) in crate::vault::wiki_spans_outside(text, &all_maths) {
+        // `code_ranges` leaves the properties out and reads footnotes: with neither in the
+        // text, the pass above already found the same code.
+        let wiki_links = if !text.contains("[[") {
+            Vec::new()
+        } else if has_properties || text.contains("[^") {
+            crate::vault::wiki_spans_outside(text, &all_maths)
+        } else {
+            #[cfg(test)]
+            assert_eq!(code, crate::vault::code_ranges(text), "{text:?}");
+            crate::vault::wiki_spans_in(text, &code, &all_maths)
+        };
+        for (range, _) in wiki_links {
             if maths
                 .iter()
                 .any(|math| math.range.start < range.end && math.range.end > range.start)
@@ -1142,11 +1157,26 @@ pub fn opens_with_title(text: &str, title: &str) -> bool {
 }
 
 /// O byte de cada índice de caractere (o fim do texto conta).
-fn char_byte(text: &str, character: usize) -> Option<usize> {
-    text.char_indices()
-        .map(|(index, _)| index)
+/// The byte where character `character` starts; `text.len()` right after the last one, `None`
+/// past it. It counts whole blocks with `chars().count()` and walks only the last one:
+/// `char_indices().nth` reads a big note one character at a time, several times per frame.
+pub fn char_byte(text: &str, character: usize) -> Option<usize> {
+    let mut start = 0;
+    let mut remaining = character;
+    while text.len() - start > 1024 {
+        let end = text.floor_char_boundary(start + 1024);
+        let count = text[start..end].chars().count();
+        if remaining < count {
+            break;
+        }
+        remaining -= count;
+        start = end;
+    }
+    text[start..]
+        .char_indices()
+        .map(|(index, _)| start + index)
         .chain([text.len()])
-        .nth(character)
+        .nth(remaining)
 }
 
 /// As linhas que a seleção toca, em bytes: do começo da primeira ao fim da última, sem a quebra.
@@ -2623,6 +2653,49 @@ mod math_decoration_tests {
 #[cfg(test)]
 mod line_tests {
     use super::*;
+
+    #[test]
+    fn char_byte_matches_a_walk_over_the_characters() {
+        for text in ["", "a", "π é 你好 🎉", &"ação — 🎉 x\n".repeat(300)] {
+            let mut walk: Vec<usize> = text.char_indices().map(|(byte, _)| byte).collect();
+            walk.push(text.len());
+            for character in 0..walk.len() + 3 {
+                assert_eq!(
+                    char_byte(text, character),
+                    walk.get(character).copied(),
+                    "{character} in {text:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn links_found_with_the_parser_code_ranges_match_a_second_parse() {
+        // `parse` compares both sets of code ranges under `cfg(test)`.
+        for text in [
+            "[[a]] `[[b]]` [[c]]\n\n```\n[[d]]\n```\n\n    [[e]]\n",
+            "> [!note] t\n> `x` [[a]]\n> ~~~\n> [[b]]\n> ~~~\n",
+            "- item [[a]]\n\n\t[[b]]\n\n| x |\n|---|\n| `[[c]]` [[d\\|e]] |\n",
+            "$`$ [[a]] `$` \\[[b]] \\\\[[c]] `]]` [[d `]]` e]]\n",
+            "---\nk: v\n---\n\n`[[a]]` [[b]]\n",
+            "x[^1] [[a]]\n\n[^1]: `[[b]]`\n",
+        ] {
+            let parsed = Markdown::parse(text);
+            let linked: Vec<usize> = crate::vault::wiki_spans(text)
+                .iter()
+                .map(|(range, _)| range.end - 3)
+                .collect();
+            for byte in linked {
+                assert!(
+                    parsed
+                        .spans
+                        .iter()
+                        .any(|span| span.range.contains(&byte) && span.style.link),
+                    "{byte} in {text:?}"
+                );
+            }
+        }
+    }
 
     fn run(
         text: &str,

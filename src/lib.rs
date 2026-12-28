@@ -17,6 +17,7 @@ pub mod dataview;
 pub mod editor;
 pub mod excalidraw;
 pub mod export;
+mod fold;
 pub mod folding;
 pub mod graph;
 pub mod graph_filters;

@@ -1,0 +1,145 @@
+diff --git a/vendor/epaint/src/text/font_face.rs b/vendor/epaint/src/text/font_face.rs
+index 9eb0647..3772251 100644
+--- a/vendor/epaint/src/text/font_face.rs
++++ b/vendor/epaint/src/text/font_face.rs
+@@ -353,6 +353,16 @@ impl skrifa::outline::OutlinePen for VelloPen<'_> {
+     }
+ }
+ 
++/// Rustidian: everything a shape plan of one face depends on.
++#[derive(PartialEq)]
++pub(crate) struct ShapePlanFor {
++    pub direction: harfrust::Direction,
++    pub script: Option<harfrust::Script>,
++    pub language: Option<harfrust::Language>,
++    /// The variation coordinates (tag, value bits): they can swap features.
++    pub variations: Vec<([u8; 4], u32)>,
++}
++
+ /// A specific font face.
+ /// The interface uses points as the unit for everything.
+ pub struct FontFace {
+@@ -365,6 +375,9 @@ pub struct FontFace {
+     /// `ShaperData` is `Copy` — lives outside the `self_cell`.
+     shaper_data: harfrust::ShaperData,
+ 
++    /// Rustidian: compiled shape plans, see [`Self::shape_plan`].
++    shape_plans: crate::mutex::Mutex<Vec<(ShapePlanFor, alloc::sync::Arc<harfrust::ShapePlan>)>>,
++
+     /// Location-independent: `char → GlyphId | Invisible`.
+     ///
+     /// Only depends on the font's charmap + `FontTweak`. A miss means the char
+@@ -449,6 +462,7 @@ impl FontFace {
+             tweak,
+             subpixel_binning,
+             shaper_data,
++            shape_plans: Default::default(),
+             glyph_id_cache: Default::default(),
+             advance_width_cache: Default::default(),
+         })
+@@ -671,6 +685,23 @@ impl FontFace {
+         &self.shaper_data
+     }
+ 
++    /// Rustidian: the shape plan for buffers with these properties, compiled once. harfrust
++    /// compiles one in every `shape` call that is not given one, which was about a tenth of
++    /// laying out a long note.
++    pub(crate) fn shape_plan(
++        &self,
++        key: ShapePlanFor,
++        compile: impl FnOnce(&ShapePlanFor) -> harfrust::ShapePlan,
++    ) -> alloc::sync::Arc<harfrust::ShapePlan> {
++        let mut plans = self.shape_plans.lock();
++        if let Some((_, plan)) = plans.iter().find(|(cached, _)| *cached == key) {
++            return alloc::sync::Arc::clone(plan);
++        }
++        let plan = alloc::sync::Arc::new(compile(&key));
++        plans.push((key, alloc::sync::Arc::clone(&plan)));
++        plan
++    }
++
+     /// Whether to render this face at up to four sub-pixel offsets.
+     #[inline]
+     pub(crate) fn subpixel_binning(&self) -> bool {
+diff --git a/vendor/epaint/src/text/text_layout.rs b/vendor/epaint/src/text/text_layout.rs
+index 9c7563d..30354f2 100644
+--- a/vendor/epaint/src/text/text_layout.rs
++++ b/vendor/epaint/src/text/text_layout.rs
+@@ -21,7 +21,7 @@ use super::{
+     ByteRangeExt as _, Galley, Glyph, LayoutJob, LayoutSection, PlacedRow, Row, RowVisuals,
+     VariationCoords,
+     family::FamilyKey,
+-    font_face::{ClusterGlyph, FontFace, GlyphInfo, ShapedCluster, ShapedGlyph},
++    font_face::{ClusterGlyph, FontFace, GlyphInfo, ShapePlanFor, ShapedCluster, ShapedGlyph},
+     glyph_atlas::{GlyphAllocation, OutlineGlyph, RasterGlyphAllocation},
+ };
+ 
+@@ -1950,6 +1950,10 @@ fn shape_text(
+     let variations: Vec<harfrust::Variation> = iter::chain(tweak.coords.as_ref(), coords.as_ref())
+         .map(|&(tag, value)| harfrust::Variation { tag, value })
+         .collect();
++    let plan_variations = variations
++        .iter()
++        .map(|variation| (variation.tag.to_be_bytes(), variation.value.to_bits()))
++        .collect();
+ 
+     let instance = if variations.is_empty() {
+         None
+@@ -1977,7 +1981,56 @@ fn shape_text(
+     });
+     buffer.guess_segment_properties();
+ 
+-    shaper.shape(buffer, harfrust::ShapeOptions::new())
++    // Rustidian: reuse the plan for this face and these properties.
++    let script = buffer.script();
++    let plan = font_face.shape_plan(
++        ShapePlanFor {
++            direction: buffer.direction(),
++            script: (script != harfrust::script::UNKNOWN).then_some(script),
++            language: buffer.language(),
++            variations: plan_variations,
++        },
++        |key| {
++            harfrust::ShapePlan::new(
++                &shaper,
++                key.direction,
++                key.script,
++                key.language.as_ref(),
++                &[],
++            )
++        },
++    );
++    let shaped = shaper.shape(buffer, harfrust::ShapeOptions::new().plan(Some(&plan)));
++
++    // Every test run checks a cached plan against one compiled for this very text.
++    #[cfg(debug_assertions)]
++    {
++        let mut fresh = harfrust::UnicodeBuffer::new();
++        fresh.set_flags(flags);
++        fresh.push_str(text);
++        fresh.set_direction(plan.direction());
++        fresh.guess_segment_properties();
++        let fresh = shaper.shape(fresh, harfrust::ShapeOptions::new());
++        let ids = |buffer: &harfrust::GlyphBuffer| {
++            buffer
++                .glyph_infos()
++                .iter()
++                .zip(buffer.glyph_positions())
++                .map(|(info, at)| {
++                    (
++                        info.glyph_id,
++                        info.cluster,
++                        at.x_advance,
++                        at.x_offset,
++                        at.y_offset,
++                    )
++                })
++                .collect::<Vec<_>>()
++        };
++        debug_assert_eq!(ids(&shaped), ids(&fresh), "cached shape plan, {text:?}");
++    }
++
++    shaped
+ }
+ 
+ // ----------------------------------------------------------------------------

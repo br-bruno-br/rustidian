@@ -198,6 +198,8 @@ pub struct Editor {
     /// Bumped whenever `source` is replaced, so a cached layout can name its text.
     source_version: u64,
     parsed: Markdown,
+    /// The images written in `source`: finding them parses the whole note.
+    embeds: Vec<rustidian::assets::EmbeddedImage>,
     sections: rustidian::folding::Sections,
     layout_cache: Option<LayoutCache>,
     tables: crate::table_ui::Tables,
@@ -260,6 +262,7 @@ pub struct DocCaches {
     source: String,
     source_version: u64,
     parsed: Markdown,
+    embeds: Vec<rustidian::assets::EmbeddedImage>,
     sections: rustidian::folding::Sections,
     layout_cache: Option<LayoutCache>,
     tables: crate::table_ui::Tables,
@@ -337,6 +340,7 @@ impl Editor {
         std::mem::swap(&mut self.source, &mut other.source);
         std::mem::swap(&mut self.source_version, &mut other.source_version);
         std::mem::swap(&mut self.parsed, &mut other.parsed);
+        std::mem::swap(&mut self.embeds, &mut other.embeds);
         std::mem::swap(&mut self.sections, &mut other.sections);
         std::mem::swap(&mut self.layout_cache, &mut other.layout_cache);
         std::mem::swap(&mut self.tables, &mut other.tables);
@@ -801,11 +805,22 @@ impl<'a> PositionedText<'a> {
     // Decoration positions prefer the preceding row at a soft-wrap boundary,
     // exactly as CCursor::new does. Interactive caret affinity stays in egui.
     fn at(&self, character: usize) -> egui::Rect {
-        let row = self
-            .row_ends
+        self.at_row(character, self.row_of(character))
+    }
+
+    fn row_of(&self, character: usize) -> usize {
+        self.row_ends
             .partition_point(|&end| end < character)
-            .min(self.row_ends.len().saturating_sub(1));
-        self.at_row(character, row)
+            .min(self.row_ends.len().saturating_sub(1))
+    }
+
+    /// `at(character).bottom()` without finding where in the row the character is.
+    fn bottom(&self, character: usize) -> f32 {
+        self.output
+            .galley
+            .rows
+            .get(self.row_of(character))
+            .map_or(0.0, |row| row.max_y())
     }
 
     /// Like `at`, but a soft-wrap boundary belongs to the following row, where
@@ -891,13 +906,11 @@ fn embedded_images(
     vault: Option<&rustidian::vault::Vault>,
     from: &std::path::Path,
     maths: &[rustidian::math::Span],
+    embeds: &[rustidian::assets::EmbeddedImage],
 ) -> Vec<LiveImage> {
-    if !text.contains("![") && !rustidian::html_layout::has_image_tag(text) {
-        return Vec::new();
-    }
     let width_limit = (ui.available_width() - 4.0).max(1.0);
-    rustidian::assets::embedded_images(text)
-        .into_iter()
+    embeds
+        .iter()
         .filter_map(|image| {
             if maths.iter().any(|math| {
                 math.range.start < image.range.end && math.range.end > image.range.start
@@ -923,7 +936,7 @@ fn embedded_images(
                 .height
                 .unwrap_or(natural.y * width / natural.x.max(1.0));
             Some(LiveImage {
-                range: image.range,
+                range: image.range.clone(),
                 block: None,
                 uri,
                 size: egui::vec2(width, height),
@@ -934,6 +947,7 @@ fn embedded_images(
         .collect()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn live_images(
     ui: &egui::Ui,
     text: &str,
@@ -942,11 +956,12 @@ fn live_images(
     parsed: &Markdown,
     active_line: Option<&Range<usize>>,
     open_notes: &[(&std::path::Path, &str)],
+    embeds: &[rustidian::assets::EmbeddedImage],
 ) -> Vec<LiveImage> {
-    let mut images = embedded_images(ui, text, vault, from, &parsed.maths);
+    let mut images = embedded_images(ui, text, vault, from, &parsed.maths, embeds);
     if let Some(vault) = vault {
         let mut occurrences = HashMap::new();
-        for image in rustidian::assets::embedded_images(text) {
+        for image in embeds {
             if !text[image.range.clone()].starts_with("![[")
                 || !crate::note_embed_ui::is_note(&image.target)
                 || parsed.maths.iter().any(|math| {
@@ -960,7 +975,7 @@ fn live_images(
             *occurrence += 1;
             let width = (ui.available_width() - 4.0).max(1.0);
             images.push(LiveImage {
-                range: image.range,
+                range: image.range.clone(),
                 block: None,
                 uri: String::new(),
                 math: None,
@@ -975,7 +990,7 @@ fn live_images(
                         from,
                         &image.target,
                     ),
-                    target: image.target,
+                    target: image.target.clone(),
                 }),
             });
         }
@@ -2780,6 +2795,9 @@ impl Editor {
             self.sections = slow("sections", bytes, || {
                 rustidian::folding::Sections::new(&tab.document.text, &self.parsed)
             });
+            self.embeds = slow("images", bytes, || {
+                rustidian::assets::embedded_images(&tab.document.text)
+            });
             self.source.clone_from(&tab.document.text);
             self.source_version += 1;
         }
@@ -2826,11 +2844,8 @@ impl Editor {
         // One walk over the text per cursor end; a caret needs only one.
         cp.at(1832);
         let byte_of = |character: usize| {
-            tab.document
-                .text
-                .char_indices()
-                .nth(character)
-                .map_or(tab.document.text.len(), |(i, _)| i)
+            rustidian::editor::char_byte(&tab.document.text, character)
+                .unwrap_or(tab.document.text.len())
         };
         cp.at(1839);
         let cursor_bytes = cursor.map(|cursor| {
@@ -2873,6 +2888,7 @@ impl Editor {
         let source = &self.source;
         cp.at(1873);
         let parsed = &self.parsed;
+        let embeds = &self.embeds;
         cp.at(1874);
         let sections = &self.sections;
         cp.at(1875);
@@ -2897,6 +2913,7 @@ impl Editor {
                 parsed,
                 active_line.as_ref(),
                 open_notes,
+                embeds,
             )
         } else {
             Vec::new()
@@ -2926,6 +2943,7 @@ impl Editor {
                     parsed,
                     active_line.as_ref(),
                     open_notes,
+                    embeds,
                 );
                 retain_visible_images(&mut images, sections, &collapsed);
             }
@@ -2949,6 +2967,7 @@ impl Editor {
                         updated_parsed.as_ref().unwrap(),
                         active_line.as_ref(),
                         open_notes,
+                        &rustidian::assets::embedded_images(text),
                     );
                 }
                 updated_parsed.as_ref().unwrap()
@@ -3333,6 +3352,7 @@ impl Editor {
             self.sections = rustidian::folding::Sections::new(&tab.document.text, &parsed);
             self.parsed = parsed;
             self.source.clone_from(&tab.document.text);
+            self.embeds = rustidian::assets::embedded_images(&self.source);
             // The layouter's last call laid out this text under the next version.
             self.source_version += 1;
         }
@@ -3695,12 +3715,8 @@ impl Editor {
                 .cursor_from_pos(pointer - output.galley_pos)
                 .index
                 .0;
-            let byte = tab
-                .document
-                .text
-                .char_indices()
-                .nth(character)
-                .map_or(tab.document.text.len(), |(byte, _)| byte);
+            let byte = rustidian::editor::char_byte(&tab.document.text, character)
+                .unwrap_or(tab.document.text.len());
             let index = self
                 .parsed
                 .spans
@@ -4666,26 +4682,30 @@ fn paint_markers(
     let output = positioned.output;
     let mut previous_byte = 0;
     let mut character = 0;
-    let mut position = |byte| {
+    let mut character_at = |byte| {
         if byte < previous_byte {
             previous_byte = 0;
             character = 0;
         }
         character += source[previous_byte..byte].chars().count();
         previous_byte = byte;
-        positioned
-            .at(character)
-            .translate(output.galley_pos.to_vec2())
+        character
     };
-    for (ordinal, range) in parsed.setext_markers.iter().enumerate() {
-        let start = position(range.start);
-        let end = position(range.end);
-        crate::ui_probe::record(
-            ui.ctx(),
-            format!("setext:{ordinal}"),
-            egui::Rect::from_min_max(start.min, egui::pos2(end.left(), end.bottom())),
-        );
+    let origin = output.galley_pos.to_vec2();
+    // A note has thousands of markers: only a probe looks at the ones off the screen.
+    let probing = crate::ui_probe::enabled();
+    if probing {
+        for (ordinal, range) in parsed.setext_markers.iter().enumerate() {
+            let start = positioned.at(character_at(range.start)).translate(origin);
+            let end = positioned.at(character_at(range.end)).translate(origin);
+            crate::ui_probe::record(
+                ui.ctx(),
+                format!("setext:{ordinal}"),
+                egui::Rect::from_min_max(start.min, egui::pos2(end.left(), end.bottom())),
+            );
+        }
     }
+    let clip = ui.clip_rect();
     if !live {
         return;
     }
@@ -4697,17 +4717,26 @@ fn paint_markers(
         {
             continue;
         }
-        let start = position(quote.range.start);
+        let first = character_at(quote.range.start);
         let end_byte = source[quote.range.end..]
             .find('\n')
             .map_or(source.len(), |end| quote.range.end + end);
-        let end = position(end_byte);
+        let last = character_at(end_byte);
+        // The rows alone tell whether it is on screen; where the text ends in them needs no look.
+        let bottom = positioned.bottom(last) + origin.y;
+        if !probing && bottom < clip.top() {
+            continue;
+        }
+        let start = positioned.at(first).translate(origin);
+        if !probing && start.top() > clip.bottom() {
+            continue;
+        }
         let active = active_line
             .is_some_and(|line| line.start <= quote.range.start && line.end >= quote.range.end);
         let left = start.left() - 17.0 * quote.depth as f32;
         let rect = egui::Rect::from_min_max(
             egui::pos2(left, start.top()),
-            egui::pos2(output.response.rect.right(), end.bottom()),
+            egui::pos2(output.response.rect.right(), bottom),
         );
         for depth in 0..quote.depth {
             ui.painter().rect_filled(
@@ -5413,6 +5442,88 @@ mod tests {
         for (index, (old, new)) in second.galleys().iter().zip(third.galleys()).enumerate() {
             assert_eq!(Arc::ptr_eq(old, new), index != 8, "paragraph {index}");
         }
+    }
+
+    /// The vendored epaint keeps harfrust shape plans per face. A plan cached for one script
+    /// or direction must not reach a run with another: a text has to lay out the same after
+    /// other scripts filled the cache. A debug build also compares every shaped run with an
+    /// uncached shaping.
+    #[test]
+    fn cached_shape_plans_follow_the_script_of_each_run() {
+        use eframe::egui::{self, Color32, FontId, text::LayoutJob};
+        let new_ctx = || {
+            let ctx = egui::Context::default();
+            crate::theme::install_fonts(&ctx);
+            ctx.run_ui(egui::RawInput::default(), |_| {})
+                .drop_without_applying_deltas();
+            ctx
+        };
+        let glyphs = |ctx: &egui::Context, text: &str, size: f32| {
+            let job = LayoutJob::simple(
+                text.to_owned(),
+                FontId::proportional(size),
+                Color32::WHITE,
+                f32::INFINITY,
+            );
+            let galley = ctx.fonts_mut(|fonts| fonts.layout_job(job));
+            galley
+                .rows
+                .iter()
+                .flat_map(|row| row.glyphs.iter())
+                .map(|glyph| {
+                    (
+                        glyph.chr,
+                        glyph.pos.x.to_bits(),
+                        glyph.advance_width.to_bits(),
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        let texts = [
+            "office -> 1/2 AVATAR",
+            "Ελληνικά σοφίας",
+            "Привет, мир",
+            "abc שלום abc",
+            "office -> 1/2 AVATAR",
+        ];
+        let warmed = new_ctx();
+        for text in texts {
+            // Another size, so the second pass shapes again instead of reusing a galley.
+            let _ = glyphs(&warmed, text, 11.0);
+        }
+        for text in texts {
+            let fresh = glyphs(&new_ctx(), text, 14.0);
+            assert!(!fresh.is_empty());
+            assert_eq!(glyphs(&warmed, text, 14.0), fresh, "{text}");
+        }
+    }
+
+    #[test]
+    fn the_image_list_follows_the_text_it_was_read_from() {
+        use super::{Editor, Find};
+        use eframe::egui;
+        use rustidian::{search::FileMatcher, tab::Tab};
+        let ctx = egui::Context::default();
+        crate::theme::install_fonts(&ctx);
+        crate::theme::apply(&ctx, true);
+        let mut document = rustidian::vault::Document::new("Note.md".into());
+        document.text = "![[a.png]]\n".into();
+        let mut tab = Tab::new(document);
+        let mut editor = Editor::default();
+        let mut find = Find::default();
+        let mut files = FileMatcher::from_notes(&[]);
+        let mut frame = |editor: &mut Editor, tab: &mut Tab| {
+            ctx.run_ui(egui::RawInput::default(), |ui| {
+                let id = egui::Id::unique("embeds");
+                editor.show(ui, tab, id, &mut find, &mut files, None, &[]);
+            })
+            .drop_without_applying_deltas();
+        };
+        frame(&mut editor, &mut tab);
+        assert_eq!(editor.embeds.len(), 1);
+        tab.document.text = "plain\n".into();
+        frame(&mut editor, &mut tab);
+        assert!(editor.embeds.is_empty());
     }
 
     #[test]

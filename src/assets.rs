@@ -70,6 +70,10 @@ fn dimensions(label: &str) -> (Option<f32>, Option<f32>) {
 
 pub fn embedded_images(source: &str) -> Vec<EmbeddedImage> {
     use pulldown_cmark::{Event, Parser, Tag, TagEnd};
+    // Every image is written with `![` or `<img`: without either there is nothing to parse.
+    if !source.contains("![") && !crate::html_layout::has_image_tag(source) {
+        return Vec::new();
+    }
     let body = crate::metadata::frontmatter(source)
         .ok()
         .flatten()

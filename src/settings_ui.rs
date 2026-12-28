@@ -33,6 +33,9 @@ pub(crate) struct EditorPreferences {
     /// O atalho da captura, no formato "Ctrl+Alt+Shift+Espaço".
     pub quick_capture_shortcut: String,
     pub quick_capture_destination: rustidian::quick_capture::Destination,
+    /// U27B G1: a nota que fica na frente quando o cofre abre; sem ela, volta a última sessão.
+    #[serde(default)]
+    pub startup_note: Option<String>,
     /// Editar os desenhos do Excalidraw na própria aba (ligado por padrão).
     #[serde(default = "ligado")]
     pub excalidraw_edit: bool,
@@ -59,6 +62,7 @@ impl Default for EditorPreferences {
             quick_capture: false,
             quick_capture_shortcut: rustidian::quick_capture::DEFAULT_SHORTCUT.into(),
             quick_capture_destination: Default::default(),
+            startup_note: None,
             excalidraw_edit: true,
         }
     }
@@ -154,7 +158,7 @@ impl Page {
                 "editor spelling spell check corretor ortografia dicionario editing files save autosave default view source live preview inline title readable line length status mode privacy images internet web remote load edição edicao modo padrão título linha largura privacidade imagens salvar salvamento automático meta palavras dia escrita captura rápida atalho global quick capture excalidraw desenho desenhos drawing"
             }
             Self::Files => {
-                "files and links automatically update move folder arquivos links atualizar automaticamente mover pasta lixeira"
+                "files and links automatically update move folder arquivos links atualizar automaticamente mover pasta lixeira when opening vault startup note restore session ao abrir o cofre retomar última ultima sessão sessao nota inicial"
             }
             Self::Hotkeys => "hotkeys keyboard shortcuts commands atalhos teclado comandos",
             Self::Sync => {
@@ -305,6 +309,34 @@ impl NotesApp {
             );
         });
         changed |= self.quick_capture_settings(ui);
+        changed
+    }
+
+    /// U27B G1: o que aparece quando o cofre abre.
+    fn startup_note_settings(&mut self, ui: &mut egui::Ui) -> bool {
+        let mut chosen = self.editor_preferences.startup_note.is_some();
+        let mut changed = choice(
+            ui,
+            rustidian::i18n::t("When opening the vault"),
+            rustidian::i18n::t("What appears in front when a vault opens."),
+            "settings-startup",
+            &mut chosen,
+            ["Restore the last session", "Open a note"],
+        );
+        if changed {
+            self.editor_preferences.startup_note = chosen.then(String::new);
+        }
+        if let Some(path) = &mut self.editor_preferences.startup_note {
+            ui.separator();
+            changed |= text(
+                ui,
+                rustidian::i18n::t("Note to open"),
+                rustidian::i18n::t("Path inside the vault, such as Folder/Note."),
+                "settings-startup-note",
+                path,
+                "",
+            );
+        }
         changed
     }
 
@@ -624,6 +656,8 @@ impl NotesApp {
                                     "settings-confirm-trash",
                                     &mut self.confirm_trash,
                                 );
+                                ui.separator();
+                                changed |= self.startup_note_settings(ui);
                             }
                             Page::Hotkeys => changed |= self.hotkeys_rows(ui, ctx),
                             Page::Daily => {
