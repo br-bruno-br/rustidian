@@ -49,7 +49,7 @@ PASSOS = [
 
 # (captura, recorte em pontos, textos). Proporção dos recortes: 16 por 10.
 FERRAMENTAS = [
-    ("grafo", (340, 163, 1267, 742), {
+    ("grafo", (334, 155, 1280, 746), {
         "pt": ("Grafo", "O cofre inteiro, com grupos, filtros e animação no tempo."),
         "en": ("Graph", "The whole vault, with groups, filters and time playback."),
     }),
