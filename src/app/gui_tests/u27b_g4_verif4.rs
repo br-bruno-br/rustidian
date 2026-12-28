@@ -737,7 +737,7 @@ fn linha_solta_sobrevive_a_criar_editar_e_apagar_textos() {
                     cena.inserir(dados.as_object().cloned().unwrap_or_default())
                         .map(|_| ())
                 }
-                1 => cena.alterar_texto(&id, &cru, &medida),
+                1 => cena.alterar_texto(&id, &cru, Some(&medida)),
                 2 => cena.apagar(&[id.as_str()]),
                 _ => {
                     cena.desfazer();
