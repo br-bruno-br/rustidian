@@ -177,6 +177,54 @@ opt-level = "s"
 opt-level = "s"
 [profile.release.package.rustls]
 opt-level = "s"
+# Idem para a janela (poucos eventos por quadro), o SVG (desenhado uma vez, fora do quadro), a
+# colagem de HTML, a rede, o chaveiro, as mensagens de erro do YAML, o sync e o histórico.
+[profile.release.package.winit]
+opt-level = "s"
+[profile.release.package.wayland-client]
+opt-level = "s"
+[profile.release.package.wayland-backend]
+opt-level = "s"
+[profile.release.package.wayland-protocols]
+opt-level = "s"
+[profile.release.package.smithay-client-toolkit]
+opt-level = "s"
+[profile.release.package.x11rb]
+opt-level = "s"
+[profile.release.package.x11rb-protocol]
+opt-level = "s"
+[profile.release.package.usvg]
+opt-level = "s"
+[profile.release.package.resvg]
+opt-level = "s"
+[profile.release.package.rustybuzz]
+opt-level = "s"
+[profile.release.package.ttf-parser]
+opt-level = "s"
+[profile.release.package.fontdb]
+opt-level = "s"
+[profile.release.package.fontconfig-parser]
+opt-level = "s"
+[profile.release.package.roxmltree]
+opt-level = "s"
+[profile.release.package.html5ever]
+opt-level = "s"
+[profile.release.package.htmd]
+opt-level = "s"
+[profile.release.package.ureq]
+opt-level = "s"
+[profile.release.package.ureq-proto]
+opt-level = "s"
+[profile.release.package.secret-service]
+opt-level = "s"
+[profile.release.package.zbus-secret-service-keyring-store]
+opt-level = "s"
+[profile.release.package.annotate-snippets]
+opt-level = "s"
+[profile.release.package.nota-sync]
+opt-level = "s"
+[profile.release.package.nota-historico]
+opt-level = "s"
 
 # O xtask comprime e calcula hashes de binários grandes; sem isto o `cargo xtask` em debug leva minutos.
 [profile.dev.package.miniz_oxide]

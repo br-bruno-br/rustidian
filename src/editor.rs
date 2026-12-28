@@ -674,28 +674,62 @@ fn starts_numbered(item: &str) -> bool {
 /// One style per byte, plus every offset where a patch began or ended: a span
 /// can only change there, so building spans compares styles at those offsets
 /// instead of at every character.
+///
+/// A byte holds the index of its style in `palette`, not the style: a style is
+/// about ten times the size of the index, and a large note would take and give
+/// back megabytes on every parse.
 struct Styles {
-    bytes: Vec<Style>,
+    ids: Vec<u32>,
+    /// May hold a style twice (`intern` only looks at the latest ones), so two
+    /// bytes differ only if their styles do, not merely their indices.
+    palette: Vec<Style>,
     edge: Vec<bool>,
 }
 
 impl Styles {
     fn new(len: usize) -> Self {
         Self {
-            bytes: vec![Style::default(); len],
+            ids: vec![0; len],
+            palette: vec![Style::default()],
             edge: vec![false; len + 1],
         }
     }
 
     fn get(&self, index: usize) -> Option<&Style> {
-        self.bytes.get(index)
+        self.ids.get(index).map(|&id| &self.palette[id as usize])
     }
 
-    fn patch(&mut self, range: Range<usize>, mut f: impl FnMut(&mut Style)) {
+    /// The index of `style`, looked for among the latest styles only: a note with
+    /// thousands of distinct HTML colours must not search all of them each time.
+    fn intern(palette: &mut Vec<Style>, style: Style) -> u32 {
+        let oldest = palette.len().saturating_sub(32);
+        let found = palette[oldest..].iter().rposition(|known| *known == style);
+        match found {
+            Some(position) => (oldest + position) as u32,
+            None => {
+                palette.push(style);
+                (palette.len() - 1) as u32
+            }
+        }
+    }
+
+    /// `f` must depend only on the style it receives: it runs once for each run
+    /// of bytes that share one, not once per byte.
+    fn patch(&mut self, range: Range<usize>, f: impl Fn(&mut Style)) {
         self.edge[range.start] = true;
         self.edge[range.end] = true;
-        for style in &mut self.bytes[range] {
-            f(style);
+        let mut last = None;
+        for id in &mut self.ids[range] {
+            *id = match last {
+                Some((old, new)) if old == *id => new,
+                _ => {
+                    let mut style = self.palette[*id as usize];
+                    f(&mut style);
+                    let new = Self::intern(&mut self.palette, style);
+                    last = Some((*id, new));
+                    new
+                }
+            };
         }
     }
 
@@ -710,11 +744,16 @@ impl Styles {
         }
     }
 
+    fn differ(&self, a: usize, b: usize) -> bool {
+        self.ids[a] != self.ids[b] && self[a] != self[b]
+    }
+
     /// Maximal runs of one style, also split at math boundaries. Identical to
     /// comparing every character (`spans_per_char`): between two edges no patch
     /// touched any byte, so the style is constant there.
     fn spans(&self, text: &str, maths: &[crate::math::Span]) -> Vec<Span> {
-        let mut spans = Vec::new();
+        // Every span ends at an edge, so the list is sized once instead of grown.
+        let mut spans = Vec::with_capacity(self.edge.iter().filter(|edge| **edge).count() + 1);
         let mut start = 0;
         let mut math_boundaries = maths
             .iter()
@@ -733,10 +772,10 @@ impl Styles {
             {
                 math_boundaries.next();
             }
-            if self.bytes[index] != self.bytes[start] || math_boundaries.peek() == Some(&index) {
+            if self.differ(index, start) || math_boundaries.peek() == Some(&index) {
                 spans.push(Span {
                     range: start..index,
-                    style: self.bytes[start],
+                    style: self[start],
                 });
                 start = index;
             }
@@ -744,7 +783,7 @@ impl Styles {
         if start < text.len() {
             spans.push(Span {
                 range: start..text.len(),
-                style: self.bytes[start],
+                style: self[start],
             });
         }
         #[cfg(test)]
@@ -768,10 +807,10 @@ impl Styles {
             {
                 math_boundaries.next();
             }
-            if self.bytes[index] != self.bytes[start] || math_boundaries.peek() == Some(&index) {
+            if self.differ(index, start) || math_boundaries.peek() == Some(&index) {
                 spans.push(Span {
                     range: start..index,
-                    style: self.bytes[start],
+                    style: self[start],
                 });
                 start = index;
             }
@@ -779,7 +818,7 @@ impl Styles {
         if start < text.len() {
             spans.push(Span {
                 range: start..text.len(),
-                style: self.bytes[start],
+                style: self[start],
             });
         }
         spans
@@ -789,7 +828,7 @@ impl Styles {
 impl std::ops::Index<usize> for Styles {
     type Output = Style;
     fn index(&self, index: usize) -> &Style {
-        &self.bytes[index]
+        &self.palette[self.ids[index] as usize]
     }
 }
 
@@ -3668,5 +3707,44 @@ mod drag_tests {
             }
         }
         assert!(movimentos > 20, "só {movimentos} movimentos valeram");
+    }
+}
+
+#[cfg(test)]
+mod paleta_de_estilos {
+    use super::*;
+
+    /// Mais estilos que a janela de 32 do `intern`, revisitados por faixas que se
+    /// cruzam: cada byte tem de sair com o estilo calculado à parte, e não só
+    /// concordar com o oráculo, que lê os mesmos índices.
+    #[test]
+    fn muitos_estilos_guardam_o_estilo_certo_de_cada_byte() {
+        let len = 200;
+        let mut styles = Styles::new(len);
+        let mut esperado = vec![Style::default(); len];
+        for (i, estilo) in esperado.iter_mut().enumerate() {
+            let nivel = (i % 100) as u8;
+            styles.patch(i..i + 1, |s| s.heading = nivel);
+            estilo.heading = nivel;
+        }
+        for inicio in (0..len).step_by(7) {
+            let fim = (inicio + 13).min(len);
+            styles.patch(inicio..fim, |s| s.strong = !s.strong);
+            for estilo in &mut esperado[inicio..fim] {
+                estilo.strong = !estilo.strong;
+            }
+        }
+        assert!(styles.palette.len() > 32);
+        for (i, estilo) in esperado.iter().enumerate() {
+            assert_eq!(&styles[i], estilo, "byte {i}");
+        }
+        let texto = "a".repeat(len);
+        let mut refeito = vec![Style::default(); len];
+        for span in styles.spans(&texto, &[]) {
+            for byte in span.range {
+                refeito[byte] = span.style;
+            }
+        }
+        assert_eq!(refeito, esperado);
     }
 }
