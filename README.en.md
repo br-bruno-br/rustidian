@@ -57,7 +57,6 @@ Open the folder where your notes already are, write Markdown and read it. No acc
 
 Recorded frame by frame by the app itself, with no screen, on CI. Each one also comes as MP4.
 
-<!-- Slot for the sixth video: a drawing being edited (video/desenho.gif), once drawing editing lands on main. -->
 <table>
   <tr>
     <td width="50%"><img src="docs/images/readme/video/escrever.gif" alt="Type Markdown and watch it render"><br><sub><b>Type Markdown and watch it render</b>. The syntax hides on lines without the cursor; Ctrl+E shows the finished note. <a href="docs/images/readme/video/escrever.mp4">MP4</a></sub></td>
@@ -68,7 +67,8 @@ Recorded frame by frame by the app itself, with no screen, on CI. Each one also 
     <td width="50%"><img src="docs/images/readme/video/buscar.gif" alt="Vault search"><br><sub><b>Vault search</b>. Ctrl+Shift+F: results show up as you type. <a href="docs/images/readme/video/buscar.mp4">MP4</a></sub></td>
   </tr>
   <tr>
-    <td colspan="2" align="center"><img src="docs/images/readme/video/abrir.gif" width="72%" alt="Ctrl+O"><br><sub><b>Ctrl+O</b>. Open any note by name without leaving the keyboard. <a href="docs/images/readme/video/abrir.mp4">MP4</a></sub></td>
+    <td width="50%"><img src="docs/images/readme/video/abrir.gif" alt="Ctrl+O"><br><sub><b>Ctrl+O</b>. Open any note by name without leaving the keyboard. <a href="docs/images/readme/video/abrir.mp4">MP4</a></sub></td>
+    <td width="50%"><img src="docs/images/readme/video/desenho.gif" alt="A drawing being edited"><br><sub><b>Drawing</b>. A box with text, a bound arrow that follows the shape, a colour from the panel and the elbow arrow moved aside. <a href="docs/images/readme/video/desenho.mp4">MP4</a></sub></td>
   </tr>
 </table>
 
@@ -76,7 +76,7 @@ Recorded frame by frame by the app itself, with no screen, on CI. Each one also 
 
 <picture>
   <source media="(prefers-color-scheme: light)" srcset="docs/images/readme/telas/ferramentas-en-claro.webp">
-  <img src="docs/images/readme/telas/ferramentas-en-escuro.webp" width="100%" alt="Mosaic: graph, canvas, dated tasks, calendar, Dataview, version history, terminal with nota and a list of the other tools">
+  <img src="docs/images/readme/telas/ferramentas-en-escuro.webp" width="100%" alt="Mosaic: a highlighted Excalidraw drawing being edited, then graph, canvas, dated tasks, calendar, Dataview, version history, terminal with nota and a list of the other tools">
 </picture>
 
 ## One note, from text to screen
@@ -205,7 +205,7 @@ The same note (a travel plan) in each palette. Switch in **Settings → Appearan
 <table>
   <tr>
     <td width="50%"><img src="docs/images/readme/quadro.png" alt="Board with live note cards"><br><sub><b>Heptabase-style boards</b> (<code>.canvas</code> files): every note becomes a live card, editable in place, with sections, nested boards, mind maps and labels.</sub></td>
-    <td width="50%"><img src="docs/images/readme/desenho.png" alt="Excalidraw drawing of an order flow"><br><sub><b>Excalidraw drawings</b> (<code>.excalidraw.md</code>) open in a tab, with zoom and SVG export. Opening a file never rewrites it.</sub></td>
+    <td width="50%"><img src="docs/images/readme/desenho.png" alt="Excalidraw drawing of an order flow"><br><sub><b>Excalidraw drawings</b> (<code>.excalidraw.md</code>): create and edit them in their tab, with shapes, text, images, pencil, bound arrows (elbow arrows already in a drawing reroute when a shape moves), groups, library, lasso, search, minimap and SVG export. Frames already in the file move and resize with their contents. Opening a file never rewrites it.</sub></td>
   </tr>
 </table>
 
@@ -292,7 +292,7 @@ Guarantees that exist in the code and have automated tests.
 | Android app | early stage | — | ✅ |
 | Encrypted sync with your own server | ✅ | — | paid, their server |
 | Version history and undo that survives | ✅ | — | file recovery |
-| Excalidraw drawings | view only | ✅ edits | plugin |
+| Excalidraw drawings | ✅ creates and edits | ✅ edits | plugin |
 | Read aloud and dictation | — | ✅ (Linux) | plugin |
 | Plugins | — | own native plugins | ✅ community |
 
@@ -300,7 +300,9 @@ Guarantees that exist in the code and have automated tests.
 
 This fork against [upstream](https://github.com/MasihMoafi/rustidian) (commit `b13bc9d`, only built and executed), on the same runner, 5 interleaved runs, median of each. It is a **CPU measurement on Linux on CI, with no GPU**: it compares the cost of the code, it is not how smooth it feels on your machine.
 
-This fork is below upstream almost everywhere and **loses two rows**: searching an absent term (**+16%**, 0.21 vs 0.18 ms) and peak memory with the big note (**+2%**, 242 vs 238 MB). Opening the vault was measured without the index snapshot, which upstream does not have.
+This fork is below upstream almost everywhere and **is above it in two rows**: reading 104 KB of Markdown (**+9%**, median 4.33 vs 3.96 ms, with overlapping ranges: 2.43 to 6.24 ms vs 3.86 to 7.68) and the release binary (**+0.2%**, 54.2 vs 54.1 MB; full drawing editing made it about 1.2 MB larger). Opening the vault was measured without the index snapshot, which upstream does not have.
+
+Search has two costs. The first one after opening the vault prepares the lowercase text: matching all 5000 notes (“connected”) it was 41% below; looking for an absent term, in a [separate measurement](https://github.com/br-bruno-br/rustidian/actions/runs/52209292513), about 27% below. Repeated searches, labelled as such in the charts, were 32% to 88% below (absent term: −53%).
 
 <p align="center">
 <picture>
@@ -329,53 +331,53 @@ This fork is below upstream almost everywhere and **loses two rows**: searching 
 <!-- medicoes:inicio -->
 | Measurement | This fork | Upstream | Difference |
 | --- | ---: | ---: | ---: |
-| Editor, 20 repeated blocks: typing | 474 µs | 802 µs | -41% |
-| Editor, 20 repeated blocks: idle | 30.0 µs | 138 µs | -78% |
-| Editor, 20 repeated blocks: first frame | 20.9 ms | 23.2 ms | -10% |
-| Editor, 200 repeated blocks: typing | 1.51 ms | 3.92 ms | -61% |
-| Editor, 200 repeated blocks: idle | 79.0 µs | 1.18 ms | -93% |
-| Editor, 200 repeated blocks: first frame | 17.4 ms | 27.1 ms | -36% |
-| Editor, 500 repeated blocks: typing | 3.80 ms | 9.98 ms | -62% |
-| Editor, 500 repeated blocks: idle | 234 µs | 2.93 ms | -92% |
-| Editor, 500 repeated blocks: first frame | 36.2 ms | 60.8 ms | -40% |
-| Editor, 20 diverse blocks: typing | 490 µs | 824 µs | -41% |
-| Editor, 20 diverse blocks: idle | 30.0 µs | 138 µs | -78% |
-| Editor, 20 diverse blocks: first frame | 22.7 ms | 25.6 ms | -12% |
-| Editor, 200 diverse blocks: typing | 1.56 ms | 3.97 ms | -61% |
-| Editor, 200 diverse blocks: idle | 78.5 µs | 1.19 ms | -93% |
-| Editor, 200 diverse blocks: first frame | 38.0 ms | 55.8 ms | -32% |
-| Editor, 500 diverse blocks: typing | 3.96 ms | 10.1 ms | -61% |
-| Editor, 500 diverse blocks: idle | 229 µs | 2.98 ms | -92% |
-| Editor, 500 diverse blocks: first frame | 74.5 ms | 109 ms | -31% |
-| Editor, 564 KB note: typing | 33.3 ms | 94.2 ms | -65% |
-| Editor, 564 KB note: idle | 3.83 ms | 29.8 ms | -87% |
-| Editor, 564 KB note: first frame | 333 ms | 515 ms | -35% |
-| Open the 5000-note vault, no index snapshot | 14.5 ms | 16.2 ms | -10% |
-| Parse 104 KB of Markdown | 3.36 ms | 3.65 ms | -8% |
-| Search “connected” in 5000 notes | 1.31 ms | 2.12 ms | -38% |
-| Search “note 04999” | 0.35 ms | 0.39 ms | -11% |
-| Search “你好” | 0.21 ms | 0.61 ms | -65% |
-| Search an absent term | 0.21 ms | 0.18 ms | **+16%** |
-| Backlinks, 2000 notes: index | 5.49 ms | 6.04 ms | -9% |
-| Backlinks: first query | 12.8 ms | 13.5 ms | -5% |
-| Explorer, 100 notes: ui | 55.0 µs | 61.0 µs | -10% |
-| Explorer, 100 notes: tessellation | 6.00 µs | 6.00 µs | +0% |
-| Explorer, 1000 notes: ui | 57.0 µs | 92.0 µs | -38% |
-| Explorer, 1000 notes: tessellation | 6.00 µs | 6.00 µs | +0% |
-| Explorer, 5000 notes: ui | 69.0 µs | 228 µs | -70% |
-| Explorer, 5000 notes: tessellation | 6.00 µs | 7.00 µs | -14% |
-| Memory: editor, repeated blocks | 61.1 MB | 66.5 MB | -8% |
-| Memory: editor, diverse blocks | 71.8 MB | 76.3 MB | -6% |
-| Memory: editor, big note | 242 MB | 238 MB | **+2%** |
+| Editor, 20 repeated blocks: typing | 482 µs | 856 µs | -44% |
+| Editor, 20 repeated blocks: idle | 30.0 µs | 154 µs | -80% |
+| Editor, 20 repeated blocks: first frame | 22.5 ms | 24.7 ms | -9% |
+| Editor, 200 repeated blocks: typing | 1.35 ms | 4.14 ms | -67% |
+| Editor, 200 repeated blocks: idle | 88.5 µs | 1.29 ms | -93% |
+| Editor, 200 repeated blocks: first frame | 20.0 ms | 30.9 ms | -35% |
+| Editor, 500 repeated blocks: typing | 3.38 ms | 10.5 ms | -68% |
+| Editor, 500 repeated blocks: idle | 204 µs | 3.21 ms | -94% |
+| Editor, 500 repeated blocks: first frame | 41.0 ms | 69.7 ms | -41% |
+| Editor, 20 diverse blocks: typing | 490 µs | 864 µs | -43% |
+| Editor, 20 diverse blocks: idle | 30.0 µs | 154 µs | -81% |
+| Editor, 20 diverse blocks: first frame | 24.3 ms | 27.0 ms | -10% |
+| Editor, 200 diverse blocks: typing | 1.38 ms | 4.23 ms | -67% |
+| Editor, 200 diverse blocks: idle | 92.0 µs | 1.32 ms | -93% |
+| Editor, 200 diverse blocks: first frame | 40.4 ms | 59.2 ms | -32% |
+| Editor, 500 diverse blocks: typing | 3.54 ms | 10.7 ms | -67% |
+| Editor, 500 diverse blocks: idle | 219 µs | 3.30 ms | -93% |
+| Editor, 500 diverse blocks: first frame | 76.9 ms | 114 ms | -33% |
+| Editor, 564 KB note: typing | 30.3 ms | 96.1 ms | -68% |
+| Editor, 564 KB note: idle | 2.92 ms | 31.3 ms | -91% |
+| Editor, 564 KB note: first frame | 382 ms | 583 ms | -35% |
+| Open the 5000-note vault, no index snapshot | 23.4 ms | 25.2 ms | -7% |
+| Parse 104 KB of Markdown | 4.33 ms | 3.96 ms | **+9%** |
+| First search (“connected”, 5000 notes) | 1.55 ms | 2.62 ms | -41% |
+| Repeated search: “note 04999” | 0.30 ms | 0.44 ms | -32% |
+| Repeated search: “你好” | 0.10 ms | 0.83 ms | -88% |
+| Repeated search: absent term | 0.10 ms | 0.21 ms | -53% |
+| Backlinks, 2000 notes: index | 8.57 ms | 9.03 ms | -5% |
+| Backlinks: first query | 14.8 ms | 15.2 ms | -3% |
+| Explorer, 100 notes: ui | 51.0 µs | 61.0 µs | -16% |
+| Explorer, 100 notes: tessellation | 6.00 µs | 7.00 µs | -14% |
+| Explorer, 1000 notes: ui | 55.0 µs | 89.0 µs | -38% |
+| Explorer, 1000 notes: tessellation | 6.00 µs | 7.00 µs | -14% |
+| Explorer, 5000 notes: ui | 72.0 µs | 243 µs | -70% |
+| Explorer, 5000 notes: tessellation | 7.00 µs | 8.00 µs | -12% |
+| Memory: editor, repeated blocks | 57.9 MB | 66.2 MB | -13% |
+| Memory: editor, diverse blocks | 66.7 MB | 76.5 MB | -13% |
+| Memory: editor, big note | 227 MB | 238 MB | -5% |
 | Memory: 5000-note vault | 16.2 MB | 16.6 MB | -2% |
-| Memory: backlinks | 6.48 MB | 7.21 MB | -10% |
-| Memory: explorer | 15.2 MB | 21.4 MB | -29% |
-| Release binary (Linux) | 53.0 MB | 54.1 MB | -2% |
+| Memory: backlinks | 6.19 MB | 7.26 MB | -15% |
+| Memory: explorer | 15.4 MB | 21.2 MB | -28% |
+| Release binary (Linux) | 54.2 MB | 54.1 MB | **+0.2%** |
 <!-- medicoes:fim -->
 
 </details>
 
-Source: [run 52189036091](https://github.com/br-bruno-br/rustidian/actions/runs/52189036091) of the [`medicoes.yml`](.github/workflows/medicoes.yml) workflow; data in [`medicoes.json`](docs/images/readme/medicoes/medicoes.json).
+Source: [run 52224683694](https://github.com/br-bruno-br/rustidian/actions/runs/52224683694) of the [`medicoes.yml`](.github/workflows/medicoes.yml) workflow; data in [`medicoes.json`](docs/images/readme/medicoes/medicoes.json).
 
 ### And Obsidian? (external source)
 

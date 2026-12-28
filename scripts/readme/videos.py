@@ -13,8 +13,8 @@ import tempfile
 from PIL import Image, ImageDraw, ImageFont
 
 FPS = 12
-# Na ordem do README. A cena do desenho sendo editado entra aqui quando o teste dela existir.
-CENAS = ["escrever", "paletas", "grafo", "buscar", "abrir"]
+# Na ordem do README.
+CENAS = ["escrever", "paletas", "grafo", "buscar", "abrir", "desenho"]
 TETO_SEGUNDOS = 12
 TETO_GIF = 4 * 1024 * 1024
 # (largura, quadros por segundo): a primeira que couber no teto fica.

@@ -56,10 +56,10 @@ PAINEIS = {
         "grupos": [
             (("Cofre de 5000 notas", "Vault of 5000 notes"), [
                 ("cofre 5000: abrir/indexar", "Abrir o cofre (sem foto do índice)", "Open vault (no index snapshot)"),
-                ("cofre 5000: busca \"connected\"", "Buscar “connected”", "Search “connected”"),
-                ("cofre 5000: busca \"note 04999\"", "Buscar “note 04999”", "Search “note 04999”"),
-                ("cofre 5000: busca \"你好\"", "Buscar “你好”", "Search “你好”"),
-                ("cofre 5000: busca \"absent_query_zzzz\"", "Buscar um termo que não existe", "Search an absent term"),
+                ("cofre 5000: busca \"connected\"", "Primeira busca: “connected”", "First search: “connected”"),
+                ("cofre 5000: busca \"note 04999\"", "Busca repetida: “note 04999”", "Repeated search: “note 04999”"),
+                ("cofre 5000: busca \"你好\"", "Busca repetida: “你好”", "Repeated search: “你好”"),
+                ("cofre 5000: busca \"absent_query_zzzz\"", "Busca repetida: termo que não existe", "Repeated search: absent term"),
                 ("cofre: parse de markdown 104 KB", "Ler Markdown de 104 KB", "Parse 104 KB of Markdown"),
             ]),
             (("Backlinks, 2000 notas", "Backlinks, 2000 notes"), [
@@ -123,7 +123,15 @@ def diferenca(linha):
     return (linha["nosso"]["mediana"] / linha["original"]["mediana"] - 1) * 100
 
 
-def por_cento(valor):
+def acima(valor):
+    """Acima do original, mesmo que por uma fração: a linha é destacada e não some no arredondamento."""
+    return round(valor, 1) > 0
+
+
+def por_cento(valor, idioma):
+    if acima(valor) and valor < 0.5:
+        texto = f"{valor:+.1f}%"
+        return texto.replace(".", ",") if idioma == "pt" else texto
     return f"{valor:+.0f}%"
 
 
@@ -168,7 +176,7 @@ def painel(nome, idioma, tema, linhas, dados):
         for chave, rotulo_pt, rotulo_en in itens:
             linha = linhas[chave]
             delta = diferenca(linha)
-            pior = round(delta) > 0
+            pior = acima(delta)
             if pior:
                 corpo.append(f'<rect x="12" y="{y - 2}" width="{LARGURA - 24}" height="40" rx="6" fill="{t["realce"]}"/>')
             corpo.append(texto(ROTULO - 14, y + 23, rotulo_pt if idioma == "pt" else rotulo_en,
@@ -184,10 +192,10 @@ def painel(nome, idioma, tema, linhas, dados):
                                    halo=t["realce"] if pior else t["fundo"]))
             if pior:
                 corpo.append(f'<path d="M778 {y + 9}l7 12h-14z" fill="{t["aviso"]}"/>')
-                corpo.append(texto(LARGURA - 24, y + 20, por_cento(delta), t["texto"], 16, 700, "end"))
+                corpo.append(texto(LARGURA - 24, y + 20, por_cento(delta, idioma), t["texto"], 16, 700, "end"))
                 corpo.append(texto(LARGURA - 24, y + 34, pior_em(linha, x), t["texto"], 11, ancora="end"))
             else:
-                corpo.append(texto(LARGURA - 24, y + 23, por_cento(delta), t["texto"], 16, 700, "end"))
+                corpo.append(texto(LARGURA - 24, y + 23, por_cento(delta, idioma), t["texto"], 16, 700, "end"))
             y += 44
         guias.append(f'<line x1="{referencia}" y1="{inicio - 2}" x2="{referencia}" y2="{y - 6}" '
                      f'stroke="{t["fraco"]}" stroke-width="1" stroke-dasharray="4 4"/>')
@@ -209,10 +217,10 @@ def celula(lado, unidade, idioma):
 NOMES = {
     "cofre 5000: abrir/indexar": ("Abrir o cofre de 5000 notas, sem a foto do índice", "Open the 5000-note vault, no index snapshot"),
     "cofre: parse de markdown 104 KB": ("Ler Markdown de 104 KB", "Parse 104 KB of Markdown"),
-    "cofre 5000: busca \"connected\"": ("Buscar “connected” em 5000 notas", "Search “connected” in 5000 notes"),
-    "cofre 5000: busca \"note 04999\"": ("Buscar “note 04999”", "Search “note 04999”"),
-    "cofre 5000: busca \"你好\"": ("Buscar “你好”", "Search “你好”"),
-    "cofre 5000: busca \"absent_query_zzzz\"": ("Buscar um termo que não existe", "Search an absent term"),
+    "cofre 5000: busca \"connected\"": ("Primeira busca (“connected”, 5000 notas)", "First search (“connected”, 5000 notes)"),
+    "cofre 5000: busca \"note 04999\"": ("Busca repetida: “note 04999”", "Repeated search: “note 04999”"),
+    "cofre 5000: busca \"你好\"": ("Busca repetida: “你好”", "Repeated search: “你好”"),
+    "cofre 5000: busca \"absent_query_zzzz\"": ("Busca repetida: termo que não existe", "Repeated search: absent term"),
     "backlinks 2000: indexar": ("Backlinks, 2000 notas: indexar", "Backlinks, 2000 notes: index"),
     "backlinks 2000: primeira consulta": ("Backlinks: primeira consulta", "Backlinks: first query"),
     "memória de pico: editor_repeated": ("Memória: editor, blocos iguais", "Memory: editor, repeated blocks"),
@@ -260,8 +268,8 @@ def tabela(dados, idioma):
             continue
         if not linha["nosso"] or not linha["original"] or not linha["original"]["mediana"]:
             continue
-        delta = por_cento(diferenca(linha))
-        if round(diferenca(linha)) > 0:
+        delta = por_cento(diferenca(linha), idioma)
+        if acima(diferenca(linha)):
             delta = f"**{delta}**"
         saida.append(f"| {nome_da_linha(chave, idioma)} | {celula(linha['nosso'], linha['unidade'], idioma)} | "
                      f"{celula(linha['original'], linha['unidade'], idioma)} | {delta} |")

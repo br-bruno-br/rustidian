@@ -3,8 +3,8 @@
 //! um quadro em `<pasta>/quadros/<cena>/0001.ppm`. O `scripts/readme/videos.py` monta o MP4 e o
 //! GIF com o ffmpeg (só no runner).
 //!
-//! Para uma cena nova (a do desenho sendo editado entra quando a edição estiver na main) basta um
-//! teste novo com `Filme::novo("desenho", ...)` e o nome dela em `CENAS` do `videos.py`.
+//! Para uma cena nova basta um teste com `Filme::novo("<nome>", ...)` e o nome em `CENAS` do
+//! `videos.py`.
 //!
 //! Uso: `RUSTIDIAN_PRINTS_DIR=<pasta> cargo test --bin rustidian videos_readme -- --ignored
 //! --test-threads=1`
@@ -14,6 +14,8 @@ use super::prints_readme::{
 };
 use super::*;
 use crate::theme::palette::Palette;
+use rustidian::excalidraw::{Cena, Envelope};
+use serde_json::{Value, json};
 
 const FPS: f32 = 12.0;
 /// Doze segundos, o teto de cada vídeo.
@@ -143,6 +145,21 @@ impl Filme {
             });
             self.quadro();
         }
+    }
+
+    /// Aperta onde o mouse está, leva até `ate` quadro a quadro e solta.
+    fn arrastar(&mut self, ate: egui::Pos2, quadros: usize) {
+        let botao = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: NENHUM,
+        };
+        self.session.harness.event(botao(self.mouse, true));
+        self.quadro();
+        self.mover(ate, quadros);
+        self.session.harness.event(botao(ate, false));
+        self.quadro();
     }
 
     fn tirar_mouse(&mut self) {
@@ -391,6 +408,228 @@ fn videos_readme_abrir() {
         filme.session.settle();
         filme.parar(12);
     }
+    filme.fim();
+}
+
+/// Um elemento do Excalidraw com o que todo elemento tem, mais o que `extra` trouxer.
+fn elemento(id: &str, tipo: &str, [x, y, largura, altura]: [i32; 4], extra: Value) -> Value {
+    let mut base = json!({
+        "id": id, "type": tipo, "x": x, "y": y, "width": largura, "height": altura,
+        "angle": 0, "strokeColor": "#1e1e1e", "backgroundColor": "transparent",
+        "fillStyle": "solid", "strokeWidth": 2, "strokeStyle": "solid", "roughness": 1,
+        "opacity": 100, "groupIds": [], "frameId": null, "index": "a0", "roundness": null,
+        "seed": 7, "version": 1, "versionNonce": 1, "isDeleted": false,
+        "boundElements": null, "updated": 1_764_590_000_000_u64, "link": null, "locked": false
+    });
+    if let (Some(base), Value::Object(extra)) = (base.as_object_mut(), extra) {
+        base.extend(extra);
+    }
+    base
+}
+
+fn rotulo(id: &str, caixa: [i32; 4], texto: &str, corpo: u32, dentro: Option<&str>) -> Value {
+    elemento(
+        id,
+        "text",
+        caixa,
+        json!({
+            "text": texto, "rawText": texto, "originalText": texto, "fontSize": corpo,
+            "fontFamily": 5, "textAlign": "center", "verticalAlign": "middle",
+            "containerId": dentro, "autoResize": true, "lineHeight": 1.25
+        }),
+    )
+}
+
+/// Duas caixas ligadas por uma seta de cotovelo e um canto livre para a caixa que se cria.
+fn desenho_do_video() -> String {
+    let presos =
+        |texto: &str| json!([{"id": texto, "type": "text"}, {"id": "cotovelo", "type": "arrow"}]);
+    let elementos = vec![
+        rotulo(
+            "titulo00",
+            [180, -130, 390, 35],
+            "Fluxo de um pedido",
+            28,
+            None,
+        ),
+        elemento(
+            "caixaA",
+            "rectangle",
+            [0, 0, 190, 80],
+            json!({"backgroundColor": "#b2f2bb", "boundElements": presos("textoA00")}),
+        ),
+        rotulo("textoA00", [50, 28, 90, 25], "Pedido", 20, Some("caixaA")),
+        elemento(
+            "caixaB",
+            "rectangle",
+            [560, 260, 190, 80],
+            json!({"backgroundColor": "#a5d8ff", "boundElements": presos("textoB00")}),
+        ),
+        rotulo(
+            "textoB00",
+            [610, 288, 90, 25],
+            "Entrega",
+            20,
+            Some("caixaB"),
+        ),
+        elemento(
+            "cotovelo",
+            "arrow",
+            [194, 40, 362, 260],
+            json!({
+                "points": [[0, 0], [181, 0], [181, 260], [362, 260]], "elbowed": true,
+                "startArrowhead": null, "endArrowhead": "arrow",
+                "startBinding": {"elementId": "caixaA", "fixedPoint": [1, 0.5], "focus": 0, "gap": 4},
+                "endBinding": {"elementId": "caixaB", "fixedPoint": [0, 0.5], "focus": 0, "gap": 4}
+            }),
+        ),
+    ];
+    let cena = json!({
+        "type": "excalidraw", "version": 2, "source": "rustidian", "elements": elementos,
+        "appState": {"gridSize": null, "viewBackgroundColor": "#ffffff"}, "files": {}
+    });
+    format!(
+        "---\n\nexcalidraw-plugin: parsed\ntags: [excalidraw]\n\n---\n\n# Excalidraw Data\n\n## Text Elements\nFluxo de um pedido ^titulo00\n\nPedido ^textoA00\n\nEntrega ^textoB00\n\n%%\n## Drawing\n```json\n{cena}\n```\n%%\n"
+    )
+}
+
+impl Filme {
+    /// Um ponto do desenho na tela.
+    fn no_desenho(&self, [x, y]: [f32; 2]) -> egui::Pos2 {
+        let app = self.session.app();
+        let estado = app
+            .desenhos
+            .estado(app.tabs[app.active].id())
+            .expect("aba de desenho");
+        let (area, zoom, pan) = (estado.area(), estado.zoom(), estado.pan());
+        area.min + egui::vec2(x - pan[0] as f32, y - pan[1] as f32) * zoom
+    }
+
+    /// Leva o mouse até o botão de rótulo exato e clica.
+    fn botao(&mut self, nome: &str) {
+        let alvo = self
+            .session
+            .harness
+            .query_all_by_label(nome)
+            .map(|no| no.rect())
+            .next()
+            .unwrap_or_else(|| panic!("o botão {nome}"))
+            .center();
+        self.mover(alvo, 5);
+        self.clicar();
+    }
+
+    fn cena_gravada(&self) -> Cena {
+        Cena::de(&Envelope::ler(&self.session.active_text()).expect("envelope")).expect("cena")
+    }
+}
+
+#[test]
+#[ignore = "README: vídeo do desenho sendo editado; precisa de RUSTIDIAN_PRINTS_DIR"]
+fn videos_readme_desenho() {
+    const ARQUIVO: &str = "Fluxo de um pedido.excalidraw.md";
+    let desenho = desenho_do_video();
+    let cofre = [(ARQUIVO, desenho.as_str()), ("Home.md", "# Início\n")];
+    let mut filme = Filme::novo("desenho", &cofre, Palette::Teal, false);
+    // O explorador fora: o desenho fica grande e a coluna de estilo não cobre nada.
+    filme.session.app_mut().show_left = false;
+    filme.session.app_mut().open_note(Path::new(ARQUIVO));
+    filme.session.wait_for(|app| {
+        app.tabs
+            .get(app.active)
+            .and_then(|tab| app.desenhos.estado(tab.id()))
+            .is_some_and(|estado| estado.itens() > 0 && estado.erro().is_none())
+    });
+    filme.session.settle();
+    filme.mouse = egui::pos2(640.0, 560.0);
+    filme.parar(4);
+
+    // Criar uma caixa e escrever nela.
+    filme.botao("Retângulo");
+    let de = filme.no_desenho([0.0, 220.0]);
+    filme.mover(de, 5);
+    let ate = filme.no_desenho([190.0, 300.0]);
+    filme.arrastar(ate, 8);
+    filme.tecla(NENHUM, egui::Key::Enter);
+    filme.parar(2);
+    filme.teclar("Pagamento", 1);
+    filme.tecla(NENHUM, egui::Key::Enter);
+    filme.parar(3);
+
+    // Uma seta presa da caixa de cima à nova.
+    filme.botao("Seta");
+    let de = filme.no_desenho([95.0, 62.0]);
+    filme.mover(de, 4);
+    let ate = filme.no_desenho([95.0, 240.0]);
+    filme.arrastar(ate, 8);
+    filme.parar(2);
+
+    // Mover a caixa nova pela borda, longe das alças (senão estica): a seta vai junto.
+    let borda = filme.no_desenho([40.0, 221.0]);
+    filme.mover(borda, 5);
+    filme.clicar();
+    filme.parar(4);
+    // Para a esquerda, onde não há nada: não passa por cima do cotovelo.
+    let ate = filme.no_desenho([-100.0, 261.0]);
+    filme.arrastar(ate, 8);
+    filme.parar(2);
+
+    // Trocar a cor de fundo no painel.
+    filme.botao("Fundo #ffec99");
+    filme.parar(4);
+
+    // A seta de cotovelo: selecionar e levar o trecho do meio para o lado.
+    let no_trecho = filme.no_desenho([375.0, 110.0]);
+    filme.mover(no_trecho, 5);
+    filme.clicar();
+    filme.parar(4);
+    let meio = filme.no_desenho([375.0, 170.0]);
+    filme.mover(meio, 3);
+    let ate = filme.no_desenho([470.0, 170.0]);
+    filme.arrastar(ate, 8);
+    filme.parar(10);
+
+    // O que o vídeo mostra aconteceu no arquivo.
+    let cena = filme.cena_gravada();
+    let texto = cena
+        .vivos()
+        .find(|e| e.bruto.get("originalText").and_then(Value::as_str) == Some("Pagamento"))
+        .expect("o texto escrito na caixa nova");
+    let nova = texto.bruto["containerId"]
+        .as_str()
+        .expect("o texto preso na caixa")
+        .to_owned();
+    let caixa = &cena.elemento(&nova).expect("a caixa nova").bruto;
+    assert!(
+        caixa["x"].as_f64().unwrap_or(0.0) < -60.0,
+        "a caixa não andou: {}",
+        caixa["x"]
+    );
+    assert!(
+        (caixa["width"].as_f64().unwrap_or(0.0) - 190.0).abs() < 2.0,
+        "a caixa foi esticada em vez de movida: {}",
+        caixa["width"]
+    );
+    assert_eq!(caixa["backgroundColor"], "#ffec99", "a cor não mudou");
+    assert!(
+        cena.vivos().any(|e| {
+            let presa = |ponta: &str| {
+                e.bruto
+                    .get(ponta)
+                    .and_then(|ligacao| ligacao["elementId"].as_str())
+            };
+            presa("startBinding") == Some("caixaA") && presa("endBinding") == Some(nova.as_str())
+        }),
+        "a seta nova não ficou presa nas duas caixas"
+    );
+    let cotovelo = &cena.elemento("cotovelo").expect("o cotovelo").bruto;
+    assert!(
+        (cotovelo["points"][1][0].as_f64().unwrap_or(0.0) - 181.0).abs() > 40.0,
+        "o trecho do cotovelo não andou: {}",
+        cotovelo["points"]
+    );
+    filme.tirar_mouse();
+    filme.parar(6);
     filme.fim();
 }
 

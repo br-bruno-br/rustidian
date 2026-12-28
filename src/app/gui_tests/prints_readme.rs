@@ -813,6 +813,71 @@ fn prints_readme_video() {
     gravar(&mut session, "cartao-video.png");
 }
 
+#[test]
+#[ignore = "README: o desenho em destaque no mosaico; precisa de RUSTIDIAN_PRINTS_DIR"]
+fn prints_readme_desenho_mosaico() {
+    const ARQUIVO: &str = "Fluxo de um pedido.excalidraw.md";
+    // O mesmo fluxo, com uma moldura em volta do fim dele.
+    let desenho = desenho().replace(
+        "\"elements\":[",
+        &format!(
+            "\"elements\":[{},",
+            elemento(
+                "moldura0",
+                "frame",
+                [505, 180, 510, 135],
+                json!({"name": "Reposição e envio", "strokeColor": "#bbbbbb"}),
+            )
+        ),
+    );
+    let cofre = [(ARQUIVO, desenho.as_str()), ("Home.md", "# Início\n")];
+    for escuro in [false, true] {
+        // Janela larga e baixa, do formato do cartão de destaque.
+        let mut session = abrir_tam(&cofre, Palette::Teal, escuro, [1176.0, 560.0]);
+        session.app_mut().show_left = false;
+        nota(&mut session, ARQUIVO);
+        session.wait_for(|app| {
+            app.tabs
+                .get(app.active)
+                .and_then(|tab| app.desenhos.estado(tab.id()))
+                .is_some_and(|estado| estado.itens() > 0 && estado.erro().is_none())
+        });
+        session.settle();
+        let tela = |session: &Session| {
+            let app = session.app();
+            let estado = app
+                .desenhos
+                .estado(app.tabs[app.active].id())
+                .expect("desenho");
+            (estado.area(), estado.zoom(), estado.pan())
+        };
+        // Rola o desenho para a esquerda: a coluna de estilo ocupa a direita.
+        let (area, zoom, pan) = tela(&session);
+        let sobra = (0.0 - pan[0] as f32) * zoom - 30.0;
+        session.harness.hover_at(area.center());
+        session.harness.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(-sobra, 0.0),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Unknown,
+            modifiers: egui::Modifiers::NONE,
+        });
+        for _ in 0..40 {
+            session.harness.step();
+        }
+        // O losango selecionado mostra as alças e o painel de estilo.
+        let (area, zoom, pan) = tela(&session);
+        let alvo = area.min + egui::vec2(630.0 - pan[0] as f32, 0.0 - pan[1] as f32) * zoom;
+        clicar_em(&mut session, alvo);
+        session.harness.remove_cursor();
+        session.settle();
+        gravar(
+            &mut session,
+            &format!("desenho-mosaico-{}.png", modo(escuro)),
+        );
+    }
+}
+
 // ------------------------------------------------------------------------------ edição do desenho
 
 const AMOSTRA_DO_DESENHO: &str = include_str!(concat!(

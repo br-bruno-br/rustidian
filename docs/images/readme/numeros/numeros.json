@@ -1,11 +1,11 @@
 {
- "testes": 2279,
- "linhas_de_rust": 177185,
+ "testes": 2441,
+ "linhas_de_rust": 191401,
  "plataformas": [
   "Windows",
   "Linux",
   "Android",
   "Headless"
  ],
- "binario_mb": 53.048248
+ "binario_mb": 54.218936
 }
