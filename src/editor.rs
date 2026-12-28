@@ -3709,3 +3709,42 @@ mod drag_tests {
         assert!(movimentos > 20, "só {movimentos} movimentos valeram");
     }
 }
+
+#[cfg(test)]
+mod paleta_de_estilos {
+    use super::*;
+
+    /// Mais estilos que a janela de 32 do `intern`, revisitados por faixas que se
+    /// cruzam: cada byte tem de sair com o estilo calculado à parte, e não só
+    /// concordar com o oráculo, que lê os mesmos índices.
+    #[test]
+    fn muitos_estilos_guardam_o_estilo_certo_de_cada_byte() {
+        let len = 200;
+        let mut styles = Styles::new(len);
+        let mut esperado = vec![Style::default(); len];
+        for (i, estilo) in esperado.iter_mut().enumerate() {
+            let nivel = (i % 100) as u8;
+            styles.patch(i..i + 1, |s| s.heading = nivel);
+            estilo.heading = nivel;
+        }
+        for inicio in (0..len).step_by(7) {
+            let fim = (inicio + 13).min(len);
+            styles.patch(inicio..fim, |s| s.strong = !s.strong);
+            for estilo in &mut esperado[inicio..fim] {
+                estilo.strong = !estilo.strong;
+            }
+        }
+        assert!(styles.palette.len() > 32);
+        for (i, estilo) in esperado.iter().enumerate() {
+            assert_eq!(&styles[i], estilo, "byte {i}");
+        }
+        let texto = "a".repeat(len);
+        let mut refeito = vec![Style::default(); len];
+        for span in styles.spans(&texto, &[]) {
+            for byte in span.range {
+                refeito[byte] = span.style;
+            }
+        }
+        assert_eq!(refeito, esperado);
+    }
+}
