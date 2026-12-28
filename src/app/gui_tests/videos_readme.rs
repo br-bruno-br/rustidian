@@ -564,12 +564,12 @@ fn videos_readme_desenho() {
     filme.arrastar(ate, 8);
     filme.parar(2);
 
-    // Mover a caixa nova pela borda: a seta vai junto.
-    let borda = filme.no_desenho([1.0, 262.0]);
+    // Mover a caixa nova pela borda, longe das alças (senão estica): a seta vai junto.
+    let borda = filme.no_desenho([40.0, 221.0]);
     filme.mover(borda, 5);
     filme.clicar();
     filme.parar(4);
-    let ate = filme.no_desenho([91.0, 302.0]);
+    let ate = filme.no_desenho([130.0, 261.0]);
     filme.arrastar(ate, 8);
     filme.parar(2);
 
@@ -603,6 +603,11 @@ fn videos_readme_desenho() {
         caixa["x"].as_f64().unwrap_or(0.0) > 60.0,
         "a caixa não andou: {}",
         caixa["x"]
+    );
+    assert!(
+        (caixa["width"].as_f64().unwrap_or(0.0) - 190.0).abs() < 2.0,
+        "a caixa foi esticada em vez de movida: {}",
+        caixa["width"]
     );
     assert_eq!(caixa["backgroundColor"], "#ffec99", "a cor não mudou");
     assert!(

@@ -57,7 +57,6 @@ Open the folder where your notes already are, write Markdown and read it. No acc
 
 Recorded frame by frame by the app itself, with no screen, on CI. Each one also comes as MP4.
 
-<!-- Slot for the sixth video: a drawing being edited (video/desenho.gif), once drawing editing lands on main. -->
 <table>
   <tr>
     <td width="50%"><img src="docs/images/readme/video/escrever.gif" alt="Type Markdown and watch it render"><br><sub><b>Type Markdown and watch it render</b>. The syntax hides on lines without the cursor; Ctrl+E shows the finished note. <a href="docs/images/readme/video/escrever.mp4">MP4</a></sub></td>
@@ -68,7 +67,8 @@ Recorded frame by frame by the app itself, with no screen, on CI. Each one also 
     <td width="50%"><img src="docs/images/readme/video/buscar.gif" alt="Vault search"><br><sub><b>Vault search</b>. Ctrl+Shift+F: results show up as you type. <a href="docs/images/readme/video/buscar.mp4">MP4</a></sub></td>
   </tr>
   <tr>
-    <td colspan="2" align="center"><img src="docs/images/readme/video/abrir.gif" width="72%" alt="Ctrl+O"><br><sub><b>Ctrl+O</b>. Open any note by name without leaving the keyboard. <a href="docs/images/readme/video/abrir.mp4">MP4</a></sub></td>
+    <td width="50%"><img src="docs/images/readme/video/abrir.gif" alt="Ctrl+O"><br><sub><b>Ctrl+O</b>. Open any note by name without leaving the keyboard. <a href="docs/images/readme/video/abrir.mp4">MP4</a></sub></td>
+    <td width="50%"><img src="docs/images/readme/video/desenho.gif" alt="A drawing being edited"><br><sub><b>Drawing</b>. A box with text, a bound arrow that follows the shape, a colour from the panel and the elbow arrow moved aside. <a href="docs/images/readme/video/desenho.mp4">MP4</a></sub></td>
   </tr>
 </table>
 
@@ -76,7 +76,7 @@ Recorded frame by frame by the app itself, with no screen, on CI. Each one also 
 
 <picture>
   <source media="(prefers-color-scheme: light)" srcset="docs/images/readme/telas/ferramentas-en-claro.webp">
-  <img src="docs/images/readme/telas/ferramentas-en-escuro.webp" width="100%" alt="Mosaic: graph, canvas, dated tasks, calendar, Dataview, version history, terminal with nota and a list of the other tools">
+  <img src="docs/images/readme/telas/ferramentas-en-escuro.webp" width="100%" alt="Mosaic: a highlighted Excalidraw drawing being edited, then graph, canvas, dated tasks, calendar, Dataview, version history, terminal with nota and a list of the other tools">
 </picture>
 
 ## One note, from text to screen
@@ -205,7 +205,7 @@ The same note (a travel plan) in each palette. Switch in **Settings → Appearan
 <table>
   <tr>
     <td width="50%"><img src="docs/images/readme/quadro.png" alt="Board with live note cards"><br><sub><b>Heptabase-style boards</b> (<code>.canvas</code> files): every note becomes a live card, editable in place, with sections, nested boards, mind maps and labels.</sub></td>
-    <td width="50%"><img src="docs/images/readme/desenho.png" alt="Excalidraw drawing of an order flow"><br><sub><b>Excalidraw drawings</b> (<code>.excalidraw.md</code>) open in a tab, with zoom and SVG export. Opening a file never rewrites it.</sub></td>
+    <td width="50%"><img src="docs/images/readme/desenho.png" alt="Excalidraw drawing of an order flow"><br><sub><b>Excalidraw drawings</b> (<code>.excalidraw.md</code>): create and edit them in their tab, with shapes, text, images, pencil, bound arrows (elbow arrows already in a drawing reroute when a shape moves), groups, frames, library, lasso, search, minimap and SVG export. Opening a file never rewrites it.</sub></td>
   </tr>
 </table>
 
@@ -292,7 +292,7 @@ Guarantees that exist in the code and have automated tests.
 | Android app | early stage | — | ✅ |
 | Encrypted sync with your own server | ✅ | — | paid, their server |
 | Version history and undo that survives | ✅ | — | file recovery |
-| Excalidraw drawings | view only | ✅ edits | plugin |
+| Excalidraw drawings | ✅ creates and edits | ✅ edits | plugin |
 | Read aloud and dictation | — | ✅ (Linux) | plugin |
 | Plugins | — | own native plugins | ✅ community |
 

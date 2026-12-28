@@ -55,7 +55,6 @@ Abra a pasta onde as notas já estão, escreva em Markdown e veja. Não há cont
 
 Gravados quadro a quadro pelo próprio app, sem tela, no CI. Cada um tem a versão em MP4.
 
-<!-- Vaga do sexto vídeo: desenho sendo editado (video/desenho.gif), quando a edição de desenho entrar na main. -->
 <table>
   <tr>
     <td width="50%"><img src="docs/images/readme/video/escrever.gif" alt="Digitar Markdown e ver virar tela"><br><sub><b>Digitar Markdown e ver virar tela</b>. A marcação some das linhas em que o cursor não está; Ctrl+E mostra a nota pronta. <a href="docs/images/readme/video/escrever.mp4">MP4</a></sub></td>
@@ -66,7 +65,8 @@ Gravados quadro a quadro pelo próprio app, sem tela, no CI. Cada um tem a vers�
     <td width="50%"><img src="docs/images/readme/video/buscar.gif" alt="Buscar no cofre"><br><sub><b>Buscar no cofre</b>. Ctrl+Shift+F: o resultado aparece enquanto se digita. <a href="docs/images/readme/video/buscar.mp4">MP4</a></sub></td>
   </tr>
   <tr>
-    <td colspan="2" align="center"><img src="docs/images/readme/video/abrir.gif" width="72%" alt="Ctrl+O"><br><sub><b>Ctrl+O</b>. Abrir qualquer nota pelo nome, sem tirar as mãos do teclado. <a href="docs/images/readme/video/abrir.mp4">MP4</a></sub></td>
+    <td width="50%"><img src="docs/images/readme/video/abrir.gif" alt="Ctrl+O"><br><sub><b>Ctrl+O</b>. Abrir qualquer nota pelo nome, sem tirar as mãos do teclado. <a href="docs/images/readme/video/abrir.mp4">MP4</a></sub></td>
+    <td width="50%"><img src="docs/images/readme/video/desenho.gif" alt="Desenho sendo editado"><br><sub><b>Desenhar</b>. Caixa com texto, seta presa que segue a forma, cor no painel e a seta de cotovelo levada para o lado. <a href="docs/images/readme/video/desenho.mp4">MP4</a></sub></td>
   </tr>
 </table>
 
@@ -74,7 +74,7 @@ Gravados quadro a quadro pelo próprio app, sem tela, no CI. Cada um tem a vers�
 
 <picture>
   <source media="(prefers-color-scheme: light)" srcset="docs/images/readme/telas/ferramentas-claro.webp">
-  <img src="docs/images/readme/telas/ferramentas-escuro.webp" width="100%" alt="Mosaico: grafo, quadro, tarefas com data, calendário, Dataview, histórico de versões, terminal com o nota e a lista das outras ferramentas">
+  <img src="docs/images/readme/telas/ferramentas-escuro.webp" width="100%" alt="Mosaico: em destaque um desenho Excalidraw sendo editado; depois grafo, quadro, tarefas com data, calendário, Dataview, histórico de versões, terminal com o nota e a lista das outras ferramentas">
 </picture>
 
 ## Uma nota, do texto à tela
@@ -203,7 +203,7 @@ A mesma nota (um roteiro de viagem) em cada paleta. Troca em **Configurações �
 <table>
   <tr>
     <td width="50%"><img src="docs/images/readme/quadro.png" alt="Quadro com cartões vivos de notas"><br><sub><b>Quadro estilo Heptabase</b> (arquivos <code>.canvas</code>): cada nota vira um cartão vivo, editável no lugar, com seções, quadro dentro de quadro, mapa mental e etiquetas.</sub></td>
-    <td width="50%"><img src="docs/images/readme/desenho.png" alt="Desenho Excalidraw de um fluxo de pedido"><br><sub><b>Desenhos do Excalidraw</b> (<code>.excalidraw.md</code>) abertos numa aba, com zoom e exportação em SVG. O arquivo nunca é regravado só por ser aberto.</sub></td>
+    <td width="50%"><img src="docs/images/readme/desenho.png" alt="Desenho Excalidraw de um fluxo de pedido"><br><sub><b>Desenhos do Excalidraw</b> (<code>.excalidraw.md</code>): criar e editar na própria aba, com formas, texto, imagem, lápis, setas presas (as de cotovelo que já estão no desenho se refazem quando a forma anda), grupos, molduras, biblioteca, laço, busca, minimapa e exportação em SVG. O arquivo nunca é regravado só por ser aberto.</sub></td>
   </tr>
 </table>
 
@@ -290,7 +290,7 @@ Garantias que existem no código e têm testes automatizados.
 | App Android | fase inicial | — | ✅ |
 | Sync cifrado com servidor próprio | ✅ | — | pago, servidor deles |
 | Histórico de versões e desfazer que continua | ✅ | — | recuperação de arquivo |
-| Desenho Excalidraw | só ver | ✅ edita | plugin |
+| Desenho Excalidraw | ✅ cria e edita | ✅ edita | plugin |
 | Ler em voz alta e ditado | — | ✅ (Linux) | plugin |
 | Plugins | — | plugins nativos próprios | ✅ comunidade |
 
