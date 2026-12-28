@@ -64,6 +64,7 @@ mod u27_verif;
 mod u27b_g1;
 mod u27b_g1_verif;
 mod ux;
+mod videos_readme;
 
 /// Ctrl no Windows/Linux: o egui precisa dos dois marcadores para casar `COMMAND` e `CTRL`.
 pub(super) const CTRL: egui::Modifiers = egui::Modifiers {
