@@ -16,7 +16,7 @@ env:
 
 jobs:
   medir:
-    if: ${{ !contains(github.event.head_commit.message, '[ab]') }}
+    if: ${{ !contains(github.event.head_commit.message, '[ab]') && !contains(github.event.head_commit.message, '[tam]') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
@@ -209,7 +209,7 @@ jobs:
     timeout-minutes: 60
     strategy:
       matrix:
-        ref: [dae5c8e, a4564dc]
+        ref: [dae5c8ef7e7e063e5033e35c436c108ef04fb6a7, a4564dc36db86a0812049f2fb3047b71c18898cc]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
