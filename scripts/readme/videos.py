@@ -2,7 +2,8 @@
 """Monta os vídeos curtos do README a partir dos quadros gravados pelos testes `videos_readme`.
 
 Uso: videos.py <quadros> <saida>. Precisa de Pillow e do ffmpeg (só o runner tem). Para cada cena
-sai `<cena>.mp4`, `<cena>.gif` (até 4 MB) e uma folha `previa-<cena>.jpg` para conferir a olho.
+sai `<cena>.mp4`, `<cena>.gif` (até 4 MB) e uma folha `previa-<cena>.jpg` para conferir a olho; a cena
+que grava um `foto.png` junto dos quadros ganha também `<cena>.png`.
 """
 import pathlib
 import shutil
@@ -14,9 +15,11 @@ from PIL import Image, ImageDraw, ImageFont
 
 FPS = 12
 # Na ordem do README.
-CENAS = ["escrever", "paletas", "grafo", "buscar", "abrir", "desenho"]
+CENAS = ["escrever", "paletas", "grafo", "buscar", "abrir", "arte", "desenho"]
 TETO_SEGUNDOS = 12
 TETO_GIF = 4 * 1024 * 1024
+# (segundos, bytes do GIF) das cenas com teto próprio: a arte leva mais para ser desenhada.
+TETOS = {"arte": (20, 5 * 1024 * 1024 // 2)}
 # (largura, quadros por segundo): a primeira que couber no teto fica.
 TENTATIVAS_GIF = [(880, 12), (800, 10), (720, 10), (640, 8)]
 VARRIDA = 6
@@ -83,8 +86,9 @@ def montar(cena, pasta, saida):
         temporaria = pathlib.Path(temporaria)
         total = preparar(pasta, temporaria)
         segundos = total / FPS
-        if segundos > TETO_SEGUNDOS:
-            raise SystemExit(f"{cena}: {segundos:.1f} s, o teto é {TETO_SEGUNDOS} s")
+        teto_segundos, teto_gif = TETOS.get(cena, (TETO_SEGUNDOS, TETO_GIF))
+        if segundos > teto_segundos:
+            raise SystemExit(f"{cena}: {segundos:.1f} s, o teto é {teto_segundos} s")
         entrada = ["-framerate", str(FPS), "-i", str(temporaria / "%04d.png")]
         mp4 = saida / f"{cena}.mp4"
         ffmpeg(*entrada, "-c:v", "libx264", "-preset", "slow", "-crf", "22",
@@ -97,11 +101,14 @@ def montar(cena, pasta, saida):
                 "[b][p]paletteuse=dither=bayer:bayer_scale=5:diff_mode=rectangle"
             )
             ffmpeg(*entrada, "-vf", filtro, "-loop", "0", str(gif))
-            if gif.stat().st_size <= TETO_GIF:
+            if gif.stat().st_size <= teto_gif:
                 break
         else:
-            raise SystemExit(f"{cena}: o GIF não coube em 4 MB")
+            raise SystemExit(f"{cena}: o GIF não coube em {teto_gif // 1024} KB")
         previa(temporaria, total, saida / f"previa-{cena}.jpg")
+        # A foto parada que a própria cena tirou, se houver.
+        if (pasta / "foto.png").exists():
+            shutil.copy(pasta / "foto.png", saida / f"{cena}.png")
         print(f"{cena}: {total} quadros, {segundos:.1f} s, mp4 {mp4.stat().st_size // 1024} KB, "
               f"gif {gif.stat().st_size // 1024} KB ({largura} px, {taxa} qps)")
 
