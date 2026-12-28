@@ -204,10 +204,11 @@ jobs:
           python3 -I "$RUNNER_TEMP/ab.py" "$RUNNER_TEMP/cargas/cofre"
 
   tamanho:
-    if: ${{ contains(github.event.head_commit.message, '[ab]') }}
+    if: ${{ contains(github.event.head_commit.message, '[tam]') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     strategy:
+      fail-fast: false
       matrix:
         ref: [dae5c8ef7e7e063e5033e35c436c108ef04fb6a7, a4564dc36db86a0812049f2fb3047b71c18898cc]
     steps:
