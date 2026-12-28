@@ -857,7 +857,7 @@ fn os_trechos_do_cotovelo_se_levam_e_ficam_fixados() {
         &[(104.0, 30.0), (240.0, 30.0), (240.0, 290.0), (296.0, 290.0)],
     );
 
-    // O primeiro trecho: a ponta fica, e nasce um toco atravessado.
+    // O primeiro trecho: a ponta continua saindo pelo lado da forma, e o resto se atravessa.
     clicar(&mut session, [240.0, 100.0]);
     arrastar(&mut session, [172.0, 30.0], [0.0, -50.0]);
     let toco = esperar_gravar(&mut session, ARQUIVO, &movido);
@@ -865,11 +865,18 @@ fn os_trechos_do_cotovelo_se_levam_e_ficam_fixados() {
         &toco,
         &[
             (104.0, 30.0),
-            (104.0, -20.0),
+            (134.0, 30.0),
+            (134.0, -20.0),
             (240.0, -20.0),
             (240.0, 290.0),
             (296.0, 290.0),
         ],
+    );
+    let fixos = cena(&toco).elemento("cotovelo").expect("seta").bruto["fixedSegments"].clone();
+    assert_eq!(
+        (&fixos[0]["index"], &fixos[1]["index"]),
+        (&3.into(), &4.into()),
+        "{fixos}"
     );
     session.key(CTRL, egui::Key::Z);
     let desfeito = esperar_gravar(&mut session, ARQUIVO, &toco);

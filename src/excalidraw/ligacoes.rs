@@ -256,6 +256,381 @@ pub fn enxugar(pontos: Vec<Ponto>) -> Vec<Ponto> {
     saida
 }
 
+/// Quanto a ponta presa anda reto, no mínimo, antes de dobrar.
+const MINIMO: f64 = 8.0;
+/// A que distância das formas o desvio passa.
+const MARGEM: f64 = 20.0;
+
+/// A caixa de uma forma, alinhada aos eixos: esquerda, topo, direita e base.
+pub type Caixa = [f64; 4];
+
+/// A caixa que envolve a forma, girada ou não.
+pub fn caixa(g: &Geometria) -> Caixa {
+    let c = centro(g);
+    let (x1, y1) = (g.x + g.largura, g.y + g.altura);
+    [[g.x, g.y], [x1, g.y], [g.x, y1], [x1, y1]]
+        .map(|p| girar(p, c, g.angulo))
+        .iter()
+        .fold(
+            [
+                f64::INFINITY,
+                f64::INFINITY,
+                f64::NEG_INFINITY,
+                f64::NEG_INFINITY,
+            ],
+            |r, p| {
+                [
+                    r[0].min(p[0]),
+                    r[1].min(p[1]),
+                    r[2].max(p[0]),
+                    r[3].max(p[1]),
+                ]
+            },
+        )
+}
+
+/// O lado para o qual `p` está fora da caixa, se está.
+pub fn lado_de(c: Caixa, p: Ponto) -> Option<Rumo> {
+    [
+        ([-1.0, 0.0], c[0] - p[0]),
+        ([1.0, 0.0], p[0] - c[2]),
+        ([0.0, -1.0], c[1] - p[1]),
+        ([0.0, 1.0], p[1] - c[3]),
+    ]
+    .into_iter()
+    .filter(|&(_, fora)| fora > 0.0)
+    .max_by(|a, b| a.1.total_cmp(&b.1))
+    .map(|(lado, _)| lado)
+}
+
+/// O trecho reto de `a` a `b` passa por dentro da caixa encolhida de `folga` (negativa: crescida).
+fn cruza(c: Caixa, a: Ponto, b: Ponto, folga: f64) -> bool {
+    a[0].max(b[0]) > c[0] + folga
+        && a[0].min(b[0]) < c[2] - folga
+        && a[1].max(b[1]) > c[1] + folga
+        && a[1].min(b[1]) < c[3] - folga
+}
+
+/// O trecho de `a` a `b` corre mais na horizontal que na vertical.
+pub fn deitado(a: Ponto, b: Ponto) -> bool {
+    (b[1] - a[1]).abs() < (b[0] - a[0]).abs()
+}
+
+/// As duas pontas de uma seta de cotovelo: onde estão, para onde saem e, se presas, a caixa da
+/// forma.
+pub struct Cotovelo {
+    pub inicio: Ponto,
+    pub saida: Rumo,
+    pub de: Option<Caixa>,
+    pub fim: Ponto,
+    pub chegada: Rumo,
+    pub ate: Option<Caixa>,
+}
+
+impl Cotovelo {
+    fn caixas(&self) -> Vec<Caixa> {
+        [self.de, self.ate].into_iter().flatten().collect()
+    }
+}
+
+/// Só trechos retos; cada ponta presa sai da forma pelo lado de fora, com pelo menos `MINIMO`; e
+/// nenhum trecho atravessa as duas formas presas.
+fn serve(c: &Cotovelo, p: &[Ponto]) -> bool {
+    let n = p.len();
+    if n < 2 {
+        return false;
+    }
+    let reto = |a: Ponto, b: Ponto| (a[0] - b[0]).abs() < 0.02 || (a[1] - b[1]).abs() < 0.02;
+    let sai = |ponta: Ponto, vizinho: Ponto, r: Rumo| {
+        let (dx, dy) = (vizinho[0] - ponta[0], vizinho[1] - ponta[1]);
+        dx * r[0] + dy * r[1] >= MINIMO - 0.02 && (dx * r[1]).abs() + (dy * r[0]).abs() < 0.02
+    };
+    p.windows(2).all(|s| reto(s[0], s[1]))
+        && c.de.is_none_or(|_| sai(p[0], p[1], c.saida))
+        && c.ate.is_none_or(|_| sai(p[n - 1], p[n - 2], c.chegada))
+        // O trecho da ponta só não é cobrado da própria forma: num losango ela fica dentro da
+        // caixa.
+        && p.windows(2).enumerate().all(|(i, s)| {
+            !c.de.is_some_and(|f| i > 0 && cruza(f, s[0], s[1], 0.5))
+                && !c.ate.is_some_and(|f| i + 2 < n && cruza(f, s[0], s[1], 0.5))
+        })
+}
+
+fn custo(p: &[Ponto]) -> f64 {
+    let comprimento: f64 = p
+        .windows(2)
+        .map(|s| (s[1][0] - s[0][0]).abs() + (s[1][1] - s[0][1]).abs())
+        .sum();
+    comprimento + p.len() as f64
+}
+
+/// Quanto andar reto de `p`, no rumo `r`, antes de poder dobrar: o bastante para sair da própria
+/// forma, sem entrar na outra.
+fn toco(p: Ponto, r: Rumo, propria: Option<Caixa>, outra: Option<Caixa>) -> f64 {
+    let mut d = TOCO;
+    if let Some(c) = propria {
+        let borda = if r[0] > 0.0 {
+            c[2] - p[0]
+        } else if r[0] < 0.0 {
+            p[0] - c[0]
+        } else if r[1] > 0.0 {
+            c[3] - p[1]
+        } else {
+            p[1] - c[1]
+        };
+        d = d.max(borda + MARGEM);
+    }
+    if let Some(c) = outra
+        && cruza(c, p, [p[0] + r[0] * d, p[1] + r[1] * d], -1.0)
+    {
+        let perto = if r[0] > 0.0 {
+            c[0] - p[0]
+        } else if r[0] < 0.0 {
+            p[0] - c[2]
+        } else if r[1] > 0.0 {
+            c[1] - p[1]
+        } else {
+            p[1] - c[3]
+        };
+        d = (perto / 2.0).max(1.0);
+    }
+    d
+}
+
+/// Os quatro rumos: direita, baixo, esquerda e cima. O contrário de `n` é `(n + 2) % 4`.
+const RUMOS: [Rumo; 4] = [[1.0, 0.0], [0.0, 1.0], [-1.0, 0.0], [0.0, -1.0]];
+
+fn numero(r: Rumo) -> usize {
+    RUMOS
+        .iter()
+        .position(|&d| d[0] * r[0] + d[1] * r[1] > 0.5)
+        .unwrap_or(0)
+}
+
+/// O caminho mais curto, só em trechos retos, de `a` (vindo no rumo `vindo`) até `b` (para seguir
+/// no rumo `indo`), sem voltar sobre si e sem entrar nas caixas. Cada dobra custa 1.
+fn contornar(a: Ponto, vindo: Rumo, b: Ponto, indo: Rumo, caixas: &[Caixa]) -> Option<Vec<Ponto>> {
+    // A grade: as pontas, o meio entre elas, o contorno das formas e o vão entre elas.
+    let linhas = |eixo: usize| {
+        let mut v = vec![a[eixo], b[eixo], (a[eixo] + b[eixo]) / 2.0];
+        for c in caixas {
+            v.push(c[eixo] - MARGEM);
+            v.push(c[eixo + 2] + MARGEM);
+        }
+        if let [um, outro] = caixas {
+            v.push((um[eixo + 2] + outro[eixo]) / 2.0);
+            v.push((outro[eixo + 2] + um[eixo]) / 2.0);
+        }
+        v.sort_by(f64::total_cmp);
+        v.dedup();
+        v
+    };
+    let (xs, ys) = (linhas(0), linhas(1));
+    let largura = xs.len();
+    let no = |p: Ponto| {
+        let x = xs.iter().position(|&x| x == p[0])?;
+        let y = ys.iter().position(|&y| y == p[1])?;
+        Some(y * largura + x)
+    };
+    let ponto = |n: usize| [xs[n % largura], ys[n / largura]];
+    let (partida, alvo) = (no(a)?, no(b)?);
+    let total = largura * ys.len() * 4;
+    let mut distancia = vec![f64::INFINITY; total];
+    let mut antes = vec![usize::MAX; total];
+    let mut visto = vec![false; total];
+    distancia[partida * 4 + numero(vindo)] = 0.0;
+    // A grade tem poucas dezenas de nós: procurar o mais próximo em fila simples basta.
+    while let Some(estado) = (0..total)
+        .filter(|&e| !visto[e] && distancia[e].is_finite())
+        .min_by(|&i, &j| distancia[i].total_cmp(&distancia[j]))
+    {
+        visto[estado] = true;
+        let (n, d) = (estado / 4, estado % 4);
+        let (x, y) = (n % largura, n / largura);
+        for novo in (0..4).filter(|&novo| novo != (d + 2) % 4) {
+            let vizinho = match novo {
+                0 if x + 1 < largura => n + 1,
+                1 if y + 1 < ys.len() => n + largura,
+                2 if x > 0 => n - 1,
+                3 if y > 0 => n - largura,
+                _ => continue,
+            };
+            let (p, q) = (ponto(n), ponto(vizinho));
+            if caixas.iter().any(|&c| cruza(c, p, q, -1.0)) {
+                continue;
+            }
+            let passo = (q[0] - p[0]).abs() + (q[1] - p[1]).abs();
+            let chega = distancia[estado] + passo + if novo == d { 0.0 } else { 1.0 };
+            let seguinte = vizinho * 4 + novo;
+            if chega < distancia[seguinte] {
+                distancia[seguinte] = chega;
+                antes[seguinte] = estado;
+            }
+        }
+    }
+    let saindo = numero(indo);
+    let com_dobra = |d: usize| distancia[alvo * 4 + d] + if d == saindo { 0.0 } else { 1.0 };
+    let melhor = (0..4)
+        .filter(|&d| d != (saindo + 2) % 4 && distancia[alvo * 4 + d].is_finite())
+        .min_by(|&i, &j| com_dobra(i).total_cmp(&com_dobra(j)))?;
+    let mut estado = alvo * 4 + melhor;
+    let mut caminho = vec![ponto(alvo)];
+    while antes[estado] != usize::MAX {
+        estado = antes[estado];
+        caminho.push(ponto(estado / 4));
+    }
+    caminho.reverse();
+    Some(caminho)
+}
+
+/// O fim do toco de cada ponta.
+fn tocos(c: &Cotovelo) -> (Ponto, Ponto) {
+    let anda = |p: Ponto, r: Rumo, d: f64| [p[0] + r[0] * d, p[1] + r[1] * d];
+    (
+        anda(c.inicio, c.saida, toco(c.inicio, c.saida, c.de, c.ate)),
+        anda(c.fim, c.chegada, toco(c.fim, c.chegada, c.ate, c.de)),
+    )
+}
+
+/// O caminho sem trechos fixados: o de `rota`, ou o desvio mais curto quando ele atravessa uma
+/// das formas presas ou dá uma volta maior que a preciso.
+pub fn rota_livre(c: &Cotovelo) -> Vec<Ponto> {
+    let direta = rota(c.inicio, c.saida, c.fim, c.chegada);
+    let (a, b) = tocos(c);
+    let entrando = [-c.chegada[0], -c.chegada[1]];
+    let desvio = contornar(a, c.saida, b, entrando, &c.caixas()).map(|meio| {
+        let mut p = vec![c.inicio];
+        p.extend(meio);
+        p.push(c.fim);
+        enxugar(p)
+    });
+    match desvio {
+        Some(d) if serve(c, &d) && (!serve(c, &direta) || custo(&d) + 0.5 < custo(&direta)) => d,
+        _ => direta,
+    }
+}
+
+/// Um trecho fixado pela pessoa, do começo ao fim na ordem do caminho.
+pub type Trecho = (Ponto, Ponto);
+
+/// O número (o do ponto em que acaba) do trecho de `pontos` que é o `trecho`: deitado ou em pé
+/// como ele, na mesma reta e passando pelo mesmo pedaço.
+fn onde(pontos: &[Ponto], (a, b): Trecho) -> Option<usize> {
+    let lado = deitado(a, b);
+    let (fixo, corre) = (usize::from(lado), usize::from(!lado));
+    let (menor, maior) = (a[corre].min(b[corre]), a[corre].max(b[corre]));
+    (1..pontos.len()).find(|&j| {
+        let (c, d) = (pontos[j - 1], pontos[j]);
+        deitado(c, d) == lado
+            && (d[fixo] - a[fixo]).abs() < 0.02
+            && c[corre].min(d[corre]) < maior
+            && c[corre].max(d[corre]) > menor
+    })
+}
+
+/// Onde os `fixos` ficaram em `pontos`. O primeiro e o último trecho nunca são fixos.
+fn achar_fixos(pontos: &[Ponto], fixos: &[Trecho]) -> Vec<usize> {
+    let ultimo = pontos.len().saturating_sub(1);
+    fixos
+        .iter()
+        .filter_map(|&trecho| onde(pontos, trecho))
+        .filter(|&i| i >= 2 && i < ultimo)
+        .collect()
+}
+
+/// `p` levado, na reta de um trecho que anda no rumo `r`, para antes da caixa.
+fn recuar(p: Ponto, r: Rumo, c: Option<Caixa>) -> Ponto {
+    let Some(c) = c else {
+        return p;
+    };
+    if r[0] > 0.0 {
+        [p[0].min(c[0] - MARGEM), p[1]]
+    } else if r[0] < 0.0 {
+        [p[0].max(c[2] + MARGEM), p[1]]
+    } else if r[1] > 0.0 {
+        [p[0], p[1].min(c[1] - MARGEM)]
+    } else {
+        [p[0], p[1].max(c[3] + MARGEM)]
+    }
+}
+
+/// Refaz as pontas de `pontos` em volta dos trechos `fixos` (já na ordem do caminho). `None` se
+/// não há como mantê-los e ainda sair e chegar por fora.
+fn encaixar(c: &Cotovelo, pontos: &[Ponto], fixos: &[Trecho]) -> Option<Vec<Ponto>> {
+    let de = onde(pontos, *fixos.first()?)?;
+    let ate = onde(pontos, *fixos.last()?)?;
+    if de > ate {
+        return None;
+    }
+    let miolo = &pontos[de - 1..=ate];
+    let k = miolo.len();
+    let (a, b) = tocos(c);
+    let caixas = c.caixas();
+    let primeiro = rumo([miolo[1][0] - miolo[0][0], miolo[1][1] - miolo[0][1]]);
+    let ultimo = rumo([
+        miolo[k - 1][0] - miolo[k - 2][0],
+        miolo[k - 1][1] - miolo[k - 2][1],
+    ]);
+    // Cada ponta como está, ou refeita até o trecho fixado (esticado para fora da forma, se
+    // preciso).
+    let mut comecos = vec![pontos[..de].to_vec()];
+    for alvo in [miolo[0], recuar(miolo[0], primeiro, c.de)] {
+        if let Some(meio) = contornar(a, c.saida, alvo, primeiro, &caixas) {
+            comecos.push(std::iter::once(c.inicio).chain(meio).collect());
+        }
+    }
+    let mut finais = vec![pontos[ate + 1..].to_vec()];
+    let volta = [-ultimo[0], -ultimo[1]];
+    for alvo in [miolo[k - 1], recuar(miolo[k - 1], volta, c.ate)] {
+        let entrando = [-c.chegada[0], -c.chegada[1]];
+        if let Some(meio) = contornar(alvo, ultimo, b, entrando, &caixas) {
+            finais.push(meio.into_iter().chain([c.fim]).collect());
+        }
+    }
+    for (i, comeco) in comecos.iter().enumerate() {
+        for (j, final_) in finais.iter().enumerate() {
+            let mut p = comeco.clone();
+            // Uma ponta refeita já traz o ponto em que encontra o miolo.
+            let de_dentro = usize::from(i > 0);
+            let ate_dentro = k - usize::from(j > 0);
+            p.extend_from_slice(&miolo[de_dentro..ate_dentro]);
+            p.extend_from_slice(final_);
+            let p = enxugar(p);
+            if serve(c, &p) && achar_fixos(&p, fixos).len() == fixos.len() {
+                return Some(p);
+            }
+        }
+    }
+    None
+}
+
+/// O caminho de uma seta com trechos fixados, a partir do `proposto` (as pontas já no lugar).
+/// Devolve os pontos e quais trechos continuam fixos: os que impediriam uma ponta de sair ou
+/// chegar por fora são soltos.
+pub fn ajeitar(
+    c: &Cotovelo,
+    proposto: Vec<Ponto>,
+    mut fixos: Vec<Trecho>,
+) -> (Vec<Ponto>, Vec<usize>) {
+    let proposto = enxugar(proposto);
+    if serve(c, &proposto) {
+        let indices = achar_fixos(&proposto, &fixos);
+        return (proposto, indices);
+    }
+    fixos.retain(|&t| onde(&proposto, t).is_some());
+    fixos.sort_by_key(|&t| onde(&proposto, t));
+    // O maior grupo de trechos seguidos que dá para manter.
+    for tamanho in (1..=fixos.len()).rev() {
+        for grupo in fixos.windows(tamanho) {
+            if let Some(p) = encaixar(c, &proposto, grupo) {
+                let indices = achar_fixos(&p, &fixos);
+                return (p, indices);
+            }
+        }
+    }
+    (rota_livre(c), Vec::new())
+}
+
 /// O meio do caminho, onde vai o rótulo de uma linha ou seta.
 pub fn meio(pontos: &[Ponto]) -> Option<Ponto> {
     let n = pontos.len();
@@ -354,6 +729,35 @@ mod tests {
         let meio_da_forma = ligacao(Some((0.5001, 0.5001)));
         let (p, r) = ancora(&caixa, &meio_da_forma, [150.0, 600.0], 4.0);
         assert!(perto(p, 150.0, 154.0) && r == [0.0, 1.0], "{p:?} {r:?}");
+    }
+
+    #[test]
+    fn o_desvio_nao_atravessa_as_formas_presas_nem_volta_para_dentro() {
+        // Lado a lado na mesma altura, saindo de costas uma para a outra.
+        let de = [0.0, 0.0, 100.0, 60.0];
+        let ate = [300.0, 0.0, 400.0, 200.0];
+        let c = Cotovelo {
+            inicio: [-4.0, 30.0],
+            saida: [-1.0, 0.0],
+            de: Some(de),
+            fim: [404.0, 30.0],
+            chegada: [1.0, 0.0],
+            ate: Some(ate),
+        };
+        let p = rota_livre(&c);
+        assert!(serve(&c, &p), "{p:?}");
+        assert!(
+            p.windows(2)
+                .all(|s| !cruza(de, s[0], s[1], 0.5) && !cruza(ate, s[0], s[1], 0.5)),
+            "{p:?}"
+        );
+        // Um trecho fixado atravessando a forma é solto.
+        let (p, fixos) = ajeitar(
+            &c,
+            vec![[-4.0, 30.0], [50.0, 30.0], [50.0, 100.0], [404.0, 100.0]],
+            vec![([50.0, 30.0], [50.0, 100.0])],
+        );
+        assert!(serve(&c, &p) && fixos.is_empty(), "{p:?} {fixos:?}");
     }
 
     #[test]

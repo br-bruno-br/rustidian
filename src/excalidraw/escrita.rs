@@ -997,6 +997,33 @@ impl CenaEditavel {
         }
     }
 
+    /// Para onde saem as pontas de uma seta de cotovelo e as caixas das formas presas.
+    fn cotovelo(&self, g: &Geometria, s: Ponto, e: Ponto) -> ligacoes::Cotovelo {
+        let pontos = desenho::pontos_absolutos(g);
+        let n = pontos.len();
+        let ponta = |ligacao: &Option<Ligacao>, p: Ponto, vizinho: Ponto, outra: Ponto| {
+            let reto = ligacoes::rumo([vizinho[0] - p[0], vizinho[1] - p[1]]);
+            let Some((l, forma)) = self.presa(ligacao) else {
+                return (reto, None);
+            };
+            let caixa = ligacoes::caixa(&forma);
+            let folga = l.gap.unwrap_or(5.0).clamp(0.0, 32.0);
+            let saida = ligacoes::lado_de(caixa, p)
+                .unwrap_or_else(|| ligacoes::ancora(&forma, &l, outra, folga).1);
+            (saida, Some(caixa))
+        };
+        let (saida, de) = ponta(&g.ligacao_inicio, s, pontos[1], e);
+        let (chegada, ate) = ponta(&g.ligacao_fim, e, pontos[n - 2], s);
+        ligacoes::Cotovelo {
+            inicio: s,
+            saida,
+            de,
+            fim: e,
+            chegada,
+            ate,
+        }
+    }
+
     /// Refaz o caminho de uma seta de cotovelo cuja forma presa mudou em relação a ela. A ponta
     /// que não mudou fica onde está; com trechos fixados pela pessoa, só as pontas se ajeitam.
     fn ajustar_cotovelo(&mut self, posicao: usize) {
@@ -1046,33 +1073,38 @@ impl CenaEditavel {
                 ligacoes::ancora(f, l, outro, folga)
             })
         };
-        let ficou =
-            |de: Ponto, para: Ponto| (de, ligacoes::rumo([para[0] - de[0], para[1] - de[1]]));
-        let (s, rs) = nova(&inicio, meio(&fim, pontos[n - 1]))
-            .filter(|_| mudou_inicio)
-            .unwrap_or_else(|| ficou(pontos[0], pontos[1]));
-        let (e, re) = nova(&fim, meio(&inicio, pontos[0]))
-            .filter(|_| mudou_fim)
-            .unwrap_or_else(|| ficou(pontos[n - 1], pontos[n - 2]));
-        let fixos = self.ler_fixos(posicao);
-        if fixos.is_empty() || n < 3 {
-            pontos = ligacoes::rota(s, rs, e, re);
+        let novo_inicio = nova(&inicio, meio(&fim, pontos[n - 1])).filter(|_| mudou_inicio);
+        let novo_fim = nova(&fim, meio(&inicio, pontos[0])).filter(|_| mudou_fim);
+        let s = novo_inicio.map_or(pontos[0], |(s, _)| s);
+        let e = novo_fim.map_or(pontos[n - 1], |(e, _)| e);
+        let mut cotovelo = self.cotovelo(&g, s, e);
+        // Uma ponta refeita sai pelo lado que a âncora diz.
+        if let Some((_, saida)) = novo_inicio {
+            cotovelo.saida = saida;
+        }
+        if let Some((_, chegada)) = novo_fim {
+            cotovelo.chegada = chegada;
+        }
+        let fixos = self.trechos_fixos(posicao);
+        let indices = if fixos.is_empty() {
+            pontos = ligacoes::rota_livre(&cotovelo);
+            Vec::new()
         } else {
             // Os trechos das pontas continuam retos: o vizinho acompanha a ponta.
             for (ponta, vizinho, novo) in [(0, 1, s), (n - 1, n - 2, e)] {
-                let deitado = deitado(pontos[ponta], pontos[vizinho]);
-                let eixo = usize::from(deitado);
+                let eixo = usize::from(ligacoes::deitado(pontos[ponta], pontos[vizinho]));
                 pontos[vizinho][eixo] = novo[eixo];
                 pontos[ponta] = novo;
             }
-        }
+            let (ajeitados, indices) = ligacoes::ajeitar(&cotovelo, pontos, fixos);
+            pontos = ajeitados;
+            indices
+        };
         if pontos.len() < 2 {
             return;
         }
         self.escrever_pontos(posicao, &pontos);
-        if !fixos.is_empty() {
-            self.gravar_fixos(posicao, &fixos);
-        }
+        self.gravar_fixos(posicao, &indices);
     }
 
     /// Os trechos que a pessoa fixou numa seta de cotovelo, pelo número do ponto em que acabam.
@@ -1086,7 +1118,17 @@ impl CenaEditavel {
             .flatten()
             .filter_map(|t| t.get("index").and_then(Value::as_u64))
             .map(|i| i as usize)
-            .filter(|&i| i >= 1 && i < n)
+            // O primeiro e o último trecho nunca são fixos.
+            .filter(|&i| i >= 2 && i + 1 < n)
+            .collect()
+    }
+
+    /// Os trechos fixados, pelas pontas de cada um.
+    fn trechos_fixos(&self, posicao: usize) -> Vec<ligacoes::Trecho> {
+        let pontos = desenho::pontos_absolutos(&self.cena.elementos[posicao].geo);
+        self.ler_fixos(posicao)
+            .into_iter()
+            .map(|i| (pontos[i - 1], pontos[i]))
             .collect()
     }
 
@@ -1097,7 +1139,7 @@ impl CenaEditavel {
         let mut indices: Vec<usize> = indices
             .iter()
             .copied()
-            .filter(|&i| i >= 1 && i < pontos.len())
+            .filter(|&i| i >= 2 && i + 1 < pontos.len())
             .collect();
         indices.sort_unstable();
         indices.dedup();
@@ -1110,7 +1152,11 @@ impl CenaEditavel {
         } else {
             Value::Array(lista)
         };
-        if self.cena.elementos[posicao].bruto.get("fixedSegments") != Some(&valor) {
+        let atual = self.cena.elementos[posicao].bruto.get("fixedSegments");
+        // Sem nada fixado antes nem agora, a chave fica como estava.
+        let vazio = |v: &Value| v.is_null() || v.as_array().is_some_and(Vec::is_empty);
+        let atual = atual.unwrap_or(&Value::Null);
+        if atual != &valor && !(vazio(atual) && vazio(&valor)) {
             self.mudar(posicao, |bruto| {
                 bruto.insert("fixedSegments".to_owned(), valor);
             });
@@ -1129,48 +1175,43 @@ impl CenaEditavel {
             return Err(ErroEscrita::ValorInvalido("trecho"));
         }
         let mut pontos = desenho::pontos_absolutos(g);
-        let de_lado = deitado(pontos[indice - 1], pontos[indice]);
-        let eixo = usize::from(de_lado);
+        let eixo = usize::from(ligacoes::deitado(pontos[indice - 1], pontos[indice]));
         if (pontos[indice][eixo] - valor).abs() < 0.011 {
             return Ok(());
         }
-        let mut fixos: Vec<(Ponto, Ponto)> = self
+        let mut fixos: Vec<ligacoes::Trecho> = self
             .ler_fixos(posicao)
             .into_iter()
             .filter(|&i| i != indice)
             .map(|i| (pontos[i - 1], pontos[i]))
             .collect();
+        let n = pontos.len();
+        let cotovelo = self.cotovelo(g, pontos[0], pontos[n - 1]);
+        // Onde acaba o pedaço reto que continua saindo da forma quando se leva o trecho da ponta.
+        let toco = |ponta: Ponto, vizinho: Ponto| {
+            let (dx, dy) = (vizinho[0] - ponta[0], vizinho[1] - ponta[1]);
+            let tamanho = dx.hypot(dy);
+            let anda = (tamanho / 2.0).clamp(8.0, 30.0) / tamanho.max(1e-9);
+            [ponta[0] + dx * anda, ponta[1] + dy * anda]
+        };
         let mut i = indice;
-        // Na ponta, nasce junto dela o trecho atravessado que a liga ao trecho levado.
-        if i == 1 {
-            pontos.insert(0, pontos[0]);
-            i += 1;
+        // Na ponta, o toco fica; o trecho levado começa depois dele, ligado por um atravessado.
+        if indice == n - 1 {
+            let q = toco(pontos[n - 1], pontos[n - 2]);
+            pontos.splice(n - 1..n - 1, [q, q]);
         }
-        if i == pontos.len() - 1 {
-            pontos.push(pontos[i]);
+        if indice == 1 {
+            let q = toco(pontos[0], pontos[1]);
+            pontos.splice(1..1, [q, q]);
+            i += 2;
         }
         pontos[i - 1][eixo] = valor;
         pontos[i][eixo] = valor;
         fixos.push((pontos[i - 1], pontos[i]));
-        let pontos = ligacoes::enxugar(pontos);
+        let (pontos, indices) = ligacoes::ajeitar(&cotovelo, pontos, fixos);
         if pontos.len() < 2 {
             return Ok(());
         }
-        let indices: Vec<usize> = fixos
-            .iter()
-            .filter_map(|&(a, b)| {
-                let lado = deitado(a, b);
-                let (fixo, corre) = (usize::from(lado), usize::from(!lado));
-                let (menor, maior) = (a[corre].min(b[corre]), a[corre].max(b[corre]));
-                (1..pontos.len()).find(|&j| {
-                    let (c, d) = (pontos[j - 1], pontos[j]);
-                    deitado(c, d) == lado
-                        && (d[fixo] - a[fixo]).abs() < 0.02
-                        && c[corre].min(d[corre]) < maior
-                        && c[corre].max(d[corre]) > menor
-                })
-            })
-            .collect();
         self.escrever_pontos(posicao, &pontos);
         self.gravar_fixos(posicao, &indices);
         self.centrar_rotulo(posicao);
@@ -1868,6 +1909,8 @@ impl CenaEditavel {
                 })
             })
             .collect();
+        // Os que só entraram na conta porque a moldura mudou, sem sair do lugar.
+        let mut parados: HashSet<usize> = HashSet::new();
         if !redimensionadas.is_empty() {
             let mudou_de_lado = |e: &&Elemento| {
                 redimensionadas.iter().any(|(id, m)| {
@@ -1881,16 +1924,18 @@ impl CenaEditavel {
                 .filter(mudou_de_lado)
                 .map(|e| e.id.as_str())
                 .collect();
-            movidos.extend(
-                self.cena
-                    .vivos()
-                    .filter(|e| !e.id_temporario && !e_moldura(&e.geo))
-                    .filter(|e| match e.geo.container.as_deref() {
-                        Some(forma) => formas.contains(forma),
-                        None => formas.contains(e.id.as_str()),
-                    })
-                    .filter_map(|e| self.cena.por_id.get(&e.id).copied()),
-            );
+            let reavaliados: Vec<usize> = self
+                .cena
+                .vivos()
+                .filter(|e| !e.id_temporario && !e_moldura(&e.geo))
+                .filter(|e| match e.geo.container.as_deref() {
+                    Some(forma) => formas.contains(forma),
+                    None => formas.contains(e.id.as_str()),
+                })
+                .filter_map(|e| self.cena.por_id.get(&e.id).copied())
+                .collect();
+            parados.extend(reavaliados.iter().filter(|p| !movidos.contains(p)));
+            movidos.extend(reavaliados);
             movidos.sort_unstable();
             movidos.dedup();
         }
@@ -1903,10 +1948,16 @@ impl CenaEditavel {
                 Some(forma) => forma.geo.moldura.clone(),
                 None => {
                     let centro = centro_de(g);
+                    // Quem já estava e não saiu do lugar só deixa a moldura redimensionada
+                    // quando deixa de cruzá-la.
                     let atual = g.moldura.as_ref().filter(|atual| {
-                        molduras
-                            .iter()
-                            .any(|(id, m)| id == *atual && dentro(m, centro))
+                        molduras.iter().any(|(id, m)| {
+                            id == *atual
+                                && (dentro(m, centro)
+                                    || (parados.contains(&posicao)
+                                        && redimensionadas.iter().any(|(r, _)| r == id)
+                                        && cruzam(g, m)))
+                        })
                     });
                     atual.cloned().or_else(|| {
                         molduras
@@ -2116,9 +2167,32 @@ impl CenaEditavel {
     }
 }
 
-/// O trecho de `a` a `b` corre mais na horizontal que na vertical.
-fn deitado(a: Ponto, b: Ponto) -> bool {
-    (b[1] - a[1]).abs() < (b[0] - a[0]).abs()
+/// As caixas dos dois elementos se tocam (numa linha, a dos pontos).
+fn cruzam(a: &Geometria, b: &Geometria) -> bool {
+    let caixa = |g: &Geometria| {
+        let linear = matches!(g.tipo, Tipo::Linha | Tipo::Seta | Tipo::TracoLivre);
+        if !linear || g.pontos.is_empty() {
+            return ligacoes::caixa(g);
+        }
+        desenho::pontos_absolutos(g).iter().fold(
+            [
+                f64::INFINITY,
+                f64::INFINITY,
+                f64::NEG_INFINITY,
+                f64::NEG_INFINITY,
+            ],
+            |r, p| {
+                [
+                    r[0].min(p[0]),
+                    r[1].min(p[1]),
+                    r[2].max(p[0]),
+                    r[3].max(p[1]),
+                ]
+            },
+        )
+    };
+    let (a, b) = (caixa(a), caixa(b));
+    a[0] <= b[2] && b[0] <= a[2] && a[1] <= b[3] && b[1] <= a[3]
 }
 
 fn e_moldura(g: &Geometria) -> bool {

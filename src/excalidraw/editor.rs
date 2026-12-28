@@ -738,8 +738,24 @@ impl Edicao {
         if n <= 2 || indice >= n {
             return;
         }
-        pontos.remove(indice);
         let seta = e.geo.tipo == Tipo::Seta;
+        let fechado = !seta
+            && (pontos[0][0] - pontos[n - 1][0]).abs() < 0.011
+            && (pontos[0][1] - pontos[n - 1][1]).abs() < 0.011;
+        if fechado && (indice == 0 || indice == n - 1) {
+            // O ponto da emenda vale pelos dois: sai, e o seguinte passa a abrir e a fechar. Um
+            // triângulo não tem o que ceder.
+            if n <= 4 {
+                return;
+            }
+            pontos.remove(n - 1);
+            pontos.remove(0);
+            pontos.push(pontos[0]);
+        } else if fechado && n <= 4 {
+            return;
+        } else {
+            pontos.remove(indice);
+        }
         let id = id.to_owned();
         if self.aplicar(base.fonte, |cena| {
             if seta && (indice == 0 || indice == n - 1) {

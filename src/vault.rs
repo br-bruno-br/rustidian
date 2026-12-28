@@ -1281,11 +1281,7 @@ impl Vault {
             },
         )
         // Só depois das notas: um desenho puro com o nome pedido.
-        .or_else(|| {
-            resolve_drawing(from, target, |path| {
-                self.attachments.iter().any(|a| a == path)
-            })
-        })
+        .or_else(|| resolve_drawing(from, target, self.attachments.iter()))
     }
 
     /// Existing attachments and files outside the vault belong to the desktop file handler.
@@ -1658,11 +1654,13 @@ fn prepare_file(
     Ok(temporary)
 }
 
-/// O `.excalidraw` puro que o link nomeia: ao lado de quem o escreve ou a partir da raiz.
-pub(crate) fn resolve_drawing(
+/// O `.excalidraw` puro que o link nomeia, como as imagens: ao lado de quem o escreve, a partir
+/// da raiz ou, só pelo nome, onde estiver no cofre, se for o único. Maiúsculas não contam; quem
+/// está escrito igual vem primeiro.
+pub(crate) fn resolve_drawing<'a>(
     from: &Path,
     target: &str,
-    exists: impl Fn(&Path) -> bool,
+    files: impl Iterator<Item = &'a PathBuf>,
 ) -> Option<PathBuf> {
     let written = target.split('|').next()?.split('#').next()?.trim();
     let decoded = crate::paths::decode(written).unwrap_or_else(|| written.to_owned());
@@ -1671,10 +1669,39 @@ pub(crate) fn resolve_drawing(
         return None;
     }
     let sibling = crate::paths::normalise(&from.parent().unwrap_or(Path::new("")).join(name));
-    [sibling, crate::paths::normalise(name)]
+    let places: Vec<PathBuf> = [sibling, crate::paths::normalise(name)]
         .into_iter()
         .flatten()
-        .find(|path| exists(path))
+        .collect();
+    let drawings: Vec<&PathBuf> = files
+        .filter(|path| crate::excalidraw::nome_de_desenho_puro(path))
+        .collect();
+    let lower = |path: &Path| path.to_string_lossy().to_lowercase().replace('\\', "/");
+    let written_as = |exact: bool, a: &Path, b: &Path| {
+        if exact { a == b } else { lower(a) == lower(b) }
+    };
+    // O único desenho que serve; vários com o mesmo nome não dizem qual é.
+    let only = |serves: &dyn Fn(&Path) -> bool| -> Option<Option<PathBuf>> {
+        let mut matches = drawings.iter().filter(|path| serves(path));
+        let first = matches.next()?;
+        Some(matches.next().is_none().then(|| (*first).clone()))
+    };
+    for exact in [true, false] {
+        for place in &places {
+            if let Some(found) = only(&|path| written_as(exact, path, place)) {
+                return found;
+            }
+        }
+    }
+    if name.components().count() != 1 {
+        return None;
+    }
+    [true, false].into_iter().find_map(|exact| {
+        only(&|path| {
+            path.file_name()
+                .is_some_and(|file| written_as(exact, Path::new(file), name))
+        })
+    })?
 }
 
 pub fn is_markdown(path: &Path) -> bool {

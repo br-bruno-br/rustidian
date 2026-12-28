@@ -138,8 +138,16 @@ impl Projection {
     }
 
     fn affects(&self, path: &Path) -> bool {
-        path.file_name()
-            .is_some_and(|name| self.affected.contains(name))
+        // O desenho puro se acha sem contar maiúsculas; o resto, pelo nome exato.
+        let drawing = crate::excalidraw::nome_de_desenho_puro(path);
+        path.file_name().is_some_and(|name| {
+            self.affected.contains(name)
+                || (drawing
+                    && self.affected.iter().any(|other| {
+                        other.to_string_lossy().to_lowercase()
+                            == name.to_string_lossy().to_lowercase()
+                    }))
+        })
     }
 
     /// What `Vault::resolve_destination` is going to answer.
@@ -164,9 +172,7 @@ impl Projection {
                 },
             )
         });
-        notes.or_else(|| {
-            crate::vault::resolve_drawing(from, target, |path| self.attachments.contains(path))
-        })
+        notes.or_else(|| crate::vault::resolve_drawing(from, target, self.attachments.iter()))
     }
 
     /// The image part of the answer, by the rules of `Vault::resolve_attachment`.
