@@ -49,7 +49,7 @@ PASSOS = [
 
 # (captura, recorte em pontos, textos). Proporção dos recortes: 16 por 10.
 FERRAMENTAS = [
-    ("grafo", (352, 175, 1264, 745), {
+    ("grafo", (340, 163, 1267, 742), {
         "pt": ("Grafo", "O cofre inteiro, com grupos, filtros e animação no tempo."),
         "en": ("Graph", "The whole vault, with groups, filters and time playback."),
     }),
@@ -57,7 +57,7 @@ FERRAMENTAS = [
         "pt": ("Quadro", "Cartões vivos de notas, com seções e mapa mental."),
         "en": ("Canvas", "Live note cards, with sections and mind map."),
     }),
-    ("tarefas", (224, 186, 1056, 706), {
+    ("tarefas", (222, 186, 1062, 711), {
         "pt": ("Tarefas", "Atrasadas, de hoje e dos próximos 7 dias, de todas as notas."),
         "en": ("Tasks", "Overdue, today and next 7 days, across all notes."),
     }),
