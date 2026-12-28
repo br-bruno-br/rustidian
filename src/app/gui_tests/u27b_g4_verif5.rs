@@ -394,7 +394,13 @@ fn defeitos(texto: &str) -> Vec<(&'static str, String)> {
     }
     let seta = cena.elemento("cotovelo").expect("seta");
     let g = &seta.geo;
-    for f in seta.bruto["fixedSegments"].as_array().into_iter().flatten() {
+    for f in seta
+        .bruto
+        .get("fixedSegments")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
         let i = f["index"].as_u64().unwrap_or(0) as usize;
         if i < 2 || i + 1 >= n {
             ruim("fixo na ponta");
