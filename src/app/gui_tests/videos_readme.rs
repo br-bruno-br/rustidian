@@ -1303,7 +1303,7 @@ fn videos_readme_arte() {
     filme.session.app_mut().show_left = false;
     abrir_o_desenho(&mut filme.session, ARQUIVO);
     filme.mouse = egui::pos2(640.0, 420.0);
-    filme.parar(4);
+    filme.parar(2);
 
     // O sol: uma elipse, amarela por dentro e laranja na borda.
     filme.toque("Elipse");
@@ -1311,9 +1311,11 @@ fn videos_readme_arte() {
     filme.mover(de, 4);
     let ate = filme.no_desenho([617.0, 274.0]);
     filme.arrastar(ate, 7);
+    // A coluna de estilo aparece no quadro seguinte ao da seleção.
+    filme.parar(2);
     filme.toque("Fundo #ffec99");
     filme.toque("Traço #f08c00");
-    filme.parar(3);
+    filme.parar(2);
     filme.tecla(NENHUM, egui::Key::Escape);
 
     // O reflexo a lápis, cercado com o laço e pintado de laranja de uma vez.
@@ -1334,8 +1336,9 @@ fn videos_readme_arte() {
         [520.0, 358.0],
     ]);
     filme.riscar(&laco, 2, 8);
+    filme.parar(2);
     filme.toque("Traço #f08c00");
-    filme.parar(4);
+    filme.parar(3);
     filme.tecla(NENHUM, egui::Key::Escape);
 
     // A janela acende.
@@ -1344,8 +1347,9 @@ fn videos_readme_arte() {
     filme.mover(de, 3);
     let ate = filme.no_desenho([200.0, 408.0]);
     filme.arrastar(ate, 4);
+    filme.parar(2);
     filme.toque("Fundo #ffec99");
-    filme.parar(4);
+    filme.parar(3);
     filme.tecla(NENHUM, egui::Key::Escape);
 
     // Pássaros, grama e a assinatura.
