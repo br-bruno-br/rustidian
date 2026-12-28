@@ -2498,8 +2498,9 @@ fn planejar_elementos(
             .iter()
             .enumerate()
             .any(|(p, f)| f.origem != Some(p) || !igual_ao_disco(f, p));
-    // Sem edição, nada se conserta: abrir e fechar não grava um byte.
-    if editou {
+    // Sem edição, nada se conserta: abrir e fechar não grava um byte. E um arquivo que já veio
+    // fora de ordem fica como está: o conserto é do que a edição desarrumou.
+    if editou && em_ordem(&disco.elementos) {
         arrumar_indices(&mut saida);
     }
     for elemento in &mut saida {
@@ -2518,6 +2519,14 @@ fn planejar_elementos(
         }
     }
     Ok(saida)
+}
+
+/// Os `index` que existem são únicos e crescentes na ordem da lista.
+fn em_ordem(elementos: &[Elemento]) -> bool {
+    elementos
+        .iter()
+        .filter_map(|e| e.bruto.get("index").and_then(Value::as_str))
+        .is_sorted_by(|a, b| a < b)
 }
 
 /// O `index` (a ordem fracionária do Excalidraw) sai único e crescente na ordem da lista, venha a
