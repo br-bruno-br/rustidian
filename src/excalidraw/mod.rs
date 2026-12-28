@@ -1,9 +1,10 @@
 //! Desenhos do Excalidraw (`.excalidraw.md` do plugin do Obsidian e `.excalidraw` puro), plano
 //! `docs/bruno/EXCALIDRAW-PLANO.md`. A leitura detecta o arquivo, parte o texto em pedaços com as
 //! faixas de bytes de cada um, descomprime o LZ-String e monta a cena em memória; `desenho` vira a
-//! cena em primitivas, `vista` pinta e `svg`/`exportar` exportam. `escrita` (fatia 9f) edita a
-//! cena e produz o texto novo do arquivo. **A tela ainda não grava o documento**: a única escrita
-//! em disco é o SVG que o dono pede, num arquivo `.svg` escolhido por ele.
+//! cena em primitivas, `vista` pinta e `svg`/`exportar` exportam. `escrita` edita a cena e produz
+//! o texto novo do arquivo; `editor` é a edição na tela, que entrega esse texto ao documento da
+//! aba ao fim de cada gesto (o salvar de sempre grava). O SVG que o dono pede vai num arquivo
+//! `.svg` escolhido por ele.
 //!
 //! A régua é o arquivo do dono: o `original` nunca é alterado e o JSON de cada elemento fica
 //! guardado como veio (`bruto`), com as chaves na mesma ordem, para a escrita devolver ao
@@ -22,23 +23,36 @@ macro_rules! amostra {
     };
 }
 
+/// A biblioteca de formas do cofre.
+#[cfg_attr(not(feature = "desktop"), allow(dead_code))]
+mod biblioteca;
+/// A busca de texto dentro do desenho.
+#[cfg(feature = "desktop")]
+mod busca;
 pub mod cena;
 pub mod desenho;
+/// A edição na aba de desenho: ferramentas, gestos e teclado.
+#[cfg(feature = "desktop")]
+mod editor;
 pub mod envelope;
 pub mod escrita;
 /// Exportar o desenho para um arquivo escolhido pelo dono (diálogo do sistema): coisa de tela.
 #[cfg(feature = "desktop")]
 pub mod exportar;
+#[cfg(feature = "desktop")]
+mod icones;
+/// Onde as pontas das setas presas encostam.
+mod ligacoes;
 pub mod lz;
 pub mod secoes;
 pub mod svg;
-/// A aba de desenho (só para ver) e o desenho embutido numa nota.
+/// A aba de desenho e o desenho embutido numa nota.
 #[cfg(feature = "desktop")]
 pub mod vista;
 
 pub use cena::{Cena, Elemento, Geometria};
 pub use envelope::{Envelope, EstiloJson, Faixa, FimDeLinha, TipoBloco};
-pub use escrita::{CaixaNova, CenaEditavel, ErroEscrita, TextoMedido, texto_novo};
+pub use escrita::{CaixaNova, CenaEditavel, ErroEscrita, TextoMedido, desenho_novo, texto_novo};
 pub use lz::{comprimir_base64, descomprimir_base64};
 pub use secoes::{ArquivoEmbutido, TextoDaSecao, ler_arquivos, ler_links, ler_textos};
 
@@ -174,7 +188,7 @@ pub(crate) fn nome_de_desenho(caminho: &Path) -> bool {
 }
 
 /// O desenho antigo, só JSON, sem frontmatter nem seções (termina em `.excalidraw`, não `.md`).
-pub(crate) fn nome_de_desenho_puro(caminho: &Path) -> bool {
+pub fn nome_de_desenho_puro(caminho: &Path) -> bool {
     caminho.file_name().is_some_and(|nome| {
         nome.to_string_lossy()
             .to_ascii_lowercase()

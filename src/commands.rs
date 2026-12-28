@@ -21,6 +21,7 @@ impl Scope {
 
 pub const ADD_UNIQUE_LINK: &str = "Unique note creator: Add unique internal link";
 pub const DUPLICATE_FILE: &str = "Make a copy of the current file";
+pub const NEW_DRAWING: &str = "New drawing";
 pub const MOVE_FILE: &str = "Move current file to another folder";
 // Histórico H3/H4
 pub const UNDO_BRANCHES: &str = "History: Undo branches";
@@ -460,6 +461,11 @@ pub const ALL: &[Command] = &[
         scope: Scope::Global,
     },
     Command {
+        name: NEW_DRAWING,
+        shortcut: "",
+        scope: Scope::Global,
+    },
+    Command {
         name: "New folder",
         shortcut: "",
         scope: Scope::Global,
@@ -746,6 +752,7 @@ pub fn label(name: &str) -> &str {
         }
         "New note" => "Nova nota",
         "New canvas" => "Novo quadro",
+        NEW_DRAWING => "Novo desenho",
         "New folder" => "Nova pasta",
         "Daily notes: Open today's daily note" => "Notas diárias: Abrir a nota diária de hoje",
         OPEN_WEEKLY_NOTE => "Notas periódicas: Abrir nota semanal",

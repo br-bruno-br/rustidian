@@ -11,6 +11,7 @@ use std::{
 pub enum FileAction {
     NewNote(PathBuf),
     NewCanvas(PathBuf),
+    NewDrawing(PathBuf),
     NewFolder(PathBuf),
     Open(PathBuf),
     OpenInNewTab(PathBuf),
@@ -366,6 +367,16 @@ pub(crate) fn creation_menu(ui: &mut egui::Ui, folder: &Path, action: &mut Optio
     );
     if canvas.clicked() {
         *action = Some(FileAction::NewCanvas(folder.to_path_buf()));
+        ui.close();
+    }
+    let drawing = ui.button(rustidian::i18n::t("New drawing"));
+    crate::ui_probe::record(
+        ui.ctx(),
+        format!("folder-new-drawing:{}", folder.display()),
+        drawing.rect,
+    );
+    if drawing.clicked() {
+        *action = Some(FileAction::NewDrawing(folder.to_path_buf()));
         ui.close();
     }
     let child = ui.button("Nova pasta");

@@ -439,7 +439,7 @@ impl Cena {
             por_id.entry(elemento.id.clone()).or_insert(posicao);
         }
 
-        let textos_md = envelope
+        let mut textos_md: HashMap<String, String> = envelope
             .corpo_textos()
             .map(|corpo| {
                 ler_textos(corpo)
@@ -448,6 +448,21 @@ impl Cena {
                     .collect()
             })
             .unwrap_or_default();
+        // O JSON é a fonte; a seção só manda no que foi editado nela. Se os dois diferem apenas
+        // em linhas em branco no começo, vale o do JSON.
+        for elemento in &elementos {
+            let Some(na_secao) = textos_md.get_mut(&elemento.id) else {
+                continue;
+            };
+            let no_json = ["rawText", "originalText", "text"]
+                .into_iter()
+                .find_map(|chave| elemento.bruto.get(chave).and_then(Value::as_str));
+            if let Some(no_json) = no_json.map(|t| t.replace("\r\n", "\n"))
+                && no_json.trim_start_matches('\n') == na_secao.trim_start_matches('\n')
+            {
+                *na_secao = no_json;
+            }
+        }
         let links_md = envelope
             .corpo_links()
             .map(|corpo| ler_links(corpo).into_iter().collect())

@@ -813,6 +813,243 @@ fn prints_readme_video() {
     gravar(&mut session, "cartao-video.png");
 }
 
+// ------------------------------------------------------------------------------ edição do desenho
+
+const AMOSTRA_DO_DESENHO: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/tests/fixtures/excalidraw/amostra-completa.excalidraw.md"
+));
+const FOTO_DO_DESENHO: &[u8] = include_bytes!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/tests/fixtures/excalidraw/Anexos/foto.png"
+));
+
+/// A amostra completa aberta para editar, com a imagem dela no cofre.
+fn abrir_editando(paleta: Palette, escuro: bool) -> Session {
+    const ARQUIVO: &str = "Amostra.excalidraw.md";
+    isolate_user_state();
+    let folder = tempfile::tempdir().expect("cofre temporário");
+    let root = folder.path().join("Caderno");
+    std::fs::create_dir_all(root.join("Anexos")).expect("pasta do cofre");
+    std::fs::write(root.join(ARQUIVO), AMOSTRA_DO_DESENHO).expect("desenho");
+    std::fs::write(root.join("Anexos/foto.png"), FOTO_DO_DESENHO).expect("imagem");
+    std::fs::write(root.join("Home.md"), "# Início\n").expect("nota");
+    let harness = Harness::builder()
+        .with_size(egui::vec2(LARGURA, ALTURA))
+        .with_pixels_per_point(ESCALA)
+        .with_render_cursor(false)
+        .allow_missing_glyphs()
+        .with_accessibility_check(false)
+        .build_eframe(move |cc| NotesApp::new(cc, &root, Instant::now(), None));
+    let mut session = Session { folder, harness };
+    session.wait_for(|app| app.vault.is_some() && app.loading.is_none());
+    vestir(&mut session, paleta, escuro);
+    nota(&mut session, ARQUIVO);
+    session.wait_for(|app| {
+        app.tabs
+            .get(app.active)
+            .and_then(|tab| app.desenhos.estado(tab.id()))
+            .is_some_and(|estado| estado.itens() > 0 && estado.erro().is_none())
+    });
+    session.settle();
+    session
+}
+
+/// Um ponto do desenho na tela.
+fn no_desenho(session: &Session, [x, y]: [f32; 2]) -> egui::Pos2 {
+    let app = session.app();
+    let estado = app
+        .desenhos
+        .estado(app.tabs[app.active].id())
+        .expect("aba de desenho");
+    let pan = estado.pan();
+    estado.area().min + egui::vec2(x - pan[0] as f32, y - pan[1] as f32) * estado.zoom()
+}
+
+fn apertar_em(session: &mut Session, pos: egui::Pos2, pressed: bool) {
+    session.harness.event(egui::Event::PointerMoved(pos));
+    session.harness.step();
+    session.harness.event(egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    });
+    session.harness.step();
+}
+
+fn clicar_em(session: &mut Session, pos: egui::Pos2) {
+    apertar_em(session, pos, true);
+    apertar_em(session, pos, false);
+    session.settle();
+}
+
+fn arrastar_de(session: &mut Session, de: egui::Pos2, ate: egui::Pos2) {
+    apertar_em(session, de, true);
+    apertar_em(session, ate, false);
+    session.settle();
+}
+
+/// Tira o ponteiro da frente antes da captura, para não sair dica nem realce.
+fn fotografar(session: &mut Session, nome: &str) {
+    session.harness.event(egui::Event::PointerGone);
+    session.settle();
+    gravar(session, nome);
+}
+
+#[test]
+#[ignore = "README: a edição do desenho; precisa de RUSTIDIAN_PRINTS_DIR"]
+fn prints_readme_desenho_editando() {
+    let caixa = [150.0, 105.0];
+    let mut session = abrir_editando(Palette::default(), false);
+    fotografar(&mut session, "editando-1-barra.png");
+
+    let pos = no_desenho(&session, caixa);
+    clicar_em(&mut session, pos);
+    fotografar(&mut session, "editando-2-caixa-alcas-painel.png");
+
+    // A alça de rotação fica 24 pontos acima do meio do topo.
+    let giro = no_desenho(&session, [150.0, 60.0]) - egui::vec2(0.0, 24.0);
+    let ate = no_desenho(&session, [215.0, 55.0]);
+    arrastar_de(&mut session, giro, ate);
+    fotografar(&mut session, "editando-3-caixa-girada.png");
+    session.key(CTRL, egui::Key::Z);
+
+    let de = no_desenho(&session, caixa);
+    let ate = no_desenho(&session, [120.0, 360.0]);
+    arrastar_de(&mut session, de, ate);
+    fotografar(&mut session, "editando-4-caixa-movida.png");
+    let vazio = no_desenho(&session, [330.0, 60.0]);
+    clicar_em(&mut session, vazio);
+    fotografar(&mut session, "editando-5-seta-presa.png");
+
+    session.key(CTRL, egui::Key::A);
+    fotografar(&mut session, "editando-6-tudo-selecionado.png");
+    session.click_label("Ações");
+    fotografar(&mut session, "editando-7-menu-acoes.png");
+
+    let mut session = abrir_editando(Palette::default(), false);
+    let pos = no_desenho(&session, [95.0, 225.0]);
+    clicar_em(&mut session, pos);
+    session.key(egui::Modifiers::NONE, egui::Key::Enter);
+    fotografar(&mut session, "editando-8-campo-de-texto.png");
+
+    let mut session = abrir_editando(Palette::default(), false);
+    let pos = no_desenho(&session, [340.0, 105.0]);
+    clicar_em(&mut session, pos);
+    fotografar(&mut session, "editando-9-seta-selecionada.png");
+
+    let mut session = abrir_editando(Palette::default(), true);
+    let pos = no_desenho(&session, caixa);
+    clicar_em(&mut session, pos);
+    fotografar(&mut session, "editando-10-escuro.png");
+
+    let mut session = abrir_editando(Palette::Kanagawa, true);
+    let pos = no_desenho(&session, caixa);
+    clicar_em(&mut session, pos);
+    fotografar(&mut session, "editando-11-escuro-kanagawa.png");
+
+    let mut session = abrir_editando(Palette::default(), false);
+    session.command("Dividir à direita");
+    session.settle();
+    let pos = no_desenho(&session, caixa);
+    clicar_em(&mut session, pos);
+    fotografar(&mut session, "editando-12-dividido.png");
+}
+
+/// Conferência visual da seta de cotovelo: os trechos com alça, levados à mão e depois de a
+/// forma andar, e a coluna recolhida numa janela estreita. Não entra no README.
+#[test]
+#[ignore = "U27B G4: seta de cotovelo; precisa de RUSTIDIAN_PRINTS_DIR"]
+fn prints_readme_desenho_cotovelo() {
+    const ARQUIVO: &str = "Cotovelo.excalidraw.md";
+    let presa = json!([{"id": "s1", "type": "arrow"}]);
+    let elementos = vec![
+        elemento(
+            "f1",
+            "rectangle",
+            [0, 0, 190, 80],
+            json!({"backgroundColor": "#b2f2bb", "boundElements": presa}),
+        ),
+        elemento(
+            "f2",
+            "rectangle",
+            [460, 240, 190, 80],
+            json!({"backgroundColor": "#a5d8ff", "boundElements": presa}),
+        ),
+        elemento(
+            "s1",
+            "arrow",
+            [194, 40, 262, 240],
+            json!({
+                "points": [[0, 0], [131, 0], [131, 240], [262, 240]], "elbowed": true,
+                "startArrowhead": null, "endArrowhead": "arrow",
+                "startBinding": {"elementId": "f1", "fixedPoint": [1, 0.5], "focus": 0, "gap": 4},
+                "endBinding": {"elementId": "f2", "fixedPoint": [0, 0.5], "focus": 0, "gap": 4}
+            }),
+        ),
+    ];
+    let cena = json!({
+        "type": "excalidraw", "version": 2, "source": "rustidian", "elements": elementos,
+        "appState": {"gridSize": null, "viewBackgroundColor": "#ffffff"}, "files": {}
+    });
+    let desenho = format!(
+        "---\n\nexcalidraw-plugin: parsed\ntags: [excalidraw]\n\n---\n\n# Excalidraw Data\n\n## Text Elements\n%%\n## Drawing\n```json\n{cena}\n```\n%%\n"
+    );
+    let cofre = [(ARQUIVO, desenho.as_str()), ("Home.md", "# Início\n")];
+    let mut session = abrir(&cofre, Palette::Kanagawa, false);
+    nota(&mut session, ARQUIVO);
+    session.wait_for(|app| {
+        app.tabs
+            .get(app.active)
+            .and_then(|tab| app.desenhos.estado(tab.id()))
+            .is_some_and(|estado| estado.itens() > 0 && estado.erro().is_none())
+    });
+    assentar(&mut session);
+    let na_tela = |session: &Session, ponto: [f32; 2]| {
+        let app = session.app();
+        let estado = app
+            .desenhos
+            .estado(app.tabs[app.active].id())
+            .expect("desenho");
+        let (area, zoom, pan) = (estado.area(), estado.zoom(), estado.pan());
+        area.min + egui::vec2(ponto[0] - pan[0] as f32, ponto[1] - pan[1] as f32) * zoom
+    };
+    let arrastar = |session: &mut Session, de: [f32; 2], ate: [f32; 2]| {
+        let (de, ate) = (na_tela(session, de), na_tela(session, ate));
+        let botao = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        for evento in [
+            egui::Event::PointerMoved(de),
+            botao(de, true),
+            egui::Event::PointerMoved(ate),
+            botao(ate, false),
+        ] {
+            session.harness.event(evento);
+            session.harness.step();
+        }
+        session.settle();
+    };
+    // Selecionar a seta: os meios dos trechos ganham alça.
+    arrastar(&mut session, [325.0, 100.0], [325.0, 100.0]);
+    gravar(&mut session, "desenho-cotovelo.png");
+    // O trecho do meio para a direita e a segunda caixa para baixo.
+    arrastar(&mut session, [325.0, 160.0], [390.0, 160.0]);
+    // Pelo lado esquerdo da caixa: o direito fica debaixo da coluna de estilo.
+    arrastar(&mut session, [490.0, 300.0], [490.0, 370.0]);
+    arrastar(&mut session, [390.0, 100.0], [390.0, 100.0]);
+    gravar(&mut session, "desenho-cotovelo-levado.png");
+    session.harness.set_size(egui::vec2(720.0, 800.0));
+    session.settle();
+    session.click_label("Ajustar");
+    assentar(&mut session);
+    gravar(&mut session, "desenho-estreito.png");
+}
+
 // ------------------------------------------------------------------ as três telas "simples de usar"
 
 /// A nota dos três passos (e do vídeo de digitação, em `videos_readme.rs`).

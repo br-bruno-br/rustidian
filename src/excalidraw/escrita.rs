@@ -7,7 +7,8 @@
 //!    `Cena` (a mesma que a pintura usa); cada `Elemento` tem `id`, `geo` (tipo, geometria e
 //!    estilo) e `bruto` (o objeto JSON, a fonte da verdade).
 //! 2. Cada gesto chama uma ou mais operações (`mover`, `redimensionar`, `apagar`, `inserir`,
-//!    `alterar_texto`, `definir_link`, `embutir_arquivo`) e termina com `concluir_passo` (ou
+//!    `alterar_texto`, `definir_link`, `embutir_arquivo`, `girar`, `espelhar`, `duplicar`,
+//!    `reordenar`, `definir_tamanho_fonte`, `posicionar_texto`) e termina com `concluir_passo` (ou
 //!    `cancelar_passo`, no Esc). `desfazer` e `refazer` andam por passos; cada passo guarda só o
 //!    que mudou (antes e depois, por id).
 //! 3. No fim do gesto, `texto_novo(texto_atual, &cena)` devolve o texto a gravar, ou `None` se
@@ -30,11 +31,11 @@
 //! - Antes de devolver, o texto novo é relido e comparado; se não bater, é erro e nada se grava.
 //! - `appState`, `files`, `source` e o frontmatter nunca são tocados (o modo `raw` continua `raw`).
 
-use super::cena::{Alinhamento, AlinhamentoVertical, Cena, Elemento, Geometria, Tipo};
-use super::desenho::sem_marcacao_de_link;
+use super::cena::{Alinhamento, AlinhamentoVertical, Cena, Elemento, Geometria, Ligacao, Tipo};
+use super::desenho::{self, Ponto, sem_marcacao_de_link};
 use super::envelope::{Envelope, FimDeLinha, TipoBloco};
 use super::secoes::{self, ArquivoEmbutido};
-use super::{ErroDesenho, ModoTexto, lz};
+use super::{ErroDesenho, ModoTexto, ligacoes, lz};
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 use std::collections::{HashMap, HashSet};
@@ -115,6 +116,8 @@ impl From<ErroDesenho> for ErroEscrita {
 struct Estado {
     posicao: usize,
     bruto: Map<String, Value>,
+    /// A do `bruto`, guardada para não a reler ao repor (um arrasto repõe a cada quadro).
+    geo: Geometria,
     texto_md: Option<String>,
     link_md: Option<String>,
 }
@@ -139,11 +142,15 @@ struct MudancaDeArquivo {
 struct Passo {
     elementos: Vec<Mudanca>,
     arquivos: Vec<MudancaDeArquivo>,
+    /// Os ids na ordem de pintura antes e depois, quando o gesto mexeu nas camadas.
+    ordem: Option<(Vec<String>, Vec<String>)>,
+    /// Id → lugar em `elementos`, para não procurar um a um num gesto com milhares.
+    anotados: HashMap<String, usize>,
 }
 
 impl Passo {
     fn vazio(&self) -> bool {
-        self.elementos.is_empty() && self.arquivos.is_empty()
+        self.elementos.is_empty() && self.arquivos.is_empty() && self.ordem.is_none()
     }
 }
 
@@ -185,8 +192,17 @@ impl CenaEditavel {
         self.modo
     }
 
-    /// Desloca os elementos (e o texto preso dentro deles). Não mexe em ligações de seta.
+    /// Desloca os elementos, o texto preso dentro deles e, numa moldura, o que está nela. Não
+    /// mexe em ligações de seta.
     pub fn mover(&mut self, ids: &[&str], dx: f64, dy: f64) -> Result<(), ErroEscrita> {
+        let filhos = self.filhos_de_moldura(ids);
+        let mut todos = ids.to_vec();
+        todos.extend(filhos.iter().map(String::as_str));
+        self.mover_sem_filhos(&todos, dx, dy)
+    }
+
+    /// `mover` sem levar o conteúdo das molduras, para quem já move cada um.
+    pub fn mover_sem_filhos(&mut self, ids: &[&str], dx: f64, dy: f64) -> Result<(), ErroEscrita> {
         if !dx.is_finite() || !dy.is_finite() {
             return Err(ErroEscrita::ValorInvalido("deslocamento"));
         }
@@ -194,11 +210,18 @@ impl CenaEditavel {
         if dx == 0.0 && dy == 0.0 {
             return Ok(());
         }
+        // Andar só muda `x` e `y`: reler a geometria inteira custaria caro num arrasto grande.
         for posicao in posicoes {
-            self.mudar(posicao, |bruto| {
-                somar(bruto, "x", dx);
-                somar(bruto, "y", dy);
-            });
+            self.anotar(posicao);
+            let elemento = &mut self.cena.elementos[posicao];
+            somar(&mut elemento.bruto, "x", dx);
+            somar(&mut elemento.bruto, "y", dy);
+            for (chave, valor) in [("x", &mut elemento.geo.x), ("y", &mut elemento.geo.y)] {
+                if let Some(lido) = elemento.bruto.get(chave).and_then(Value::as_f64) {
+                    *valor = lido;
+                }
+            }
+            self.cena.revisao += 1;
         }
         Ok(())
     }
@@ -256,6 +279,10 @@ impl CenaEditavel {
             bruto.insert("width".to_owned(), numero_json((max_x - min_x) * fx));
             bruto.insert("height".to_owned(), numero_json((max_y - min_y) * fy));
         });
+        let fixos = self.ler_fixos(posicao);
+        if !fixos.is_empty() {
+            self.gravar_fixos(posicao, &fixos);
+        }
         Ok(())
     }
 
@@ -278,6 +305,11 @@ impl CenaEditavel {
             if elemento.geo.apagado || elemento.id_temporario {
                 continue;
             }
+            let sem_moldura = elemento
+                .geo
+                .moldura
+                .as_ref()
+                .is_some_and(|m| apagados.contains(m));
             let saiu = |valor: Option<&Value>| {
                 valor
                     .and_then(Value::as_str)
@@ -292,10 +324,13 @@ impl CenaEditavel {
                 .get("boundElements")
                 .and_then(Value::as_array)
                 .is_some_and(|lista| lista.iter().any(|item| saiu(item.get("id"))));
-            if !(inicio || fim || presos) {
+            if !(inicio || fim || presos || sem_moldura) {
                 continue;
             }
             self.mudar(posicao, |bruto| {
+                if sem_moldura {
+                    bruto.insert("frameId".to_owned(), Value::Null);
+                }
                 if inicio {
                     bruto.insert("startBinding".to_owned(), Value::Null);
                 }
@@ -341,13 +376,19 @@ impl CenaEditavel {
         {
             return Err(ErroEscrita::ValorInvalido("posição ou tamanho"));
         }
+        // Texto e elemento com link `[[...]]` entram nas seções, que pedem ids de 8 caracteres.
+        let curto = e_texto
+            || dados
+                .get("link")
+                .and_then(Value::as_str)
+                .is_some_and(|link| link.contains("[["));
         let pedido = dados
             .get("id")
             .and_then(Value::as_str)
             .filter(|id| !id.is_empty() && self.id_livre(id))
-            .filter(|id| !e_texto || id.chars().count() == 8)
+            .filter(|id| !curto || id.chars().count() == 8)
             .map(str::to_owned);
-        let id = pedido.unwrap_or_else(|| self.id_novo(if e_texto { 8 } else { 21 }));
+        let id = pedido.unwrap_or_else(|| self.id_novo(if curto { 8 } else { 21 }));
         let ultimo = self
             .cena
             .elementos
@@ -373,6 +414,9 @@ impl CenaEditavel {
             .map(str::to_owned);
 
         self.desfeitos.clear();
+        self.aberto
+            .anotados
+            .insert(id.clone(), self.aberto.elementos.len());
         self.aberto.elementos.push(Mudanca {
             id: id.clone(),
             antes: None,
@@ -387,7 +431,8 @@ impl CenaEditavel {
             versao_lida: 0,
             bruto,
         });
-        self.reindexar();
+        let posicao = self.cena.elementos.len() - 1;
+        self.cena.por_id.entry(id.clone()).or_insert(posicao);
         self.cena.revisao += 1;
         Ok(id)
     }
@@ -497,8 +542,1242 @@ impl CenaEditavel {
         Ok(())
     }
 
+    /// Gira o elemento para `angulo` (radianos, em torno do centro da caixa).
+    pub fn girar(&mut self, id: &str, angulo: f64) -> Result<(), ErroEscrita> {
+        if !angulo.is_finite() {
+            return Err(ErroEscrita::ValorInvalido("ângulo"));
+        }
+        let posicao = self.posicao(id)?;
+        if self.cena.elementos[posicao].geo.angulo != angulo {
+            self.mudar(posicao, |bruto| {
+                bruto.insert("angle".to_owned(), numero_json(angulo));
+            });
+        }
+        Ok(())
+    }
+
+    /// Troca o tamanho da fonte de um texto (a caixa é com `redimensionar`).
+    pub fn definir_tamanho_fonte(&mut self, id: &str, tamanho: f64) -> Result<(), ErroEscrita> {
+        if !tamanho.is_finite() || tamanho <= 0.0 {
+            return Err(ErroEscrita::ValorInvalido("tamanho da fonte"));
+        }
+        let posicao = self.posicao(id)?;
+        if self.cena.elementos[posicao].geo.tipo != Tipo::Texto {
+            return Err(ErroEscrita::ValorInvalido("o elemento não é um texto"));
+        }
+        self.mudar(posicao, |bruto| {
+            bruto.insert("fontSize".to_owned(), numero_json(tamanho));
+        });
+        Ok(())
+    }
+
+    /// Requebra e reposiciona um texto sem mudar o que ele diz (o texto preso numa forma que
+    /// mudou de tamanho).
+    pub fn posicionar_texto(
+        &mut self,
+        id: &str,
+        quebrado: &str,
+        caixa: CaixaNova,
+    ) -> Result<(), ErroEscrita> {
+        let CaixaNova {
+            x,
+            y,
+            largura,
+            altura,
+        } = caixa;
+        if ![x, y, largura, altura].iter().all(|v| v.is_finite()) {
+            return Err(ErroEscrita::ValorInvalido("caixa"));
+        }
+        let posicao = self.posicao(id)?;
+        if self.cena.elementos[posicao].geo.tipo != Tipo::Texto {
+            return Err(ErroEscrita::ValorInvalido("o elemento não é um texto"));
+        }
+        let quebrado = quebrado.to_owned();
+        self.mudar(posicao, |bruto| {
+            bruto.insert("text".to_owned(), Value::String(quebrado));
+            for (chave, valor) in [("x", x), ("y", y), ("width", largura), ("height", altura)] {
+                bruto.insert(chave.to_owned(), numero_json(valor));
+            }
+        });
+        Ok(())
+    }
+
+    /// Espelha os elementos (e o texto preso neles) em torno do eixo vertical `x = eixo`
+    /// (`horizontal`) ou do horizontal `y = eixo`. O texto muda de lugar, sem virar as letras.
+    pub fn espelhar(
+        &mut self,
+        ids: &[&str],
+        horizontal: bool,
+        eixo: f64,
+    ) -> Result<(), ErroEscrita> {
+        if !eixo.is_finite() {
+            return Err(ErroEscrita::ValorInvalido("eixo"));
+        }
+        for posicao in self.com_textos_presos(ids)? {
+            let geo = &self.cena.elementos[posicao].geo;
+            let linear = matches!(geo.tipo, Tipo::Linha | Tipo::Seta | Tipo::TracoLivre);
+            let imagem = geo.tipo == Tipo::Imagem;
+            let texto = geo.tipo == Tipo::Texto;
+            let (escala, angulo) = (geo.escala, geo.angulo);
+            let (chave, inicio, tamanho) = if horizontal {
+                ("x", geo.x, geo.largura)
+            } else {
+                ("y", geo.y, geo.altura)
+            };
+            // Em linha e traço, `x` e `y` são a origem dos pontos; nos outros, o canto.
+            let novo = if linear {
+                2.0 * eixo - inicio
+            } else {
+                2.0 * eixo - inicio - tamanho
+            };
+            self.mudar(posicao, |bruto| {
+                bruto.insert(chave.to_owned(), numero_json(novo));
+                if linear && let Some(Value::Array(pontos)) = bruto.get_mut("points") {
+                    let indice = usize::from(!horizontal);
+                    for ponto in pontos {
+                        let Value::Array(par) = ponto else { continue };
+                        if let Some(valor) = par.get_mut(indice)
+                            && let Some(n) = valor.as_f64()
+                        {
+                            *valor = numero_json(-n);
+                        }
+                    }
+                }
+                for chave in ["startBinding", "endBinding"] {
+                    if linear
+                        && let Some(Value::Object(ligacao)) = bruto.get_mut(chave)
+                        && let Some(desvio) = ligacao.get("focus").and_then(Value::as_f64)
+                        && desvio != 0.0
+                    {
+                        ligacao.insert("focus".to_owned(), numero_json(-desvio));
+                    }
+                    // O ponto da forma em que a ponta se prende também vira do outro lado.
+                    if linear
+                        && let Some(Value::Object(ligacao)) = bruto.get_mut(chave)
+                        && let Some(Value::Array(par)) = ligacao.get_mut("fixedPoint")
+                        && let Some(valor) = par.get_mut(usize::from(!horizontal))
+                        && let Some(n) = valor.as_f64()
+                    {
+                        *valor = numero_json(1.0 - n);
+                    }
+                }
+                if imagem {
+                    let (sx, sy) = if horizontal {
+                        (-escala.0, escala.1)
+                    } else {
+                        (escala.0, -escala.1)
+                    };
+                    bruto.insert(
+                        "scale".to_owned(),
+                        Value::Array(vec![numero_json(sx), numero_json(sy)]),
+                    );
+                }
+                if angulo != 0.0 && !texto {
+                    let volta = std::f64::consts::TAU;
+                    bruto.insert(
+                        "angle".to_owned(),
+                        numero_json((volta - angulo).rem_euclid(volta)),
+                    );
+                }
+            });
+            let fixos = self.ler_fixos(posicao);
+            if !fixos.is_empty() {
+                self.gravar_fixos(posicao, &fixos);
+            }
+        }
+        Ok(())
+    }
+
+    /// Copia os elementos (e o texto preso neles), deslocados, por cima de todos. As ligações
+    /// entre os copiados são refeitas entre as cópias; as de fora ficam soltas. Devolve os ids
+    /// novos dos pedidos.
+    pub fn duplicar(&mut self, ids: &[&str], dx: f64, dy: f64) -> Result<Vec<String>, ErroEscrita> {
+        if !dx.is_finite() || !dy.is_finite() {
+            return Err(ErroEscrita::ValorInvalido("deslocamento"));
+        }
+        let filhos = self.filhos_de_moldura(ids);
+        let mut todos = ids.to_vec();
+        todos.extend(filhos.iter().map(String::as_str));
+        let mut posicoes = self.com_textos_presos(&todos)?;
+        posicoes.sort_unstable();
+        let originais: Vec<Original> = posicoes
+            .iter()
+            .map(|&p| &self.cena.elementos[p])
+            .filter(|e| !e.geo.apagado)
+            .map(|e| {
+                (
+                    e.id.clone(),
+                    e.bruto.clone(),
+                    self.cena.textos_md.get(&e.id).cloned(),
+                )
+            })
+            .collect();
+        let novos = self.copiar(&originais, dx, dy)?;
+        Ok(ids
+            .iter()
+            .filter_map(|&id| novos.get(id).cloned())
+            .collect())
+    }
+
+    /// Põe na cena cópias de elementos de fora (um item da biblioteca), com ids novos. Imagem não
+    /// entra: o arquivo dela não vem junto. Devolve os ids novos.
+    pub fn inserir_copias(
+        &mut self,
+        elementos: &[Map<String, Value>],
+        dx: f64,
+        dy: f64,
+    ) -> Result<Vec<String>, ErroEscrita> {
+        if !dx.is_finite() || !dy.is_finite() {
+            return Err(ErroEscrita::ValorInvalido("deslocamento"));
+        }
+        let originais: Vec<Original> = elementos
+            .iter()
+            .enumerate()
+            .filter(|(_, bruto)| {
+                bruto
+                    .get("type")
+                    .and_then(Value::as_str)
+                    .is_some_and(|tipo| tipo != "image")
+                    && bruto.get("isDeleted").and_then(Value::as_bool) != Some(true)
+            })
+            .map(|(posicao, bruto)| {
+                let id = bruto
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .map_or_else(|| format!("~{posicao}"), str::to_owned);
+                let mut bruto = bruto.clone();
+                if bruto.contains_key("frameId") {
+                    bruto.insert("frameId".to_owned(), Value::Null);
+                }
+                (id, bruto, None)
+            })
+            .collect();
+        let novos = self.copiar(&originais, dx, dy)?;
+        Ok(originais
+            .iter()
+            .filter_map(|(id, _, _)| novos.get(id).cloned())
+            .collect())
+    }
+
+    /// Cópias deslocadas, com ids e grupos novos e as ligações refeitas entre elas. Devolve
+    /// `id antigo` → `id novo`.
+    fn copiar(
+        &mut self,
+        originais: &[Original],
+        dx: f64,
+        dy: f64,
+    ) -> Result<HashMap<String, String>, ErroEscrita> {
+        let mut novos: HashMap<String, String> = HashMap::new();
+        let mut grupos: HashMap<String, String> = HashMap::new();
+        for (antigo, bruto, cru) in originais {
+            let mut dados = bruto.clone();
+            for chave in [
+                "id",
+                "index",
+                "seed",
+                "version",
+                "versionNonce",
+                "updated",
+                "isDeleted",
+                "boundElements",
+            ] {
+                dados.shift_remove(chave);
+            }
+            somar(&mut dados, "x", dx);
+            somar(&mut dados, "y", dy);
+            if let Some(cru) = cru {
+                dados.insert("rawText".to_owned(), Value::String(cru.clone()));
+            }
+            if let Some(Value::Array(lista)) = dados.get_mut("groupIds") {
+                for grupo in lista {
+                    let Value::String(nome) = grupo else { continue };
+                    let outro = match grupos.get(nome.as_str()) {
+                        Some(outro) => outro.clone(),
+                        None => {
+                            let outro = self.id_novo(21);
+                            grupos.insert(nome.clone(), outro.clone());
+                            outro
+                        }
+                    };
+                    *nome = outro;
+                }
+            }
+            let novo = self.inserir(dados)?;
+            novos.insert(antigo.clone(), novo);
+        }
+        for (antigo, bruto, _) in originais {
+            let posicao = self.posicao(&novos[antigo])?;
+            let mapear = |valor: Option<&Value>| {
+                valor
+                    .and_then(Value::as_str)
+                    .and_then(|id| novos.get(id))
+                    .cloned()
+            };
+            let presos: Vec<Value> = bruto
+                .get("boundElements")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|item| {
+                    let id = mapear(item.get("id"))?;
+                    let mut item = item.as_object()?.clone();
+                    item.insert("id".to_owned(), Value::String(id));
+                    Some(Value::Object(item))
+                })
+                .collect();
+            let container = mapear(bruto.get("containerId"));
+            let moldura = mapear(bruto.get("frameId"));
+            let ligar = |chave: &str| {
+                let ligacao = bruto.get(chave)?.as_object()?;
+                let id = mapear(ligacao.get("elementId"))?;
+                let mut ligacao = ligacao.clone();
+                ligacao.insert("elementId".to_owned(), Value::String(id));
+                Some(Value::Object(ligacao))
+            };
+            let (inicio, fim) = (ligar("startBinding"), ligar("endBinding"));
+            // O texto preso mantém a quebra de linha que tinha.
+            let quebrado = container
+                .is_some()
+                .then(|| bruto.get("text").cloned())
+                .flatten();
+            self.mudar(posicao, |novo| {
+                if !presos.is_empty() {
+                    novo.insert("boundElements".to_owned(), Value::Array(presos));
+                }
+                if novo.contains_key("containerId") {
+                    novo.insert(
+                        "containerId".to_owned(),
+                        container.map_or(Value::Null, Value::String),
+                    );
+                }
+                // A cópia de uma moldura leva as cópias do conteúdo.
+                if let Some(moldura) = moldura {
+                    novo.insert("frameId".to_owned(), Value::String(moldura));
+                }
+                for (chave, valor) in [("startBinding", inicio), ("endBinding", fim)] {
+                    if novo.contains_key(chave) {
+                        novo.insert(chave.to_owned(), valor.unwrap_or(Value::Null));
+                    }
+                }
+                if let Some(quebrado) = quebrado {
+                    novo.insert("text".to_owned(), quebrado);
+                }
+            });
+        }
+        Ok(novos)
+    }
+
+    /// Traz os elementos (e o texto preso neles) para a frente de todos, ou os manda para trás.
+    /// Só os movidos ganham um `index` fracionário novo.
+    pub fn reordenar(&mut self, ids: &[&str], para_frente: bool) -> Result<(), ErroEscrita> {
+        let escolhidos: HashSet<String> = self
+            .com_textos_presos(ids)?
+            .into_iter()
+            .map(|p| self.cena.elementos[p].id.clone())
+            .collect();
+        let antes = self.ids_em_ordem();
+        let (movidos, resto): (Vec<String>, Vec<String>) = antes
+            .iter()
+            .cloned()
+            .partition(|id| escolhidos.contains(id));
+        let quantos = movidos.len();
+        let nova: Vec<String> = if para_frente {
+            resto.into_iter().chain(movidos).collect()
+        } else {
+            movidos.into_iter().chain(resto).collect()
+        };
+        if nova == antes {
+            return Ok(());
+        }
+        self.desfeitos.clear();
+        if self.aberto.ordem.is_none() {
+            self.aberto.ordem = Some((antes, Vec::new()));
+        }
+        self.ordenar(&nova);
+        let total = self.cena.elementos.len();
+        let (inicio, fim) = if para_frente {
+            (total - quantos, total)
+        } else {
+            (0, quantos)
+        };
+        let indice = |e: &Elemento| {
+            e.bruto
+                .get("index")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        };
+        let mut anterior = inicio
+            .checked_sub(1)
+            .and_then(|p| indice(&self.cena.elementos[p]));
+        let seguinte = self.cena.elementos.get(fim).and_then(indice);
+        for posicao in inicio..fim {
+            // Arquivo antigo, sem `index`: a ordem da lista basta.
+            if !self.cena.elementos[posicao].bruto.contains_key("index") {
+                continue;
+            }
+            let novo = indice_entre(anterior.as_deref(), seguinte.as_deref());
+            anterior.clone_from(&novo);
+            self.mudar(posicao, |bruto| {
+                bruto.insert("index".to_owned(), novo.map_or(Value::Null, Value::String));
+            });
+        }
+        self.cena.revisao += 1;
+        Ok(())
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // Setas presas e rótulos
+    // -----------------------------------------------------------------------------------------
+
+    /// Se o gesto em andamento mudou o lugar, o tamanho, o caminho ou as ligações de `id`.
+    fn alterado(&self, id: &str) -> bool {
+        let Some(&n) = self.aberto.anotados.get(id) else {
+            return false;
+        };
+        let Some(antes) = &self.aberto.elementos[n].antes else {
+            return true;
+        };
+        let Some(agora) = self.cena.elemento(id) else {
+            return true;
+        };
+        let antigo = &antes.geo;
+        !mesmo_lugar(antigo, &agora.geo)
+            || antigo.ligacao_inicio != agora.geo.ligacao_inicio
+            || antigo.ligacao_fim != agora.geo.ligacao_fim
+    }
+
+    /// Depois de mexer nas formas ou linhas `ids`: as setas presas nelas refazem as pontas presas
+    /// (por `focus` e `gap`) e os rótulos voltam para o meio do caminho. Só conta o que o gesto
+    /// mudou de fato: ir e voltar não mexe em seta nenhuma. A de cotovelo refaz o caminho reto.
+    pub fn acompanhar(&mut self, ids: &[&str]) -> Result<(), ErroEscrita> {
+        let filhos = self.filhos_de_moldura(ids);
+        let pedidos: HashSet<&str> = ids
+            .iter()
+            .copied()
+            .chain(filhos.iter().map(String::as_str))
+            .filter(|id| self.alterado(id))
+            .collect();
+        let alvos: Vec<usize> = self
+            .cena
+            .elementos
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| {
+                let g = &e.geo;
+                !g.apagado
+                    && matches!(g.tipo, Tipo::Linha | Tipo::Seta)
+                    && (pedidos.contains(e.id.as_str())
+                        || [&g.ligacao_inicio, &g.ligacao_fim]
+                            .into_iter()
+                            .flatten()
+                            .any(|l| pedidos.contains(l.elemento_id.as_str())))
+            })
+            .map(|(posicao, _)| posicao)
+            .collect();
+        for posicao in alvos {
+            self.ajustar_pontas(posicao);
+            self.centrar_rotulo(posicao);
+        }
+        Ok(())
+    }
+
+    /// A forma em que a ponta está presa, se ela ainda existe.
+    fn presa(&self, ligacao: &Option<Ligacao>) -> Option<(Ligacao, Geometria)> {
+        let ligacao = ligacao.as_ref()?;
+        let forma = self.cena.elemento(&ligacao.elemento_id)?;
+        (!forma.geo.apagado && ligacoes::ligavel(&forma.geo.tipo))
+            .then(|| (ligacao.clone(), forma.geo.clone()))
+    }
+
+    /// A geometria de antes do gesto em andamento (`None`: o elemento nasceu nele).
+    fn antes_de(&self, id: &str) -> Option<&Geometria> {
+        match self.aberto.anotados.get(id) {
+            Some(&n) => self.aberto.elementos[n].antes.as_ref().map(|a| &a.geo),
+            None => self.cena.elemento(id).map(|e| &e.geo),
+        }
+    }
+
+    /// Para onde saem as pontas de uma seta de cotovelo e as caixas das formas presas.
+    fn cotovelo(&self, g: &Geometria, s: Ponto, e: Ponto) -> ligacoes::Cotovelo {
+        let pontos = desenho::pontos_absolutos(g);
+        let n = pontos.len();
+        let ponta = |ligacao: &Option<Ligacao>, p: Ponto, vizinho: Ponto, outra: Ponto| {
+            let reto = ligacoes::rumo([vizinho[0] - p[0], vizinho[1] - p[1]]);
+            let Some((l, forma)) = self.presa(ligacao) else {
+                return (reto, None);
+            };
+            let caixa = ligacoes::caixa(&forma);
+            let folga = l.gap.unwrap_or(5.0).clamp(0.0, 32.0);
+            let saida = ligacoes::lado_de(caixa, p)
+                .unwrap_or_else(|| ligacoes::ancora(&forma, &l, outra, folga).1);
+            (saida, Some(caixa))
+        };
+        let (saida, de) = ponta(&g.ligacao_inicio, s, pontos[1], e);
+        let (chegada, ate) = ponta(&g.ligacao_fim, e, pontos[n - 2], s);
+        ligacoes::Cotovelo {
+            inicio: s,
+            saida,
+            de,
+            fim: e,
+            chegada,
+            ate,
+        }
+    }
+
+    /// Refaz o caminho de uma seta de cotovelo cuja forma presa mudou em relação a ela. A ponta
+    /// que não mudou fica onde está; com trechos fixados pela pessoa, só as pontas se ajeitam.
+    fn ajustar_cotovelo(&mut self, posicao: usize) {
+        let elemento = &self.cena.elementos[posicao];
+        let (id, g) = (elemento.id.clone(), elemento.geo.clone());
+        let n = g.pontos.len();
+        if n < 2 {
+            return;
+        }
+        let mut pontos = desenho::pontos_absolutos(&g);
+        let (inicio, fim) = (self.presa(&g.ligacao_inicio), self.presa(&g.ligacao_fim));
+        let mudou = |ponta: &Option<(Ligacao, Geometria)>, no_inicio: bool| {
+            let Some((ligacao, forma)) = ponta else {
+                return false;
+            };
+            let (Some(seta), Some(antiga)) =
+                (self.antes_de(&id), self.antes_de(&ligacao.elemento_id))
+            else {
+                return true;
+            };
+            let era = if no_inicio {
+                &seta.ligacao_inicio
+            } else {
+                &seta.ligacao_fim
+            };
+            let lugar = |s: &Geometria, f: &Geometria| {
+                [f.x - s.x, f.y - s.y, f.largura, f.altura, f.angulo]
+            };
+            era.as_ref() != Some(ligacao)
+                || lugar(seta, antiga)
+                    .iter()
+                    .zip(lugar(&g, forma))
+                    .any(|(a, b)| (a - b).abs() > 0.011)
+        };
+        let (mudou_inicio, mudou_fim) = (mudou(&inicio, true), mudou(&fim, false));
+        if !mudou_inicio && !mudou_fim {
+            return;
+        }
+        let meio = |ponta: &Option<(Ligacao, Geometria)>, ou: Ponto| {
+            ponta
+                .as_ref()
+                .map_or(ou, |(_, f)| [f.x + f.largura / 2.0, f.y + f.altura / 2.0])
+        };
+        let nova = |ponta: &Option<(Ligacao, Geometria)>, outro: Ponto| {
+            ponta.as_ref().map(|(l, f)| {
+                let folga = l.gap.unwrap_or(5.0).clamp(0.0, 32.0);
+                ligacoes::ancora(f, l, outro, folga)
+            })
+        };
+        let novo_inicio = nova(&inicio, meio(&fim, pontos[n - 1])).filter(|_| mudou_inicio);
+        let novo_fim = nova(&fim, meio(&inicio, pontos[0])).filter(|_| mudou_fim);
+        let s = novo_inicio.map_or(pontos[0], |(s, _)| s);
+        let e = novo_fim.map_or(pontos[n - 1], |(e, _)| e);
+        let mut cotovelo = self.cotovelo(&g, s, e);
+        // Uma ponta refeita sai pelo lado que a âncora diz.
+        if let Some((_, saida)) = novo_inicio {
+            cotovelo.saida = saida;
+        }
+        if let Some((_, chegada)) = novo_fim {
+            cotovelo.chegada = chegada;
+        }
+        let fixos = self.trechos_fixos(posicao);
+        let indices = if fixos.is_empty() {
+            pontos = ligacoes::rota_livre(&cotovelo);
+            Vec::new()
+        } else {
+            // Os trechos das pontas continuam retos: o vizinho acompanha a ponta.
+            for (ponta, vizinho, novo) in [(0, 1, s), (n - 1, n - 2, e)] {
+                let eixo = usize::from(ligacoes::deitado(pontos[ponta], pontos[vizinho]));
+                pontos[vizinho][eixo] = novo[eixo];
+                pontos[ponta] = novo;
+            }
+            let (ajeitados, indices) = ligacoes::ajeitar(&cotovelo, pontos, fixos);
+            pontos = ajeitados;
+            indices
+        };
+        if pontos.len() < 2 {
+            return;
+        }
+        self.escrever_pontos(posicao, &pontos);
+        self.gravar_fixos(posicao, &indices);
+    }
+
+    /// Os trechos que a pessoa fixou numa seta de cotovelo, pelo número do ponto em que acabam.
+    fn ler_fixos(&self, posicao: usize) -> Vec<usize> {
+        let n = self.cena.elementos[posicao].geo.pontos.len();
+        self.cena.elementos[posicao]
+            .bruto
+            .get("fixedSegments")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|t| t.get("index").and_then(Value::as_u64))
+            .map(|i| i as usize)
+            // O primeiro e o último trecho nunca são fixos.
+            .filter(|&i| i >= 2 && i + 1 < n)
+            .collect()
+    }
+
+    /// Os trechos fixados, pelas pontas de cada um.
+    fn trechos_fixos(&self, posicao: usize) -> Vec<ligacoes::Trecho> {
+        let pontos = desenho::pontos_absolutos(&self.cena.elementos[posicao].geo);
+        self.ler_fixos(posicao)
+            .into_iter()
+            .map(|i| (pontos[i - 1], pontos[i]))
+            .collect()
+    }
+
+    /// Escreve `fixedSegments` com as posições atuais dos pontos.
+    fn gravar_fixos(&mut self, posicao: usize, indices: &[usize]) {
+        let pontos = &self.cena.elementos[posicao].geo.pontos;
+        let par = |p: (f64, f64)| Value::Array(vec![numero_json(p.0), numero_json(p.1)]);
+        let mut indices: Vec<usize> = indices
+            .iter()
+            .copied()
+            .filter(|&i| i >= 2 && i + 1 < pontos.len())
+            .collect();
+        indices.sort_unstable();
+        indices.dedup();
+        let lista: Vec<Value> = indices
+            .iter()
+            .map(|&i| json!({"index": i, "start": par(pontos[i - 1]), "end": par(pontos[i])}))
+            .collect();
+        let valor = if lista.is_empty() {
+            Value::Null
+        } else {
+            Value::Array(lista)
+        };
+        let atual = self.cena.elementos[posicao].bruto.get("fixedSegments");
+        // Sem nada fixado antes nem agora, a chave fica como estava.
+        let vazio = |v: &Value| v.is_null() || v.as_array().is_some_and(Vec::is_empty);
+        let atual = atual.unwrap_or(&Value::Null);
+        if atual != &valor && !(vazio(atual) && vazio(&valor)) {
+            self.mudar(posicao, |bruto| {
+                bruto.insert("fixedSegments".to_owned(), valor);
+            });
+        }
+    }
+
+    /// Leva o trecho que acaba no ponto `indice` de uma seta de cotovelo até `valor` (o `y` de um
+    /// trecho deitado, o `x` de um em pé) e o deixa fixado. As pontas não saem do lugar.
+    pub fn mover_trecho(&mut self, id: &str, indice: usize, valor: f64) -> Result<(), ErroEscrita> {
+        let posicao = self.posicao(id)?;
+        let g = &self.cena.elementos[posicao].geo;
+        if !matches!(g.tipo, Tipo::Linha | Tipo::Seta) || !g.cotovelo {
+            return Err(ErroEscrita::ValorInvalido("sem trechos editáveis"));
+        }
+        if !valor.is_finite() || indice == 0 || indice >= g.pontos.len() {
+            return Err(ErroEscrita::ValorInvalido("trecho"));
+        }
+        let mut pontos = desenho::pontos_absolutos(g);
+        let eixo = usize::from(ligacoes::deitado(pontos[indice - 1], pontos[indice]));
+        if (pontos[indice][eixo] - valor).abs() < 0.011 {
+            return Ok(());
+        }
+        let mut fixos: Vec<ligacoes::Trecho> = self
+            .ler_fixos(posicao)
+            .into_iter()
+            .filter(|&i| i != indice)
+            .map(|i| (pontos[i - 1], pontos[i]))
+            .collect();
+        let n = pontos.len();
+        let cotovelo = self.cotovelo(g, pontos[0], pontos[n - 1]);
+        // Onde acaba o pedaço reto que continua saindo da forma quando se leva o trecho da ponta.
+        let toco = |ponta: Ponto, vizinho: Ponto| {
+            let (dx, dy) = (vizinho[0] - ponta[0], vizinho[1] - ponta[1]);
+            let tamanho = dx.hypot(dy);
+            let anda = (tamanho / 2.0).clamp(8.0, 30.0) / tamanho.max(1e-9);
+            [ponta[0] + dx * anda, ponta[1] + dy * anda]
+        };
+        let mut i = indice;
+        // Na ponta, o toco fica; o trecho levado começa depois dele, ligado por um atravessado.
+        if indice == n - 1 {
+            let q = toco(pontos[n - 1], pontos[n - 2]);
+            pontos.splice(n - 1..n - 1, [q, q]);
+        }
+        if indice == 1 {
+            let q = toco(pontos[0], pontos[1]);
+            pontos.splice(1..1, [q, q]);
+            i += 2;
+        }
+        pontos[i - 1][eixo] = valor;
+        pontos[i][eixo] = valor;
+        fixos.push((pontos[i - 1], pontos[i]));
+        let (pontos, indices) = ligacoes::ajeitar(&cotovelo, pontos, fixos);
+        if pontos.len() < 2 {
+            return Ok(());
+        }
+        self.escrever_pontos(posicao, &pontos);
+        self.gravar_fixos(posicao, &indices);
+        self.centrar_rotulo(posicao);
+        Ok(())
+    }
+
+    fn ajustar_pontas(&mut self, posicao: usize) {
+        let g = self.cena.elementos[posicao].geo.clone();
+        if g.cotovelo {
+            self.ajustar_cotovelo(posicao);
+            return;
+        }
+        if g.pontos.len() < 2 {
+            return;
+        }
+        let (inicio, fim) = (self.presa(&g.ligacao_inicio), self.presa(&g.ligacao_fim));
+        if inicio.is_none() && fim.is_none() {
+            return;
+        }
+        let mut pontos = desenho::pontos_absolutos(&g);
+        let n = pontos.len();
+        let (segundo, penultimo) = (pontos[1], pontos[n - 2]);
+        let centro = |f: &Geometria| [f.x + f.largura / 2.0, f.y + f.altura / 2.0];
+        // Numa seta de dois pontos, cada ponta olha para o alvo da outra.
+        let foco_inicio = inicio.as_ref().map(|(l, f)| {
+            let de_la = match &fim {
+                Some((_, outra)) if n == 2 => centro(outra),
+                _ => segundo,
+            };
+            ligacoes::foco(f, l, de_la)
+        });
+        let foco_fim = fim.as_ref().map(|(l, f)| {
+            let de_la = match &inicio {
+                Some((_, outra)) if n == 2 => centro(outra),
+                _ => penultimo,
+            };
+            ligacoes::foco(f, l, de_la)
+        });
+        let ponta = |l: &Ligacao, f: &Geometria, de: Ponto, alvo: Ponto| {
+            if l.modo.as_deref() == Some("inside") {
+                return alvo;
+            }
+            ligacoes::entrada(f, de, alvo, l.gap.unwrap_or(1.0)).unwrap_or(alvo)
+        };
+        if let Some((l, f)) = &inicio
+            && let Some(alvo) = foco_inicio
+        {
+            let de = foco_fim.filter(|_| n == 2).unwrap_or(segundo);
+            pontos[0] = ponta(l, f, de, alvo);
+        }
+        if let Some((l, f)) = &fim
+            && let Some(alvo) = foco_fim
+        {
+            let de = foco_inicio.filter(|_| n == 2).unwrap_or(penultimo);
+            pontos[n - 1] = ponta(l, f, de, alvo);
+        }
+        self.escrever_pontos(posicao, &pontos);
+    }
+
+    /// Grava os pontos (em coordenadas do desenho) de uma linha ou seta, sem ângulo: os pontos já
+    /// saem girados. Não muda nada se o caminho é o mesmo.
+    fn escrever_pontos(&mut self, posicao: usize, pontos: &[Ponto]) {
+        let g = self.cena.elementos[posicao].geo.clone();
+        let origem = [duas_casas(pontos[0][0]), duas_casas(pontos[0][1])];
+        let relativos: Vec<Ponto> = pontos
+            .iter()
+            .map(|p| [duas_casas(p[0] - origem[0]), duas_casas(p[1] - origem[1])])
+            .collect();
+        let perto = |a: f64, b: f64| (a - b).abs() < 0.011;
+        let igual = perto(g.x, origem[0])
+            && perto(g.y, origem[1])
+            && g.angulo == 0.0
+            && g.pontos.len() == relativos.len()
+            && g.pontos
+                .iter()
+                .zip(&relativos)
+                .all(|(a, b)| perto(a.0, b[0]) && perto(a.1, b[1]));
+        if igual {
+            return;
+        }
+        let faixa = |eixo: usize| {
+            let (mut menor, mut maior) = (0.0f64, 0.0f64);
+            for p in &relativos {
+                menor = menor.min(p[eixo]);
+                maior = maior.max(p[eixo]);
+            }
+            duas_casas(maior - menor)
+        };
+        let (largura, altura) = (faixa(0), faixa(1));
+        let lista: Vec<Value> = relativos
+            .iter()
+            .map(|p| Value::Array(vec![numero_json(p[0]), numero_json(p[1])]))
+            .collect();
+        self.mudar(posicao, |bruto| {
+            for (chave, valor) in [
+                ("x", origem[0]),
+                ("y", origem[1]),
+                ("width", largura),
+                ("height", altura),
+                ("angle", 0.0),
+            ] {
+                bruto.insert(chave.to_owned(), numero_json(valor));
+            }
+            bruto.insert("points".to_owned(), Value::Array(lista));
+        });
+    }
+
+    /// Troca o caminho de uma linha ou seta (em coordenadas do desenho). Não mexe nas ligações.
+    pub fn definir_pontos(&mut self, id: &str, pontos: &[Ponto]) -> Result<(), ErroEscrita> {
+        let posicao = self.posicao(id)?;
+        let g = &self.cena.elementos[posicao].geo;
+        if !matches!(g.tipo, Tipo::Linha | Tipo::Seta) || g.cotovelo {
+            return Err(ErroEscrita::ValorInvalido("sem pontos editáveis"));
+        }
+        if pontos.len() < 2 || pontos.iter().flatten().any(|v| !v.is_finite()) {
+            return Err(ErroEscrita::ValorInvalido("pontos"));
+        }
+        self.escrever_pontos(posicao, pontos);
+        Ok(())
+    }
+
+    /// Prende uma ponta da seta em `forma`, ou a solta (`None`). Se já está presa nela, fica
+    /// como está.
+    pub fn ligar_ponta(
+        &mut self,
+        seta: &str,
+        no_inicio: bool,
+        forma: Option<&str>,
+    ) -> Result<(), ErroEscrita> {
+        let posicao = self.posicao(seta)?;
+        let g = &self.cena.elementos[posicao].geo;
+        let presa = |l: &Option<Ligacao>| l.as_ref().map(|l| l.elemento_id.clone());
+        let (inicio, fim) = (presa(&g.ligacao_inicio), presa(&g.ligacao_fim));
+        let (atual, outra) = if no_inicio {
+            (inicio, fim)
+        } else {
+            (fim, inicio)
+        };
+        if atual.as_deref() == forma {
+            return Ok(());
+        }
+        if let Some(antiga) = atual {
+            let chave = if no_inicio {
+                "startBinding"
+            } else {
+                "endBinding"
+            };
+            self.mudar(posicao, |bruto| {
+                bruto.insert(chave.to_owned(), Value::Null);
+            });
+            if outra.as_ref() != Some(&antiga) {
+                self.despregar(&antiga, seta);
+            }
+        }
+        match forma {
+            Some(forma) => self.ligar_seta(seta, no_inicio, forma),
+            None => Ok(()),
+        }
+    }
+
+    /// Põe um link num elemento, como o menu faz: um `[[...]]` precisa do id de 8 caracteres
+    /// para entrar em `## Element Links`, então o elemento ganha um. Devolve o id que ficou.
+    pub fn dar_link(&mut self, id: &str, link: &str) -> Result<String, ErroEscrita> {
+        let id = if link.contains("[[") && id.chars().count() != 8 {
+            self.renomear(id)?
+        } else {
+            id.to_owned()
+        };
+        self.definir_link(&id, Some(link))?;
+        Ok(id)
+    }
+
+    /// Troca o id de um elemento, com todas as referências a ele. Para o arquivo, o antigo é
+    /// apagado e um igual nasce no lugar.
+    fn renomear(&mut self, id: &str) -> Result<String, ErroEscrita> {
+        let posicao = self.posicao(id)?;
+        let novo = self.id_novo(8);
+        for outra in 0..self.cena.elementos.len() {
+            if outra == posicao {
+                continue;
+            }
+            let mut bruto = self.cena.elementos[outra].bruto.clone();
+            if trocar_referencias(&mut bruto, id, &novo) {
+                self.mudar(outra, |atual| *atual = bruto);
+            }
+        }
+        self.anotar(posicao);
+        self.removidos.insert(id.to_owned());
+        let elemento = &mut self.cena.elementos[posicao];
+        elemento.id.clone_from(&novo);
+        elemento
+            .bruto
+            .insert("id".to_owned(), Value::String(novo.clone()));
+        elemento.reler_geometria();
+        if let Some(texto) = self.cena.textos_md.remove(id) {
+            self.cena.textos_md.insert(novo.clone(), texto);
+        }
+        if let Some(link) = self.cena.links_md.remove(id) {
+            self.cena.links_md.insert(novo.clone(), link);
+        }
+        self.aberto
+            .anotados
+            .insert(novo.clone(), self.aberto.elementos.len());
+        self.aberto.elementos.push(Mudanca {
+            id: novo.clone(),
+            antes: None,
+            depois: None,
+        });
+        self.reindexar();
+        self.cena.revisao += 1;
+        Ok(novo)
+    }
+
+    /// O rótulo de uma linha ou seta fica no meio do caminho, sem girar.
+    fn centrar_rotulo(&mut self, posicao: usize) {
+        let linha = &self.cena.elementos[posicao];
+        let Some(meio) = ligacoes::meio(&desenho::pontos_absolutos(&linha.geo)) else {
+            return;
+        };
+        let id = linha.id.clone();
+        let rotulos: Vec<(usize, f64, f64)> = self
+            .cena
+            .elementos
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| {
+                !t.geo.apagado
+                    && t.geo.tipo == Tipo::Texto
+                    && t.geo.container.as_deref() == Some(id.as_str())
+            })
+            .filter_map(|(p, t)| {
+                let x = duas_casas(meio[0] - t.geo.largura / 2.0);
+                let y = duas_casas(meio[1] - t.geo.altura / 2.0);
+                let mudou = (t.geo.x - x).abs() >= 0.011
+                    || (t.geo.y - y).abs() >= 0.011
+                    || t.geo.angulo != 0.0;
+                mudou.then_some((p, x, y))
+            })
+            .collect();
+        for (p, x, y) in rotulos {
+            self.mudar(p, |bruto| {
+                for (chave, valor) in [("x", x), ("y", y), ("angle", 0.0)] {
+                    bruto.insert(chave.to_owned(), numero_json(valor));
+                }
+            });
+        }
+    }
+
+    /// Prende uma ponta da seta numa forma, na forma de ligação que o arquivo já usa.
+    pub fn ligar_seta(
+        &mut self,
+        seta: &str,
+        no_inicio: bool,
+        forma: &str,
+    ) -> Result<(), ErroEscrita> {
+        let posicao = self.posicao(seta)?;
+        let alvo = self.posicao(forma)?;
+        if self.cena.elementos[posicao].geo.tipo != Tipo::Seta {
+            return Err(ErroEscrita::ValorInvalido("só uma seta se prende"));
+        }
+        if !ligacoes::ligavel(&self.cena.elementos[alvo].geo.tipo) {
+            return Err(ErroEscrita::ValorInvalido("a seta não se prende nisso"));
+        }
+        let forma_nova = self
+            .cena
+            .elementos
+            .iter()
+            .flat_map(|e| [&e.geo.ligacao_inicio, &e.geo.ligacao_fim])
+            .flatten()
+            .any(|l| l.focus.is_none() && l.ponto_fixo.is_some());
+        let ligacao = if forma_nova {
+            json!({"elementId": forma, "fixedPoint": [0.5001, 0.5001], "mode": "orbit"})
+        } else {
+            json!({"elementId": forma, "focus": 0, "gap": 4})
+        };
+        let chave = if no_inicio {
+            "startBinding"
+        } else {
+            "endBinding"
+        };
+        self.mudar(posicao, |bruto| {
+            bruto.insert(chave.to_owned(), ligacao);
+        });
+        self.prender(alvo, seta, "arrow");
+        Ok(())
+    }
+
+    /// As linhas entre `ids` que se moveram soltam as pontas presas em quem ficou parado.
+    pub fn soltar_pontas(&mut self, ids: &[&str]) -> Result<(), ErroEscrita> {
+        let filhos = self.filhos_de_moldura(ids);
+        let pedidos: HashSet<&str> = ids
+            .iter()
+            .copied()
+            .chain(filhos.iter().map(String::as_str))
+            .collect();
+        for &id in ids {
+            let posicao = self.posicao(id)?;
+            // Só a seta que andou se solta.
+            if !self.alterado(id) {
+                continue;
+            }
+            let g = &self.cena.elementos[posicao].geo;
+            if !matches!(g.tipo, Tipo::Linha | Tipo::Seta) {
+                continue;
+            }
+            let pontas = [
+                ("startBinding", &g.ligacao_inicio),
+                ("endBinding", &g.ligacao_fim),
+            ];
+            let soltas: Vec<(&str, String)> = pontas
+                .iter()
+                .filter_map(|&(chave, ligacao)| {
+                    let forma = &ligacao.as_ref()?.elemento_id;
+                    (!pedidos.contains(forma.as_str())).then(|| (chave, forma.clone()))
+                })
+                .collect();
+            let ficam: Vec<String> = pontas
+                .iter()
+                .filter_map(|&(_, ligacao)| {
+                    let forma = &ligacao.as_ref()?.elemento_id;
+                    pedidos.contains(forma.as_str()).then(|| forma.clone())
+                })
+                .collect();
+            for (chave, forma) in soltas {
+                self.mudar(posicao, |bruto| {
+                    bruto.insert(chave.to_owned(), Value::Null);
+                });
+                if !ficam.contains(&forma) {
+                    self.despregar(&forma, id);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Acrescenta `{id, type}` ao `boundElements` do elemento.
+    fn prender(&mut self, posicao: usize, id: &str, tipo: &str) {
+        let ja = self.cena.elementos[posicao]
+            .bruto
+            .get("boundElements")
+            .and_then(Value::as_array)
+            .is_some_and(|lista| lista.iter().any(|item| item["id"] == id));
+        if ja {
+            return;
+        }
+        let item = json!({"id": id, "type": tipo});
+        self.mudar(posicao, |bruto| match bruto.get_mut("boundElements") {
+            Some(Value::Array(lista)) => lista.push(item),
+            _ => {
+                bruto.insert("boundElements".to_owned(), Value::Array(vec![item]));
+            }
+        });
+    }
+
+    fn despregar(&mut self, forma: &str, id: &str) {
+        let Ok(posicao) = self.posicao(forma) else {
+            return;
+        };
+        let preso = self.cena.elementos[posicao]
+            .bruto
+            .get("boundElements")
+            .and_then(Value::as_array)
+            .is_some_and(|lista| lista.iter().any(|item| item["id"] == id));
+        if preso {
+            self.mudar(posicao, |bruto| {
+                if let Some(Value::Array(lista)) = bruto.get_mut("boundElements") {
+                    lista.retain(|item| item["id"] != id);
+                }
+            });
+        }
+    }
+
+    /// Cria o texto preso numa forma ou o rótulo de uma linha, centrado. Devolve o id do texto.
+    pub fn inserir_texto_em(
+        &mut self,
+        forma: &str,
+        cru: &str,
+        medido: &TextoMedido,
+    ) -> Result<String, ErroEscrita> {
+        let posicao = self.posicao(forma)?;
+        let g = self.cena.elementos[posicao].geo.clone();
+        let linha = matches!(g.tipo, Tipo::Linha | Tipo::Seta);
+        let centro = if linha {
+            ligacoes::meio(&desenho::pontos_absolutos(&g)).unwrap_or([g.x, g.y])
+        } else {
+            [g.x + g.largura / 2.0, g.y + g.altura / 2.0]
+        };
+        let cor = if g.traco.is_empty() || g.traco == "transparent" {
+            "#1e1e1e"
+        } else {
+            g.traco.as_str()
+        };
+        let Value::Object(dados) = json!({
+            "type": "text",
+            "x": numero_json(duas_casas(centro[0] - medido.largura / 2.0)),
+            "y": numero_json(duas_casas(centro[1] - medido.altura / 2.0)),
+            "width": numero_json(duas_casas(medido.largura)),
+            "height": numero_json(duas_casas(medido.altura)),
+            "angle": numero_json(if linha { 0.0 } else { g.angulo }),
+            "strokeColor": cor,
+            "groupIds": g.grupos,
+            "frameId": g.moldura,
+            "text": cru,
+            "textAlign": "center",
+            "verticalAlign": "middle",
+            "containerId": forma,
+        }) else {
+            return Err(ErroEscrita::ValorInvalido("texto"));
+        };
+        let id = self.inserir(dados)?;
+        let novo = self.posicao(&id)?;
+        let quebrado = medido.quebrado.clone();
+        self.mudar(novo, |bruto| {
+            bruto.insert("text".to_owned(), Value::String(quebrado));
+        });
+        self.prender(posicao, &id, "text");
+        Ok(id)
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // Grupos e estilo
+    // -----------------------------------------------------------------------------------------
+
+    /// Junta os elementos (e o texto preso neles) num grupo novo, por fora dos que já têm.
+    pub fn agrupar(&mut self, ids: &[&str]) -> Result<(), ErroEscrita> {
+        let posicoes = self.com_textos_presos(ids)?;
+        if ids.len() < 2 {
+            return Ok(());
+        }
+        let primeiro = posicoes
+            .first()
+            .and_then(|&p| self.cena.elementos[p].geo.grupos.last());
+        // Já são um grupo só.
+        if primeiro.is_some()
+            && posicoes
+                .iter()
+                .all(|&p| self.cena.elementos[p].geo.grupos.last() == primeiro)
+        {
+            return Ok(());
+        }
+        let grupo = self.id_novo(21);
+        for posicao in posicoes {
+            let grupo = Value::String(grupo.clone());
+            self.mudar(posicao, |bruto| match bruto.get_mut("groupIds") {
+                Some(Value::Array(lista)) => lista.push(grupo),
+                _ => {
+                    bruto.insert("groupIds".to_owned(), Value::Array(vec![grupo]));
+                }
+            });
+        }
+        Ok(())
+    }
+
+    /// Desfaz o grupo de fora dos elementos dados.
+    pub fn desagrupar(&mut self, ids: &[&str]) -> Result<(), ErroEscrita> {
+        let mut fora: HashSet<String> = HashSet::new();
+        for &id in ids {
+            let posicao = self.posicao(id)?;
+            fora.extend(self.cena.elementos[posicao].geo.grupos.last().cloned());
+        }
+        for posicao in 0..self.cena.elementos.len() {
+            let g = &self.cena.elementos[posicao].geo;
+            if g.apagado || !g.grupos.iter().any(|grupo| fora.contains(grupo)) {
+                continue;
+            }
+            self.mudar(posicao, |bruto| {
+                if let Some(Value::Array(lista)) = bruto.get_mut("groupIds") {
+                    lista.retain(|grupo| grupo.as_str().is_none_or(|g| !fora.contains(g)));
+                }
+            });
+        }
+        Ok(())
+    }
+
+    /// Troca uma chave de estilo. A cor do traço e a opacidade valem também para o texto preso.
+    pub fn definir_estilo(
+        &mut self,
+        ids: &[&str],
+        chave: &str,
+        valor: Value,
+    ) -> Result<(), ErroEscrita> {
+        const ESTILOS: [&str; 8] = [
+            "startArrowhead",
+            "endArrowhead",
+            "strokeColor",
+            "backgroundColor",
+            "fillStyle",
+            "strokeWidth",
+            "strokeStyle",
+            "opacity",
+        ];
+        if !ESTILOS.contains(&chave) {
+            return Err(ErroEscrita::ValorInvalido("estilo"));
+        }
+        let posicoes = if matches!(chave, "strokeColor" | "opacity") {
+            self.com_textos_presos(ids)?
+        } else {
+            let mut posicoes = ids
+                .iter()
+                .map(|id| self.posicao(id))
+                .collect::<Result<Vec<usize>, _>>()?;
+            // Só linha e seta têm ponta.
+            if chave.ends_with("Arrowhead") {
+                posicoes.retain(|&p| {
+                    matches!(self.cena.elementos[p].geo.tipo, Tipo::Linha | Tipo::Seta)
+                });
+            }
+            posicoes
+        };
+        for posicao in posicoes {
+            if !ja_vale(&self.cena.elementos[posicao], chave, &valor) {
+                let valor = valor.clone();
+                self.mudar(posicao, |bruto| {
+                    bruto.insert(chave.to_owned(), valor);
+                });
+            }
+        }
+        Ok(())
+    }
+
+    /// Liga ou desliga os cantos arredondados (`roundness`), com o tipo que cada forma usa.
+    pub fn arredondar(&mut self, ids: &[&str], redondo: bool) -> Result<(), ErroEscrita> {
+        for id in ids {
+            let posicao = self.posicao(id)?;
+            let g = &self.cena.elementos[posicao].geo;
+            let tipo = match g.tipo {
+                Tipo::Retangulo | Tipo::Imagem => 3,
+                Tipo::Losango | Tipo::Linha | Tipo::Seta => 2,
+                _ => continue,
+            };
+            if g.arredondamento.is_some() == redondo {
+                continue;
+            }
+            let valor = if redondo {
+                json!({ "type": tipo })
+            } else {
+                Value::Null
+            };
+            self.mudar(posicao, |bruto| {
+                bruto.insert("roundness".to_owned(), valor);
+            });
+        }
+        Ok(())
+    }
+
+    fn ids_em_ordem(&self) -> Vec<String> {
+        self.cena.elementos.iter().map(|e| e.id.clone()).collect()
+    }
+
+    /// Põe os elementos na ordem dos ids dados (quem não está na lista vai para o fim).
+    fn ordenar(&mut self, ordem: &[String]) {
+        let lugar: HashMap<&str, usize> = ordem
+            .iter()
+            .enumerate()
+            .rev()
+            .map(|(posicao, id)| (id.as_str(), posicao))
+            .collect();
+        self.cena
+            .elementos
+            .sort_by_key(|e| lugar.get(e.id.as_str()).copied().unwrap_or(usize::MAX));
+        self.reindexar();
+    }
+
     /// Fecha o gesto: vira um passo do desfazer. `false` se nada mudou.
     pub fn concluir_passo(&mut self) -> bool {
+        self.ajustar_molduras();
         let mut passo = std::mem::take(&mut self.aberto);
         for mudanca in &mut passo.elementos {
             mudanca.depois = self.cena.por_id.get(&mudanca.id).map(|&p| self.estado(p));
@@ -508,6 +1787,12 @@ impl CenaEditavel {
             mudanca.depois = self.cena.arquivos_md.get(&mudanca.file_id).cloned();
         }
         passo.arquivos.retain(|m| m.antes != m.depois);
+        if let Some((antes, _)) = passo.ordem.take() {
+            let depois = self.ids_em_ordem();
+            if antes != depois {
+                passo.ordem = Some((antes, depois));
+            }
+        }
         if passo.vazio() {
             return false;
         }
@@ -556,13 +1841,152 @@ impl CenaEditavel {
         Ok(posicao)
     }
 
+    /// Os ids do que está dentro das molduras entre `ids` (sem repetir os pedidos).
+    fn filhos_de_moldura(&self, ids: &[&str]) -> Vec<String> {
+        let molduras: HashSet<&str> = ids
+            .iter()
+            .filter(|id| self.cena.elemento(id).is_some_and(|e| e_moldura(&e.geo)))
+            .copied()
+            .collect();
+        if molduras.is_empty() {
+            return Vec::new();
+        }
+        let pedidos: HashSet<&str> = ids.iter().copied().collect();
+        self.cena
+            .vivos()
+            .filter(|e| {
+                !e.id_temporario
+                    && !pedidos.contains(e.id.as_str())
+                    && e.geo
+                        .moldura
+                        .as_deref()
+                        .is_some_and(|m| molduras.contains(m))
+            })
+            .map(|e| e.id.clone())
+            .collect()
+    }
+
+    /// Quem o gesto moveu passa a ser da moldura que contém o seu centro, ou de nenhuma. O texto
+    /// preso segue a forma.
+    fn ajustar_molduras(&mut self) {
+        let molduras: Vec<(String, Geometria)> = self
+            .cena
+            .vivos()
+            .filter(|e| !e.id_temporario && e_moldura(&e.geo))
+            .map(|e| (e.id.clone(), e.geo.clone()))
+            .collect();
+        if molduras.is_empty() {
+            return;
+        }
+        let dentro = |g: &Geometria, ponto: Ponto| {
+            ponto[0] >= g.x
+                && ponto[0] <= g.x + g.largura
+                && ponto[1] >= g.y
+                && ponto[1] <= g.y + g.altura
+        };
+        let mut movidos: Vec<usize> = self
+            .aberto
+            .elementos
+            .iter()
+            .filter(|m| {
+                let Some(agora) = self.cena.elemento(&m.id) else {
+                    return false;
+                };
+                !agora.geo.apagado
+                    && !e_moldura(&agora.geo)
+                    && m.antes
+                        .as_ref()
+                        .is_none_or(|a| !mesmo_lugar(&a.geo, &agora.geo))
+            })
+            .filter_map(|m| self.cena.por_id.get(&m.id).copied())
+            .collect();
+        // Uma moldura que mudou de tamanho reavalia quem está nela e quem passou a caber.
+        let redimensionadas: Vec<&(String, Geometria)> = molduras
+            .iter()
+            .filter(|(id, m)| {
+                self.antes_de(id).is_some_and(|a| {
+                    (a.largura - m.largura).abs() > 0.011 || (a.altura - m.altura).abs() > 0.011
+                })
+            })
+            .collect();
+        // Os que só entraram na conta porque a moldura mudou, sem sair do lugar.
+        let mut parados: HashSet<usize> = HashSet::new();
+        if !redimensionadas.is_empty() {
+            let mudou_de_lado = |e: &&Elemento| {
+                redimensionadas.iter().any(|(id, m)| {
+                    e.geo.moldura.as_ref() == Some(id) || dentro(m, centro_de(&e.geo))
+                })
+            };
+            let formas: HashSet<&str> = self
+                .cena
+                .vivos()
+                .filter(|e| !e.id_temporario && !e_moldura(&e.geo) && e.geo.container.is_none())
+                .filter(mudou_de_lado)
+                .map(|e| e.id.as_str())
+                .collect();
+            let reavaliados: Vec<usize> = self
+                .cena
+                .vivos()
+                .filter(|e| !e.id_temporario && !e_moldura(&e.geo))
+                .filter(|e| match e.geo.container.as_deref() {
+                    Some(forma) => formas.contains(forma),
+                    None => formas.contains(e.id.as_str()),
+                })
+                .filter_map(|e| self.cena.por_id.get(&e.id).copied())
+                .collect();
+            parados.extend(reavaliados.iter().filter(|p| !movidos.contains(p)));
+            movidos.extend(reavaliados);
+            movidos.sort_unstable();
+            movidos.dedup();
+        }
+        // As formas antes dos textos presos nelas.
+        movidos.sort_by_key(|&p| self.cena.elementos[p].geo.container.is_some());
+        for posicao in movidos {
+            let g = &self.cena.elementos[posicao].geo;
+            let forma = g.container.as_deref().and_then(|c| self.cena.elemento(c));
+            let nova = match forma {
+                Some(forma) => forma.geo.moldura.clone(),
+                None => {
+                    let centro = centro_de(g);
+                    // Quem já estava e não saiu do lugar só deixa a moldura redimensionada
+                    // quando deixa de cruzá-la.
+                    let atual = g.moldura.as_ref().filter(|atual| {
+                        molduras.iter().any(|(id, m)| {
+                            id == *atual
+                                && (dentro(m, centro)
+                                    || (parados.contains(&posicao)
+                                        && redimensionadas.iter().any(|(r, _)| r == id)
+                                        && cruzam(g, m)))
+                        })
+                    });
+                    atual.cloned().or_else(|| {
+                        molduras
+                            .iter()
+                            .rev()
+                            .find(|(_, m)| dentro(m, centro))
+                            .map(|(id, _)| id.clone())
+                    })
+                }
+            };
+            if nova != g.moldura {
+                self.mudar(posicao, |bruto| {
+                    bruto.insert(
+                        "frameId".to_owned(),
+                        nova.map_or(Value::Null, Value::String),
+                    );
+                });
+            }
+        }
+    }
+
     /// As posições dos elementos pedidos e dos textos presos dentro deles. Confere todos os ids
     /// antes de qualquer mudança.
     fn com_textos_presos(&self, ids: &[&str]) -> Result<Vec<usize>, ErroEscrita> {
         let mut posicoes = Vec::with_capacity(ids.len());
+        let mut vistas = HashSet::with_capacity(ids.len());
         for id in ids {
             let posicao = self.posicao(id)?;
-            if !posicoes.contains(&posicao) {
+            if vistas.insert(posicao) {
                 posicoes.push(posicao);
             }
         }
@@ -576,7 +2000,7 @@ impl CenaEditavel {
             .iter()
             .enumerate()
             .filter(|(p, e)| {
-                !posicoes.contains(p)
+                !vistas.contains(p)
                     && !e.geo.apagado
                     && !e.id_temporario
                     && e.geo.tipo == Tipo::Texto
@@ -596,6 +2020,7 @@ impl CenaEditavel {
         Estado {
             posicao,
             bruto: elemento.bruto.clone(),
+            geo: elemento.geo.clone(),
             texto_md: self.cena.textos_md.get(&elemento.id).cloned(),
             link_md: self.cena.links_md.get(&elemento.id).cloned(),
         }
@@ -605,7 +2030,7 @@ impl CenaEditavel {
     fn anotar(&mut self, posicao: usize) {
         self.desfeitos.clear();
         let id = &self.cena.elementos[posicao].id;
-        if self.aberto.elementos.iter().any(|m| &m.id == id) {
+        if self.aberto.anotados.contains_key(id) {
             return;
         }
         let mudanca = Mudanca {
@@ -613,6 +2038,9 @@ impl CenaEditavel {
             antes: Some(self.estado(posicao)),
             depois: None,
         };
+        self.aberto
+            .anotados
+            .insert(mudanca.id.clone(), self.aberto.elementos.len());
         self.aberto.elementos.push(mudanca);
     }
 
@@ -624,18 +2052,71 @@ impl CenaEditavel {
         self.cena.revisao += 1;
     }
 
+    /// Repõe um lado do passo. Os lugares mudam de uma vez só no fim: repor um a um, refazendo o
+    /// índice, custaria o quadrado do número de elementos.
     fn aplicar(&mut self, passo: &Passo, desfazendo: bool) {
         let mut mudancas: Vec<&Mudanca> = passo.elementos.iter().collect();
         if desfazendo {
             mudancas.reverse();
         }
+        let mut tirar: HashSet<&str> = HashSet::new();
+        let mut por: Vec<(&str, &Estado)> = Vec::new();
         for mudanca in mudancas {
+            let id = mudanca.id.as_str();
             let alvo = if desfazendo {
                 &mudanca.antes
             } else {
                 &mudanca.depois
             };
-            self.repor(&mudanca.id, alvo.as_ref());
+            let Some(estado) = alvo else {
+                tirar.insert(id);
+                self.removidos.insert(id.to_owned());
+                self.cena.textos_md.remove(id);
+                self.cena.links_md.remove(id);
+                continue;
+            };
+            self.removidos.remove(id);
+            repor_entrada(&mut self.cena.textos_md, id, estado.texto_md.as_ref());
+            repor_entrada(&mut self.cena.links_md, id, estado.link_md.as_ref());
+            match self.cena.por_id.get(id) {
+                Some(&posicao) => {
+                    let elemento = &mut self.cena.elementos[posicao];
+                    elemento.bruto = estado.bruto.clone();
+                    elemento.geo = estado.geo.clone();
+                }
+                None => por.push((id, estado)),
+            }
+        }
+        if !tirar.is_empty() || !por.is_empty() {
+            if !tirar.is_empty() {
+                self.cena
+                    .elementos
+                    .retain(|e| !tirar.contains(e.id.as_str()));
+            }
+            if !por.is_empty() {
+                por.sort_by_key(|(_, estado)| estado.posicao);
+                let antigos = std::mem::take(&mut self.cena.elementos);
+                let mut novos = Vec::with_capacity(antigos.len() + por.len());
+                let mut antigos = antigos.into_iter();
+                for (id, estado) in por {
+                    while novos.len() < estado.posicao {
+                        let Some(elemento) = antigos.next() else {
+                            break;
+                        };
+                        novos.push(elemento);
+                    }
+                    novos.push(Elemento {
+                        id: id.to_owned(),
+                        id_temporario: false,
+                        bruto: estado.bruto.clone(),
+                        geo: estado.geo.clone(),
+                        versao_lida: 0,
+                    });
+                }
+                novos.extend(antigos);
+                self.cena.elementos = novos;
+            }
+            self.reindexar();
         }
         for mudanca in &passo.arquivos {
             let alvo = if desfazendo {
@@ -645,42 +2126,14 @@ impl CenaEditavel {
             };
             repor_entrada(&mut self.cena.arquivos_md, &mudanca.file_id, alvo.as_ref());
         }
-        self.cena.revisao += 1;
-    }
-
-    fn repor(&mut self, id: &str, estado: Option<&Estado>) {
-        let atual = self.cena.elementos.iter().position(|e| e.id == id);
-        let Some(estado) = estado else {
-            if let Some(posicao) = atual {
-                self.cena.elementos.remove(posicao);
+        if let Some((antes, depois)) = &passo.ordem {
+            let alvo = if desfazendo { antes } else { depois };
+            // Num gesto cancelado o "depois" ainda não foi guardado.
+            if !alvo.is_empty() {
+                self.ordenar(alvo);
             }
-            self.removidos.insert(id.to_owned());
-            self.cena.textos_md.remove(id);
-            self.cena.links_md.remove(id);
-            self.reindexar();
-            return;
-        };
-        if let Some(posicao) = atual {
-            let elemento = &mut self.cena.elementos[posicao];
-            elemento.bruto = estado.bruto.clone();
-            elemento.reler_geometria();
-        } else {
-            let posicao = estado.posicao.min(self.cena.elementos.len());
-            self.cena.elementos.insert(
-                posicao,
-                Elemento {
-                    id: id.to_owned(),
-                    id_temporario: false,
-                    bruto: estado.bruto.clone(),
-                    geo: Geometria::de_bruto(&estado.bruto),
-                    versao_lida: 0,
-                },
-            );
         }
-        self.removidos.remove(id);
-        repor_entrada(&mut self.cena.textos_md, id, estado.texto_md.as_ref());
-        repor_entrada(&mut self.cena.links_md, id, estado.link_md.as_ref());
-        self.reindexar();
+        self.cena.revisao += 1;
     }
 
     fn reindexar(&mut self) {
@@ -714,6 +2167,102 @@ impl CenaEditavel {
     }
 }
 
+/// As caixas dos dois elementos se tocam (numa linha, a dos pontos).
+fn cruzam(a: &Geometria, b: &Geometria) -> bool {
+    let caixa = |g: &Geometria| {
+        let linear = matches!(g.tipo, Tipo::Linha | Tipo::Seta | Tipo::TracoLivre);
+        if !linear || g.pontos.is_empty() {
+            return ligacoes::caixa(g);
+        }
+        desenho::pontos_absolutos(g).iter().fold(
+            [
+                f64::INFINITY,
+                f64::INFINITY,
+                f64::NEG_INFINITY,
+                f64::NEG_INFINITY,
+            ],
+            |r, p| {
+                [
+                    r[0].min(p[0]),
+                    r[1].min(p[1]),
+                    r[2].max(p[0]),
+                    r[3].max(p[1]),
+                ]
+            },
+        )
+    };
+    let (a, b) = (caixa(a), caixa(b));
+    a[0] <= b[2] && b[0] <= a[2] && a[1] <= b[3] && b[1] <= a[3]
+}
+
+fn e_moldura(g: &Geometria) -> bool {
+    matches!(g.tipo, Tipo::Moldura | Tipo::MolduraMagica)
+}
+
+/// Mesmo lugar, tamanho, giro e caminho.
+fn mesmo_lugar(a: &Geometria, b: &Geometria) -> bool {
+    let perto = |a: f64, b: f64| (a - b).abs() < 1e-6;
+    perto(a.x, b.x)
+        && perto(a.y, b.y)
+        && perto(a.largura, b.largura)
+        && perto(a.altura, b.altura)
+        && perto(a.angulo, b.angulo)
+        && a.pontos.len() == b.pontos.len()
+        && a.pontos
+            .iter()
+            .zip(&b.pontos)
+            .all(|(p, q)| perto(p.0, q.0) && perto(p.1, q.1))
+}
+
+/// O centro da caixa (numa linha, o da caixa dos pontos).
+fn centro_de(g: &Geometria) -> Ponto {
+    let linear = matches!(g.tipo, Tipo::Linha | Tipo::Seta | Tipo::TracoLivre);
+    let infinito = (f64::INFINITY, f64::NEG_INFINITY);
+    let ((x0, x1), (y0, y1)) = g
+        .pontos
+        .iter()
+        .fold((infinito, infinito), |(h, v), &(px, py)| {
+            ((h.0.min(px), h.1.max(px)), (v.0.min(py), v.1.max(py)))
+        });
+    if linear && x0.is_finite() && y0.is_finite() {
+        [g.x + (x0 + x1) / 2.0, g.y + (y0 + y1) / 2.0]
+    } else {
+        [g.x + g.largura / 2.0, g.y + g.altura / 2.0]
+    }
+}
+
+/// Um elemento a copiar: id, JSON e o texto com a marcação (se é um texto).
+type Original = (String, Map<String, Value>, Option<String>);
+
+/// Onde `bruto` aponta para `antigo`, passa a apontar para `novo`. `true` se mudou.
+fn trocar_referencias(bruto: &mut Map<String, Value>, antigo: &str, novo: &str) -> bool {
+    let mut mudou = false;
+    let mut trocar = |valor: &mut Value| {
+        if valor.as_str() == Some(antigo) {
+            *valor = Value::String(novo.to_owned());
+            mudou = true;
+        }
+    };
+    for chave in ["containerId", "frameId"] {
+        if let Some(valor) = bruto.get_mut(chave) {
+            trocar(valor);
+        }
+    }
+    for chave in ["startBinding", "endBinding"] {
+        if let Some(valor) = bruto.get_mut(chave).and_then(|l| l.get_mut("elementId")) {
+            trocar(valor);
+        }
+    }
+    if let Some(Value::Array(lista)) = bruto.get_mut("boundElements") {
+        for item in lista {
+            if let Some(valor) = item.get_mut("id") {
+                trocar(valor);
+            }
+        }
+    }
+    mudou
+}
+
 fn repor_entrada<V: Clone>(mapa: &mut HashMap<String, V>, chave: &str, valor: Option<&V>) {
     match valor {
         Some(valor) => {
@@ -732,6 +2281,11 @@ fn numero_json(valor: f64) -> Value {
     } else {
         Value::from(valor)
     }
+}
+
+/// Duas casas, como o Excalidraw grava as contas de geometria.
+fn duas_casas(valor: f64) -> f64 {
+    (valor * 100.0).round() / 100.0
 }
 
 fn somar(bruto: &mut Map<String, Value>, chave: &str, delta: f64) {
@@ -842,6 +2396,139 @@ fn completar(
     bruto
 }
 
+const BASE_62: &[u8; 62] = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+
+fn algarismo(c: u8) -> Option<usize> {
+    BASE_62.iter().position(|&a| a == c)
+}
+
+/// (parte inteira, fração) de um `index` fracionário.
+fn partes_do_indice(indice: &str) -> Option<(&str, &str)> {
+    let tamanho = match *indice.as_bytes().first()? {
+        c @ b'a'..=b'z' => usize::from(c - b'a') + 2,
+        c @ b'A'..=b'Z' => usize::from(b'Z' - c) + 2,
+        _ => return None,
+    };
+    if indice.len() < tamanho || !indice.bytes().all(|b| algarismo(b).is_some()) {
+        return None;
+    }
+    Some(indice.split_at(tamanho))
+}
+
+/// A parte inteira anterior.
+fn inteiro_antes(inteiro: &str) -> Option<String> {
+    let mut bytes = inteiro.bytes();
+    let cabeca = bytes.next()?;
+    let mut resto: Vec<u8> = bytes.collect();
+    let mut empresta = true;
+    for byte in resto.iter_mut().rev() {
+        if !empresta {
+            break;
+        }
+        match algarismo(*byte)? {
+            0 => *byte = BASE_62[61],
+            v => {
+                *byte = BASE_62[v - 1];
+                empresta = false;
+            }
+        }
+    }
+    let cabeca = match (empresta, cabeca) {
+        (false, c) => c,
+        (true, b'a') => return Some("Zz".to_owned()),
+        (true, b'A') => return None,
+        (true, c) => {
+            let anterior = c - 1;
+            if anterior < b'Z' {
+                resto.push(BASE_62[61]);
+            } else {
+                resto.pop();
+            }
+            anterior
+        }
+    };
+    Some(
+        std::iter::once(char::from(cabeca))
+            .chain(resto.into_iter().map(char::from))
+            .collect(),
+    )
+}
+
+/// Uma fração entre `a` e `b` (`None`: sem teto). Pede `a < b`.
+fn fracao_entre(a: &[u8], b: Option<&[u8]>) -> Option<Vec<u8>> {
+    if let Some(b) = b {
+        let mut comum = 0;
+        while comum < b.len() && a.get(comum).copied().unwrap_or(b'0') == b[comum] {
+            comum += 1;
+        }
+        if comum > 0 {
+            let mut saida = b[..comum].to_vec();
+            saida.extend(fracao_entre(
+                a.get(comum..).unwrap_or_default(),
+                Some(&b[comum..]),
+            )?);
+            return Some(saida);
+        }
+    }
+    let de = match a.first() {
+        Some(&c) => algarismo(c)?,
+        None => 0,
+    };
+    let ate = match b {
+        Some(b) => algarismo(*b.first()?)?,
+        None => BASE_62.len(),
+    };
+    if ate.checked_sub(de)? > 1 {
+        return Some(vec![BASE_62[(de + ate).div_ceil(2)]]);
+    }
+    if let Some(b) = b
+        && b.len() > 1
+    {
+        return Some(b[..1].to_vec());
+    }
+    let mut saida = vec![BASE_62[de]];
+    saida.extend(fracao_entre(a.get(1..).unwrap_or_default(), None)?);
+    Some(saida)
+}
+
+/// Um `index` fracionário entre dois (o `generateKeyBetween` do pacote `fractional-indexing`,
+/// que é de domínio público). `None` quando os vizinhos não permitem.
+fn indice_entre(a: Option<&str>, b: Option<&str>) -> Option<String> {
+    let juntar = |inteiro: &str, fracao: Vec<u8>| {
+        String::from_utf8(fracao)
+            .ok()
+            .map(|fracao| format!("{inteiro}{fracao}"))
+    };
+    match (a, b) {
+        (None, None) => indice_depois(None),
+        (Some(a), None) => indice_depois(Some(a)),
+        (None, Some(b)) => {
+            let (inteiro, fracao) = partes_do_indice(b)?;
+            if fracao.is_empty() {
+                inteiro_antes(inteiro)
+            } else {
+                Some(inteiro.to_owned())
+            }
+        }
+        (Some(a), Some(b)) => {
+            if a >= b {
+                return None;
+            }
+            let (ia, fa) = partes_do_indice(a)?;
+            let (ib, fb) = partes_do_indice(b)?;
+            if ia == ib {
+                return juntar(ia, fracao_entre(fa.as_bytes(), Some(fb.as_bytes()))?);
+            }
+            let proximo = indice_depois(Some(ia))?;
+            if proximo.as_str() < b {
+                Some(proximo)
+            } else {
+                juntar(ia, fracao_entre(fa.as_bytes(), None)?)
+            }
+        }
+    }
+}
+
 /// O índice fracionário (o `index` do Excalidraw, base 62) logo depois do maior que existe.
 /// `None` se o maior não está no formato: o Excalidraw conserta um índice nulo ao abrir.
 fn indice_depois(ultimo: Option<&str>) -> Option<String> {
@@ -927,6 +2614,22 @@ fn estimar(texto: &str, geo: &Geometria) -> (f64, f64) {
     (
         letras as f64 * tamanho * 0.55,
         linhas as f64 * tamanho * altura_linha,
+    )
+}
+
+// ---------------------------------------------------------------------------------------------
+// Desenho novo
+// ---------------------------------------------------------------------------------------------
+
+/// A linha de aviso que o plugin põe no começo do arquivo.
+const AVISO_DO_PLUGIN: &str = "==⚠  Switch to EXCALIDRAW VIEW in the MORE OPTIONS menu of this document. ⚠== You can decompress Drawing data with the command palette: 'Decompress current Excalidraw file'. For more info check in plugin settings under 'Saving'";
+const CENA_VAZIA: &str = "{\n\t\"type\": \"excalidraw\",\n\t\"version\": 2,\n\t\"source\": \"rustidian\",\n\t\"elements\": [],\n\t\"appState\": {\n\t\t\"theme\": \"light\",\n\t\t\"viewBackgroundColor\": \"#ffffff\",\n\t\t\"gridSize\": null\n\t},\n\t\"files\": {}\n}";
+
+/// O texto de um `.excalidraw.md` vazio, no molde da nossa amostra (bloco `compressed-json`).
+pub fn desenho_novo() -> String {
+    let bloco = em_pedacos("", &lz::comprimir_base64(CENA_VAZIA), "\n");
+    format!(
+        "---\n\nexcalidraw-plugin: parsed\ntags: [excalidraw]\n\n---\n{AVISO_DO_PLUGIN}\n\n\n# Excalidraw Data\n\n## Text Elements\n%%\n## Drawing\n```compressed-json\n{bloco}\n```\n%%"
     )
 }
 
@@ -1071,33 +2774,18 @@ fn planejar_elementos(
     let mut saida = Vec::with_capacity(cena.cena.elementos.len());
     let editados = &cena.cena.elementos;
     for (elemento, chave) in editados.iter().zip(chaves(editados)) {
-        if let Some(&posicao) = no_disco.get(&chave) {
+        let origem = no_disco.get(&chave).copied();
+        if let Some(posicao) = origem {
             usados[posicao] = true;
-            let antigo = &disco.elementos[posicao].bruto;
-            let mudou = !igual_sem_carimbo(antigo, &elemento.bruto);
-            let bruto = if mudou {
-                let mut bruto = elemento.bruto.clone();
-                carimbar(&mut bruto, versao(antigo), agora_ms, sorteio());
-                bruto
-            } else {
-                antigo.clone()
-            };
-            saida.push(Saida {
-                bruto,
-                origem: Some(posicao),
-                mudou,
-            });
-        } else if !elemento.geo.apagado {
+        } else if elemento.geo.apagado {
             // Criado e apagado antes de gravar não chega ao arquivo.
-            let mut bruto = elemento.bruto.clone();
-            let anterior = versao(&bruto).saturating_sub(1);
-            carimbar(&mut bruto, anterior, agora_ms, sorteio());
-            saida.push(Saida {
-                bruto,
-                origem: None,
-                mudou: true,
-            });
+            continue;
         }
+        saida.push(Saida {
+            bruto: elemento.bruto.clone(),
+            origem,
+            mudou: false,
+        });
     }
     // O que está no arquivo e saiu da cena pelo desfazer fica, como apagado.
     for (posicao, elemento) in disco.elementos.iter().enumerate() {
@@ -1108,10 +2796,8 @@ fn planejar_elementos(
             return Err(ErroEscrita::ArquivoMudou);
         }
         let mut bruto = elemento.bruto.clone();
-        let mudou = !elemento.geo.apagado;
-        if mudou {
+        if !elemento.geo.apagado {
             bruto.insert("isDeleted".to_owned(), Value::Bool(true));
-            carimbar(&mut bruto, versao(&elemento.bruto), agora_ms, sorteio());
         }
         let lugar = if posicao == 0 {
             0
@@ -1126,11 +2812,126 @@ fn planejar_elementos(
             Saida {
                 bruto,
                 origem: Some(posicao),
-                mudou,
+                mudou: false,
             },
         );
     }
+    let igual_ao_disco =
+        |f: &Saida, posicao: usize| igual_sem_carimbo(&disco.elementos[posicao].bruto, &f.bruto);
+    let editou = saida.len() != disco.elementos.len()
+        || saida
+            .iter()
+            .enumerate()
+            .any(|(p, f)| f.origem != Some(p) || !igual_ao_disco(f, p));
+    // Sem edição, nada se conserta: abrir e fechar não grava um byte. E um arquivo que já veio
+    // fora de ordem fica como está: o conserto é do que a edição desarrumou.
+    if editou && em_ordem(&disco.elementos) {
+        arrumar_indices(&mut saida);
+    }
+    for elemento in &mut saida {
+        let Some(posicao) = elemento.origem else {
+            let anterior = versao(&elemento.bruto).saturating_sub(1);
+            carimbar(&mut elemento.bruto, anterior, agora_ms, sorteio());
+            elemento.mudou = true;
+            continue;
+        };
+        let antigo = &disco.elementos[posicao].bruto;
+        elemento.mudou = !igual_ao_disco(elemento, posicao);
+        if elemento.mudou {
+            carimbar(&mut elemento.bruto, versao(antigo), agora_ms, sorteio());
+        } else {
+            elemento.bruto.clone_from(antigo);
+        }
+    }
     Ok(saida)
+}
+
+/// Os `index` que existem são únicos e crescentes na ordem da lista.
+fn em_ordem(elementos: &[Elemento]) -> bool {
+    elementos
+        .iter()
+        .filter_map(|e| e.bruto.get("index").and_then(Value::as_str))
+        .is_sorted_by(|a, b| a < b)
+}
+
+/// O `index` (a ordem fracionária do Excalidraw) sai único e crescente na ordem da lista, venha a
+/// cena do desfazer, das camadas, de uma cópia ou de um link. Muda o mínimo: fica a maior
+/// sequência crescente dos elementos vivos (o apagado é o que cede lugar), e o mesmo conteúdo dá
+/// sempre o mesmo resultado. Um `index` nulo fica: o Excalidraw o conserta ao abrir.
+fn arrumar_indices(saida: &mut [Saida]) {
+    fn indice(elemento: &Saida) -> Option<&str> {
+        elemento.bruto.get("index").and_then(Value::as_str)
+    }
+    let vivos: Vec<(usize, &str)> = saida
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| e.bruto.get("isDeleted").and_then(Value::as_bool) != Some(true))
+        .filter_map(|(posicao, e)| indice(e).map(|i| (posicao, i)))
+        .collect();
+    // `pontas[n]`: o fim da sequência de tamanho `n + 1` que acaba no menor `index`.
+    let mut pontas: Vec<usize> = Vec::new();
+    let mut atras: Vec<Option<usize>> = Vec::with_capacity(vivos.len());
+    for (k, (_, valor)) in vivos.iter().enumerate() {
+        let lugar = pontas.partition_point(|&p| vivos[p].1 < *valor);
+        atras.push(lugar.checked_sub(1).map(|l| pontas[l]));
+        match pontas.get_mut(lugar) {
+            Some(ponta) => *ponta = k,
+            None => pontas.push(k),
+        }
+    }
+    let mut fica = vec![false; saida.len()];
+    let mut elo = pontas.last().copied();
+    while let Some(k) = elo {
+        fica[vivos[k].0] = true;
+        elo = atras[k];
+    }
+    // O `index` do próximo que fica, depois de cada lugar.
+    let mut tetos: Vec<Option<String>> = vec![None; saida.len()];
+    let mut teto: Option<String> = None;
+    for posicao in (0..saida.len()).rev() {
+        tetos[posicao].clone_from(&teto);
+        if fica[posicao] {
+            teto = indice(&saida[posicao]).map(str::to_owned);
+        }
+    }
+    let mut anterior: Option<String> = None;
+    for posicao in 0..saida.len() {
+        let Some(atual) = indice(&saida[posicao]) else {
+            continue;
+        };
+        let teto = tetos[posicao].as_deref();
+        let cabe = anterior.as_deref().is_none_or(|a| atual > a) && teto.is_none_or(|t| atual < t);
+        if fica[posicao] || cabe {
+            anterior = Some(atual.to_owned());
+            continue;
+        }
+        let novo = teto
+            .and_then(|teto| indice_entre(anterior.as_deref(), Some(teto)))
+            .or_else(|| indice_depois(anterior.as_deref()));
+        if let Some(novo) = novo {
+            saida[posicao]
+                .bruto
+                .insert("index".to_owned(), Value::String(novo.clone()));
+            anterior = Some(novo);
+        }
+    }
+}
+
+/// Escolher o que já vale não é editar, mesmo que o arquivo não o diga por extenso (o padrão de
+/// uma chave ausente) ou o escreva de outro jeito (`2.0`, cor em maiúsculas).
+fn ja_vale(elemento: &Elemento, chave: &str, valor: &Value) -> bool {
+    if chave.ends_with("Color")
+        && let Some(cor) = valor.as_str()
+    {
+        let atual = match chave {
+            "strokeColor" => Some(elemento.geo.traco.as_str()),
+            _ => elemento.geo.fundo.as_deref(),
+        };
+        return atual.unwrap_or("transparent").eq_ignore_ascii_case(cor);
+    }
+    let mut com = elemento.bruto.clone();
+    com.insert(chave.to_owned(), valor.clone());
+    Geometria::de_bruto(&com) == Geometria::de_bruto(&elemento.bruto)
 }
 
 /// Trocas numa seção: (id, valor novo), e `None` tira a entrada.
@@ -1198,11 +2999,9 @@ fn planejar_secoes(disco: &Cena, editada: &Cena, saida: &[Saida]) -> Secoes {
         } else {
             continue;
         };
-        // Texto vazio não é listado; linha em branco no começo a seção não guarda.
-        let desejado = desejado
-            .map(|t| t.trim_start_matches('\n').to_owned())
-            .filter(|t| !t.trim().is_empty());
-        if desejado.as_deref() != md_antigo.map(|t| t.trim_start_matches('\n')) {
+        // Texto vazio não é listado.
+        let desejado = desejado.filter(|t| !t.trim().is_empty());
+        if desejado.as_ref() != md_antigo {
             secoes.textos.push((id.to_owned(), desejado));
         }
     }
@@ -1620,6 +3419,22 @@ fn anexar(corpo: &mut String, linha: &str) {
     corpo.push_str("\n\n");
 }
 
+/// Acrescenta uma entrada de texto. Com linhas soltas (sem `^id`) no fim da seção, a entrada
+/// entra antes delas: depois, seria lida junto com elas. O plugin as tolera e elas ficam.
+fn anexar_texto(corpo: &mut String, linha: &str) {
+    let fim = secoes::entradas_de_texto(corpo).last().map_or(0, |e| e.fim);
+    if corpo[fim..].trim().is_empty() {
+        return anexar(corpo, linha);
+    }
+    let mut nova = String::new();
+    if fim > 0 && !corpo[..fim].ends_with("\n\n") {
+        nova.push('\n');
+    }
+    nova.push_str(linha);
+    nova.push_str("\n\n");
+    corpo.insert_str(fim, &nova);
+}
+
 /// Troca, tira ou acrescenta só as entradas de `## Text Elements` pedidas.
 fn editar_textos(corpo: &str, trocas: &[(String, Option<String>)]) -> String {
     let mut saida = corpo.to_owned();
@@ -1628,7 +3443,7 @@ fn editar_textos(corpo: &str, trocas: &[(String, Option<String>)]) -> String {
         entradas.retain(|e| &e.id == id);
         if entradas.is_empty() {
             if let Some(cru) = cru {
-                anexar(&mut saida, &format!("{cru} ^{id}"));
+                anexar_texto(&mut saida, &format!("{} ^{id}", secoes::escapar(cru)));
             }
             continue;
         }
@@ -1636,7 +3451,9 @@ fn editar_textos(corpo: &str, trocas: &[(String, Option<String>)]) -> String {
             let antigo = &saida[entrada.cru.clone()];
             let inicio = entrada.cru.start + antigo.len() - antigo.trim_start_matches('\n').len();
             match cru {
-                Some(cru) => saida.replace_range(inicio..entrada.cru.end, cru),
+                Some(cru) => {
+                    saida.replace_range(inicio..entrada.cru.end, &secoes::escapar(cru));
+                }
                 None => saida.replace_range(inicio..entrada.fim, ""),
             }
         }
@@ -2196,7 +4013,10 @@ mod tests {
             assert!(mudados.contains(&alvo), "{nome}");
             for id in mudados {
                 let (a, d) = (bruto(&antes, &id), bruto(&depois, &id));
-                let preso = d.get("containerId").and_then(Value::as_str) == Some(alvo.as_str());
+                // O texto preso na forma e o que está na moldura andam junto.
+                let preso = ["containerId", "frameId"]
+                    .iter()
+                    .any(|chave| d.get(*chave).and_then(Value::as_str) == Some(alvo.as_str()));
                 assert!(id == alvo || preso, "{nome}: {id}");
                 assert_eq!(a.len(), d.len(), "{nome}: {id}");
                 for (chave, valor) in a {
@@ -2306,16 +4126,15 @@ mod tests {
     }
 
     #[test]
-    fn conferencia_recusa_texto_que_nao_rele_igual() {
-        // Uma linha `%%` dentro do texto cortaria a seção: melhor não gravar.
+    fn texto_que_parece_marca_grava_e_rele_igual() {
+        // Uma linha `%%` dentro do texto cortaria a seção: ela entra escapada.
         let original = amostra!("minimo-json.excalidraw.md");
         let mut cena = abrir(original);
         cena.alterar_texto("Tq7mW2xa", "antes\n%%\ndepois", None)
             .unwrap();
-        assert!(matches!(
-            tentar(original, &cena),
-            Err(ErroEscrita::Conferencia(_))
-        ));
+        let relida = reler(&gravar(original, &cena));
+        assert_eq!(relida.textos_md["Tq7mW2xa"], "antes\n%%\ndepois");
+        assert_eq!(bruto(&relida, "Tq7mW2xa")["rawText"], "antes\n%%\ndepois");
     }
 
     #[test]
@@ -2362,6 +4181,118 @@ mod tests {
         assert_eq!(bruto(&depois, LAPIS), bruto(&antes, LAPIS));
         assert_eq!(bruto(&depois, APAGADO), bruto(&antes, APAGADO));
         assert!(!depois.textos_md.contains_key(APAGADO));
+    }
+
+    #[test]
+    fn indice_fracionario_entre_dois() {
+        for (a, b) in [
+            (None, None),
+            (None, Some("a0")),
+            (None, Some("a0V")),
+            (Some("a0"), Some("a1")),
+            (Some("a0"), Some("a0V")),
+            (Some("a0V"), Some("a1")),
+            (Some("a1"), Some("a3")),
+            (Some("Zz"), Some("a0")),
+            (Some("az"), None),
+        ] {
+            let meio = indice_entre(a, b).unwrap_or_else(|| panic!("{a:?} {b:?}"));
+            assert!(a.is_none_or(|a| a < meio.as_str()), "{a:?} < {meio}");
+            assert!(b.is_none_or(|b| meio.as_str() < b), "{meio} < {b:?}");
+        }
+        assert_eq!(indice_entre(Some("a1"), Some("a1")), None);
+    }
+
+    #[test]
+    fn camadas_vao_e_voltam_com_o_desfazer() {
+        let original = amostra!("amostra-completa.excalidraw.md");
+        let mut cena = abrir(original);
+        cena.reordenar(&[CAIXA], true).unwrap();
+        assert!(cena.concluir_passo());
+        let novo = gravar(original, &cena);
+        let depois = reler(&novo);
+        let ids: Vec<&str> = depois.elementos.iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(&ids[ids.len() - 2..], [CAIXA, TEXTO_NA_CAIXA]);
+        let indices: Vec<&str> = depois
+            .elementos
+            .iter()
+            .map(|e| e.bruto["index"].as_str().unwrap())
+            .collect();
+        assert!(indices.windows(2).all(|p| p[0] < p[1]), "{indices:?}");
+        assert!(cena.desfazer());
+        let volta = reler(&gravar(&novo, &cena));
+        assert_eq!(volta.elementos[0].id, CAIXA);
+        assert_eq!(volta.elementos[0].bruto["index"], json!("a0"));
+    }
+
+    #[test]
+    fn espelhar_vira_o_fixed_point_da_ligacao() {
+        let desenho = amostra!("minimo-json.excalidraw.md")
+            .replace(r#""focus":0,"gap":1"#, r#""fixedPoint":[1,0.25],"gap":1"#);
+        let mut cena = CenaEditavel::ler(&desenho).expect("cena");
+        cena.espelhar(&["Ar9pQ0zN", "Bx81kLmZ"], true, 100.0)
+            .expect("espelhar");
+        let seta = cena.elemento("Ar9pQ0zN").expect("seta");
+        let inicio = seta.geo.ligacao_inicio.as_ref().expect("ligação");
+        assert_eq!(inicio.ponto_fixo, Some((0.0, 0.25)));
+    }
+
+    #[test]
+    fn duplicar_refaz_o_texto_preso_e_espelhar_vira_os_pontos() {
+        let original = amostra!("amostra-completa.excalidraw.md");
+        let mut cena = abrir(original);
+        let novos = cena.duplicar(&[CAIXA], 10.0, 20.0).unwrap();
+        cena.espelhar(&[LAPIS], true, 0.0).unwrap();
+        let depois = reler(&gravar(original, &cena));
+        let copia = bruto(&depois, &novos[0]);
+        assert_eq!(copia["x"], json!(50));
+        let preso = copia["boundElements"][0]["id"].as_str().unwrap();
+        assert_ne!(preso, TEXTO_NA_CAIXA);
+        assert_eq!(bruto(&depois, preso)["containerId"], json!(novos[0]));
+        assert_eq!(bruto(&depois, LAPIS)["points"][4], json!([-30.5, 18]));
+    }
+
+    #[test]
+    fn desenho_novo_abre_e_aceita_o_primeiro_elemento() {
+        let original = desenho_novo();
+        let caminho = std::path::Path::new("Desenho 2026-12-27 10h00.excalidraw.md");
+        assert!(super::super::e_desenho(caminho, &original));
+        let envelope = Envelope::ler(&original).unwrap();
+        assert_eq!(envelope.tipo, TipoBloco::Comprimido);
+        assert!(reler(&original).elementos.is_empty());
+        let mut cena = abrir(&original);
+        assert_eq!(tentar(&original, &cena).unwrap(), None);
+        cena.inserir(mapa(json!({"type": "text", "text": "Oi"})))
+            .unwrap();
+        let depois = reler(&gravar(&original, &cena));
+        assert_eq!(depois.elementos.len(), 1);
+        assert_eq!(depois.textos_md.len(), 1);
+    }
+
+    #[test]
+    fn a_seta_presa_segue_a_forma_e_solta_quando_anda_sozinha() {
+        let original = amostra!("amostra-completa.excalidraw.md");
+        let mut cena = abrir(original);
+        cena.mover(&[CAIXA], 0.0, 60.0).unwrap();
+        cena.acompanhar(&[CAIXA]).unwrap();
+        let depois = reler(&gravar(original, &cena));
+        let seta = &depois.elemento(SETA).unwrap().geo;
+        assert!((seta.x - 264.0).abs() < 0.05, "{}", seta.x);
+        assert!((seta.y - 146.49).abs() < 0.05, "{}", seta.y);
+        let fim = seta.pontos[1];
+        assert!((seta.x + fim.0 - 416.0).abs() < 0.05);
+        assert!((seta.y + fim.1 - 121.86).abs() < 0.05);
+        assert!(cena.desfazer());
+
+        cena.mover(&[SETA], 0.0, 30.0).unwrap();
+        cena.soltar_pontas(&[SETA]).unwrap();
+        let depois = reler(&gravar(original, &cena));
+        assert_eq!(bruto(&depois, SETA)["startBinding"], Value::Null);
+        assert_eq!(bruto(&depois, SETA)["endBinding"], Value::Null);
+        assert_eq!(
+            bruto(&depois, CAIXA)["boundElements"],
+            json!([{"id": TEXTO_NA_CAIXA, "type": "text"}])
+        );
     }
 
     #[test]
@@ -2426,5 +4357,51 @@ mod tests {
             assert_eq!(bruto(&depois, DESTINO)["boundElements"], json!([]));
             amostra_intacta(&novo);
         }
+    }
+
+    #[test]
+    fn o_link_de_wiki_da_um_id_curto_e_o_desfazer_devolve_o_antigo() {
+        let original = amostra!("amostra-completa.excalidraw.md");
+        let mut cena = abrir(original);
+        let novo = cena.dar_link(CAIXA, "[[Destino]]").unwrap();
+        assert_eq!(novo.chars().count(), 8);
+        assert!(cena.concluir_passo());
+        let gravado = gravar(original, &cena);
+        assert!(
+            gravado.contains(&format!("{novo}: [[Destino]]")),
+            "{gravado}"
+        );
+        let depois = reler(&gravado);
+        assert_eq!(bruto(&depois, TEXTO_NA_CAIXA)["containerId"], novo.as_str());
+        assert_eq!(
+            bruto(&depois, SETA)["startBinding"]["elementId"],
+            novo.as_str()
+        );
+        assert!(depois.elemento(CAIXA).unwrap().geo.apagado);
+
+        assert!(cena.desfazer());
+        assert!(cena.elemento(CAIXA).is_some());
+        assert!(cena.elemento(&novo).is_none());
+    }
+
+    #[test]
+    fn um_ponto_a_mais_na_seta_e_uma_copia_de_fora() {
+        let original = amostra!("amostra-completa.excalidraw.md");
+        let mut cena = abrir(original);
+        let pontos = [[264.0, 105.0], [340.0, 160.0], [416.0, 105.0]];
+        cena.definir_pontos(SETA, &pontos).unwrap();
+        cena.ligar_ponta(SETA, false, None).unwrap();
+        let depois = reler(&gravar(original, &cena));
+        let seta = &depois.elemento(SETA).unwrap().geo;
+        assert_eq!(seta.pontos, [(0.0, 0.0), (76.0, 55.0), (152.0, 0.0)]);
+        assert_eq!(seta.altura, 55.0);
+        assert_eq!(bruto(&depois, SETA)["endBinding"], Value::Null);
+        assert_eq!(bruto(&depois, DESTINO)["boundElements"], json!([]));
+
+        let fora = [bruto(&depois, CAIXA).clone()];
+        let novos = cena.inserir_copias(&fora, 10.0, 0.0).unwrap();
+        assert_eq!(novos.len(), 1);
+        assert_ne!(novos[0], CAIXA);
+        assert_eq!(cena.elemento(&novos[0]).unwrap().geo.x, 50.0);
     }
 }

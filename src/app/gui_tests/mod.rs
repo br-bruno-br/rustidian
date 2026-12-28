@@ -63,6 +63,11 @@ mod u27_renomear;
 mod u27_verif;
 mod u27b_g1;
 mod u27b_g1_verif;
+mod u27b_g4;
+mod u27b_g4_verif;
+mod u27b_g4_verif2;
+mod u27b_g4_verif3;
+mod u27b_g4_verif4;
 mod ux;
 mod videos_readme;
 

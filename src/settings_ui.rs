@@ -36,6 +36,17 @@ pub(crate) struct EditorPreferences {
     /// U27B G1: a nota que fica na frente quando o cofre abre; sem ela, volta a última sessão.
     #[serde(default)]
     pub startup_note: Option<String>,
+    /// Editar os desenhos do Excalidraw na própria aba (ligado por padrão).
+    #[serde(default = "ligado")]
+    pub excalidraw_edit: bool,
+    /// U27B G4: o minimapa dos desenhos, como a pessoa o deixou.
+    pub excalidraw_minimap: bool,
+    /// A coluna de estilo dos desenhos recolhida pela pessoa (`None`: depende da largura).
+    pub excalidraw_panel_collapsed: Option<bool>,
+}
+
+fn ligado() -> bool {
+    true
 }
 
 impl Default for EditorPreferences {
@@ -56,6 +67,9 @@ impl Default for EditorPreferences {
             quick_capture_shortcut: rustidian::quick_capture::DEFAULT_SHORTCUT.into(),
             quick_capture_destination: Default::default(),
             startup_note: None,
+            excalidraw_edit: true,
+            excalidraw_minimap: false,
+            excalidraw_panel_collapsed: None,
         }
     }
 }
@@ -147,7 +161,7 @@ impl Page {
             }
             Self::Interface => "interface zoom nível",
             Self::Editor => {
-                "editor spelling spell check corretor ortografia dicionario editing files save autosave default view source live preview inline title readable line length status mode privacy images internet web remote load edição edicao modo padrão título linha largura privacidade imagens salvar salvamento automático meta palavras dia escrita captura rápida atalho global quick capture"
+                "editor spelling spell check corretor ortografia dicionario editing files save autosave default view source live preview inline title readable line length status mode privacy images internet web remote load edição edicao modo padrão título linha largura privacidade imagens salvar salvamento automático meta palavras dia escrita captura rápida atalho global quick capture excalidraw desenho desenhos drawing"
             }
             Self::Files => {
                 "files and links automatically update move folder arquivos links atualizar automaticamente mover pasta lixeira when opening vault startup note restore session ao abrir o cofre retomar última ultima sessão sessao nota inicial"
@@ -221,6 +235,20 @@ impl NotesApp {
                 "Limita a largura máxima das linhas. Cabe menos conteúdo na tela, mas blocos longos de texto ficam mais legíveis.",
                 "settings-readable-line-length",
                 &mut self.editor_preferences.readable_line_length,
+            );
+        });
+        ui.add_space(crate::theme::space::XL);
+        ui.strong(rustidian::i18n::t("Drawings"));
+        ui.add_space(crate::theme::space::S);
+        group(ui, |ui| {
+            changed |= toggle(
+                ui,
+                rustidian::i18n::t("Edit drawings"),
+                rustidian::i18n::t(
+                    "Draw and change elements in drawing tabs. Off: drawing tabs are view only.",
+                ),
+                "settings-edit-drawings",
+                &mut self.editor_preferences.excalidraw_edit,
             );
         });
         ui.add_space(crate::theme::space::XL);

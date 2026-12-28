@@ -929,6 +929,7 @@ impl NotesApp {
                                 p.is_dir()
                                     || rustidian::assets::is_image(p)
                                     || rustidian::vault::is_text_document(p)
+                                    || rustidian::excalidraw::nome_de_desenho_puro(p)
                                     || p.extension().is_none()
                             })) =>
                     {
@@ -2300,7 +2301,8 @@ impl NotesApp {
     fn after_note_saved(&mut self) {
         // Um diálogo aberto (o do histórico, o aviso de restaurar, os de nome e de pasta) mostra o
         // erro da própria ação: o salvamento de outra nota não pode apagá-lo.
-        if !self.dialog_com_erro_aberto() {
+        // O aviso de um texto de desenho que não gravou também fica (o Ctrl+S salva logo depois).
+        if !self.dialog_com_erro_aberto() && !self.desenhos.tem_texto_pendente() {
             self.error = None;
         }
         if let Some(vault) = &self.vault {
@@ -2423,6 +2425,7 @@ impl NotesApp {
         self.settle_saves();
         self.tabs.iter().any(|tab| tab.document.dirty())
             || self.card_tabs.iter().any(|tab| tab.document.dirty())
+            || self.desenhos.tem_texto_pendente()
     }
 
     fn new_tab(&mut self) {
@@ -2575,7 +2578,106 @@ impl NotesApp {
         }
     }
 
+    /// Confirma e grava o campo de texto que ficou aberto num desenho. `todos`: também nos que
+    /// estão na tela (salvar, fechar, sair).
+    fn encerrar_desenhos(&mut self, todos: bool) {
+        let (sobras, erros) = self.desenhos.encerrar(&self.ctx, todos);
+        if let Some(erro) = erros.into_iter().last() {
+            self.error = Some(erro);
+        }
+        for sobra in sobras {
+            self.gravar_sobra(sobra);
+        }
+    }
+
+    /// Um campo de texto pendente nunca fica fora de vista: se a gravação o recusou e a aba
+    /// passou a outra coisa (um link, o explorador, o histórico, o Markdown), o desenho volta à
+    /// frente, com o campo e o aviso.
+    fn mostrar_campo_oculto(&mut self) {
+        let tabs = &self.tabs;
+        let Some(estado) = self.desenhos.retirar_campo_oculto(|aba, caminho| {
+            tabs.iter()
+                .any(|tab| tab.id() == aba && tab.is_drawing_tab() && tab.document.path == caminho)
+        }) else {
+            return;
+        };
+        let aviso = self.error.take();
+        let caminho = estado.caminho().to_owned();
+        let mut estado = Box::new(estado);
+        if !estado.quebrado() {
+            self.open_note_at(&caminho, true);
+            let aba = self
+                .tabs
+                .get_mut(self.active)
+                .filter(|tab| tab.document.path == caminho && tab.is_drawing())
+                .map(|tab| {
+                    tab.set_view(View::Read);
+                    tab.id()
+                });
+            if let Some(aba) = aba {
+                match self.desenhos.devolver(aba, *estado) {
+                    Ok(()) => {
+                        self.error = aviso;
+                        self.ctx.request_repaint();
+                        return;
+                    }
+                    Err(de_volta) => estado = de_volta,
+                }
+            }
+        }
+        // Não há onde mostrar o campo: o que foi escrito vai no aviso, para não sumir calado.
+        self.error = Some(format!(
+            "{}: {} — «{}»",
+            rustidian::i18n::t("The drawing changed and the edit was not saved"),
+            caminho.display(),
+            estado.texto_do_campo().unwrap_or_default()
+        ));
+    }
+
+    /// Grava o texto na aba que ainda tem o desenho; se nenhuma tem, direto no cofre. Nunca passa
+    /// por cima de um texto diferente daquele em que a edição foi feita.
+    fn gravar_sobra(&mut self, sobra: rustidian::excalidraw::vista::Sobra) {
+        self.settle_saves();
+        let perdido = || {
+            format!(
+                "{}: {}",
+                rustidian::i18n::t("The drawing changed and the edit was not saved"),
+                sobra.caminho.display()
+            )
+        };
+        if let Some(index) = self
+            .tabs
+            .iter()
+            .position(|tab| tab.document.path == sobra.caminho)
+        {
+            if self.tabs[index].document.text != sobra.antes {
+                self.error = Some(perdido());
+                return;
+            }
+            self.tabs[index].document.text = sobra.depois;
+            self.tabs[index].edited();
+            self.save(index);
+            return;
+        }
+        let Some(vault) = &mut self.vault else {
+            return;
+        };
+        let gravado = vault
+            .open_document(&sobra.caminho)
+            .and_then(|mut documento| {
+                if documento.text != sobra.antes {
+                    return Err(perdido());
+                }
+                documento.text = sobra.depois.clone();
+                vault.save(&mut documento)
+            });
+        if let Err(erro) = gravado {
+            self.error = Some(erro);
+        }
+    }
+
     fn save_all(&mut self) -> bool {
+        self.encerrar_desenhos(true);
         self.settle_saves();
         for index in 0..self.tabs.len() {
             if self.tabs[index].document.dirty() && !self.save(index) {
@@ -2585,9 +2687,40 @@ impl NotesApp {
         self.save_cards()
     }
 
+    /// A regra de todo caminho que fecha abas: confirma o campo de texto aberto nos desenhos e
+    /// só deixa fechar se nenhuma das abas `ids` ficou com um texto que não deu para gravar (ele
+    /// continua no campo, com o aviso).
+    fn liberar_desenhos(&mut self, ids: &[u64]) -> bool {
+        self.encerrar_desenhos(true);
+        !ids.iter().any(|&id| self.desenhos.campo_aberto(id))
+    }
+
+    fn ids_das_abas(&self, indices: &[usize]) -> Vec<u64> {
+        indices
+            .iter()
+            .filter_map(|&index| self.tabs.get(index).map(Tab::id))
+            .collect()
+    }
+
+    /// As abas que a ação pendente fecha; `None`: o que ela faz larga tudo (sair, trocar de
+    /// cofre ou de espaço de trabalho).
+    fn abas_do_pendente(&self, pending: &Pending) -> Option<Vec<u64>> {
+        let indices = match pending {
+            Pending::CloseTab(index) => vec![*index],
+            Pending::CloseOtherTabs(keep) => rustidian::tab::other_tab_indices(&self.tabs, *keep),
+            Pending::CloseTabsToRight(keep) => rustidian::tab::right_tab_indices(&self.tabs, *keep),
+            _ => return None,
+        };
+        Some(self.ids_das_abas(&indices))
+    }
+
     fn request_close_tab(&mut self, index: usize) {
         if self.tabs[index].pinned {
             self.toggle_pin(index);
+            return;
+        }
+        let id = self.tabs[index].id();
+        if !self.liberar_desenhos(&[id]) {
             return;
         }
         if self.tabs[index].document.dirty() && !self.save(index) {
@@ -2617,6 +2750,9 @@ impl NotesApp {
 
     fn request_close_other_tabs_for(&mut self, keep: u64) {
         let indices = rustidian::tab::other_tab_indices(&self.tabs, keep);
+        if !self.liberar_desenhos(&self.ids_das_abas(&indices)) {
+            return;
+        }
         if indices
             .into_iter()
             .all(|index| !self.tabs[index].document.dirty() || self.save(index))
@@ -2635,6 +2771,9 @@ impl NotesApp {
 
     fn request_close_tabs_to_right(&mut self, keep: u64) {
         let indices = rustidian::tab::right_tab_indices(&self.tabs, keep);
+        if !self.liberar_desenhos(&self.ids_das_abas(&indices)) {
+            return;
+        }
         if indices
             .into_iter()
             .all(|index| !self.tabs[index].document.dirty() || self.save(index))
@@ -2841,6 +2980,7 @@ impl NotesApp {
         let source = crate::window::take_close_source(ctx);
         self.settle_rename();
         self.open_picker.cancel();
+        self.encerrar_desenhos(true);
         let dirty = self.dirty();
         if !dirty {
             self.persist_session();
@@ -2926,7 +3066,10 @@ impl NotesApp {
                 self.show_bookmarks = false;
                 self.search_focus = true;
                 self.editor.focus = false;
-            } else if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::F))
+            } else if !self.tabs.get(self.active).is_some_and(|tab| {
+                // Com o foco no desenho, o Ctrl+F é a busca dele.
+                tab.is_drawing_tab() && self.desenhos.quer_ctrl_f(ctx, tab.id())
+            }) && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::F))
                 && self
                     .tabs
                     .get(self.active)
@@ -4057,6 +4200,7 @@ impl NotesApp {
                 ),
                 FileAction::NewNote(folder) => self.create_note_in(&folder),
                 FileAction::NewCanvas(folder) => self.create_canvas_in(&folder),
+                FileAction::NewDrawing(folder) => self.create_drawing_in(&folder),
                 FileAction::NewFolder(folder) => {
                     self.ask(Dialog::NewFolder);
                     self.dialog_path = Some(folder);
@@ -5508,6 +5652,7 @@ impl NotesApp {
                                 egui::Popup::menu(&more).show(|ui| {
                                     theme::menu_style(ui);
                                     if ui.button("Salvar · Ctrl+S").clicked() {
+                                        self.encerrar_desenhos(true);
                                         self.save(self.active);
                                         ui.close();
                                     }
@@ -5663,20 +5808,30 @@ impl NotesApp {
             }
             return;
         }
-        // O desenho do Excalidraw: só para ver, o documento vai emprestado e nada é gravado.
+        // O desenho do Excalidraw: a vista devolve o texto novo ao fim de cada gesto, e ele segue
+        // o salvar de sempre. Com a edição desligada, é só para ver.
         if tab.is_drawing_tab() {
             self.pending_anchor = None;
+            // O minimapa e a coluna recolhida moram nas preferências, e voltam com o cofre.
+            self.desenhos.minimapa = self.editor_preferences.excalidraw_minimap;
+            self.desenhos.painel_recolhido = self.editor_preferences.excalidraw_panel_collapsed;
             let outcome = self.desenhos.show(
                 ui,
                 tab.id(),
                 &tab.document.path,
                 &tab.document.text,
                 self.vault.as_ref(),
+                self.editor_preferences.excalidraw_edit,
             );
             if crate::ui_probe::enabled() {
                 for (name, rect) in &outcome.marcas {
                     crate::ui_probe::record(ui.ctx(), *name, *rect);
                 }
+            }
+            if let Some(texto) = outcome.novo_texto {
+                tab.document.text = texto;
+                tab.edited();
+                ui.ctx().request_repaint();
             }
             if let Some(error) = outcome.erro {
                 self.error = Some(error);
@@ -5689,6 +5844,14 @@ impl NotesApp {
             }
             if let Some(target) = outcome.seguir {
                 self.follow_link(&target);
+            }
+            if self.desenhos.minimapa != self.editor_preferences.excalidraw_minimap
+                || self.desenhos.painel_recolhido
+                    != self.editor_preferences.excalidraw_panel_collapsed
+            {
+                self.editor_preferences.excalidraw_minimap = self.desenhos.minimapa;
+                self.editor_preferences.excalidraw_panel_collapsed = self.desenhos.painel_recolhido;
+                self.persist_session();
             }
             return;
         }
@@ -6738,7 +6901,19 @@ impl NotesApp {
                     ui.horizontal(|ui| {
                         let save = ui.button("Salvar e continuar");
                         crate::ui_probe::record(ctx, "pending-save", save.rect);
-                        if save.clicked() {
+                        // Um texto que não grava não vai embora com o "Salvar": o diálogo sai e
+                        // o campo fica, com o aviso.
+                        let preso = save.clicked()
+                            && match self.abas_do_pendente(&pending) {
+                                Some(ids) => !self.liberar_desenhos(&ids),
+                                None => {
+                                    self.encerrar_desenhos(true);
+                                    self.desenhos.tem_texto_pendente()
+                                }
+                            };
+                        if preso {
+                            self.pending = None;
+                        } else if save.clicked() {
                             let indices: Vec<usize> = match &pending {
                                 Pending::CloseTab(index) => vec![*index],
                                 Pending::CloseOtherTabs(keep) => {
@@ -6781,6 +6956,10 @@ impl NotesApp {
                         crate::ui_probe::record(ctx, "pending-discard", discard.rect);
                         if discard.clicked() {
                             self.pending = None;
+                            if !matches!(pending, Pending::RestoreSnapshot(_)) {
+                                let largam = self.abas_do_pendente(&pending);
+                                self.desenhos.largar_campos(largam.as_deref());
+                            }
                             self.run_pending(pending.clone(), ctx);
                         }
                         let cancel = ui.button("Cancelar");
@@ -8680,6 +8859,15 @@ impl NotesApp {
             }
             "New note" => self.create_note(),
             "New canvas" => self.create_canvas_in(Path::new("")),
+            rustidian::commands::NEW_DRAWING => {
+                let pasta = self
+                    .tabs
+                    .get(self.active)
+                    .and_then(|tab| tab.document.path.parent())
+                    .map(Path::to_owned)
+                    .unwrap_or_default();
+                self.create_drawing_in(&pasta);
+            }
             "New folder" => self.ask(Dialog::NewFolder),
             "Add property" => self.ask(Dialog::AddProperty),
             "Rename or move file" => {
@@ -8732,6 +8920,7 @@ impl NotesApp {
                 self.show_bookmarks = true;
             }
             "Save note" => {
+                self.encerrar_desenhos(true);
                 self.save(self.active);
                 self.save_cards();
             }
@@ -9448,6 +9637,67 @@ impl NotesApp {
         self.ctx.request_repaint();
     }
 
+    /// "Novo desenho": um `.excalidraw.md` vazio em `folder`, sem sobrescrever nada, já aberto.
+    fn create_drawing_in(&mut self, folder: &Path) {
+        use rustidian::i18n::t;
+        let Some(vault) = &mut self.vault else {
+            self.error = Some(t("Open a vault before creating a drawing.").into());
+            return;
+        };
+        let base = format!("Desenho {}", chrono::Local::now().format("%Y-%m-%d %Hh%M"));
+        let mut created = None;
+        for number in 1..10_000u32 {
+            let name = if number == 1 {
+                format!("{base}.excalidraw.md")
+            } else {
+                format!("{base} {number}.excalidraw.md")
+            };
+            let path = folder.join(name);
+            let absolute = vault.root.join(&path);
+            if std::fs::symlink_metadata(&absolute).is_ok() {
+                continue;
+            }
+            let mut document = Document::new(path);
+            document.text = rustidian::excalidraw::desenho_novo();
+            match vault.save(&mut document) {
+                Ok(()) => {
+                    created = Some(document.path);
+                    break;
+                }
+                // Outra janela pode ter criado este nome agora: tenta o próximo.
+                Err(_) if std::fs::symlink_metadata(&absolute).is_ok() => continue,
+                Err(error) => {
+                    self.error = Some(error);
+                    return;
+                }
+            }
+        }
+        let Some(path) = created else {
+            self.error = Some(t("No free drawing name was found.").into());
+            return;
+        };
+        self.refresh_file_views();
+        self.dialog = None;
+        self.error = None;
+        self.status = format!(
+            "{}: {}",
+            t("Drawing created"),
+            rustidian::paths::display_path(&path)
+        );
+        let new_tab = !self
+            .tabs
+            .get(self.active)
+            .is_some_and(|tab| tab.document.is_blank() && !tab.pinned);
+        self.open_note_at(&path, new_tab);
+        // A aba em branco reaproveitada também abre desenhada.
+        if let Some(tab) = self.tabs.get_mut(self.active)
+            && tab.document.path == path
+        {
+            tab.open_drawing_view();
+        }
+        self.ctx.request_repaint();
+    }
+
     fn open_daily(&mut self) {
         self.open_created_note(rustidian::note_aids::Config::create_daily, false, false);
     }
@@ -9683,6 +9933,9 @@ impl eframe::App for NotesApp {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let status_before = self.status.clone();
         self.draw(ui, frame);
+        // O desenho que saiu da tela neste quadro (outra aba, outra nota) fecha o que ficou aberto.
+        self.encerrar_desenhos(false);
+        self.mostrar_campo_oculto();
         self.status_follows_scope(&status_before);
     }
 }
@@ -9891,18 +10144,24 @@ impl NotesApp {
                     if let Some(document) = self.tabs.get(self.active).map(|tab| &tab.document)
                         && self.view() != View::Graph
                     {
+                        let textos = self
+                            .tabs
+                            .get(self.active)
+                            .filter(|tab| tab.is_drawing_tab())
+                            .and_then(|tab| self.desenhos.textos(tab.id()));
+                        let contado = textos.as_deref().unwrap_or(&document.text);
                         ui.label(
                             RichText::new(format!(
                                 "{}   {}",
                                 rustidian::i18n::contagem(
                                     // Marcas de Markdown sozinhas ("-", "#", "[ ]")
                                     // não são palavras; a regra mora em `word_goal`.
-                                    crate::word_goal::contar_palavras(&document.text),
+                                    crate::word_goal::contar_palavras(contado),
                                     "palavra",
                                     "palavras"
                                 ),
                                 rustidian::i18n::contagem(
-                                    document.text.chars().count(),
+                                    contado.chars().count(),
                                     "caractere",
                                     "caracteres"
                                 )
@@ -10160,6 +10419,7 @@ impl NotesApp {
             && !self.replace.active()
             && ctx.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, Key::S))
         {
+            self.encerrar_desenhos(true);
             self.save(self.active);
             self.save_cards();
         }

@@ -183,6 +183,8 @@ pub enum Prim {
 /// Um elemento pronto para pintar.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Item {
+    /// O id do elemento.
+    pub id: String,
     pub prims: Vec<Prim>,
     pub caixa: Caixa,
     /// O link de um `embeddable`/`iframe`: clicar abre, como os links da nota.
@@ -232,7 +234,12 @@ pub fn pintar(cena: &Cena, modo: ModoTexto, escuro: bool) -> Pintura {
         let link = matches!(elemento.geo.tipo, Tipo::Embutivel | Tipo::Iframe)
             .then(|| elemento.geo.link.clone())
             .flatten();
-        itens.push(Item { prims, caixa, link });
+        itens.push(Item {
+            id: elemento.id.clone(),
+            prims,
+            caixa,
+            link,
+        });
     }
     let mut caixa: Option<Caixa> = None;
     for item in &itens {
@@ -464,6 +471,19 @@ fn prims_do_elemento(elemento: &Elemento, cena: &Cena, modo: ModoTexto) -> Vec<P
         Tipo::Linha | Tipo::Seta => linear(&mut prims, g, fundo, traco),
         Tipo::TracoLivre => livre(&mut prims, g, traco),
         Tipo::Texto => {
+            // O rótulo de uma linha ou seta tapa o traço que passa por baixo dele.
+            let rotulo = g
+                .container
+                .as_deref()
+                .and_then(|id| cena.elemento(id))
+                .is_some_and(|c| matches!(c.geo.tipo, Tipo::Linha | Tipo::Seta));
+            if rotulo {
+                let pontos = retangulo(g.x, g.y, g.largura, g.altura, 0.0);
+                prims.push(Prim::Area {
+                    pontos: girados(pontos, centro, g.angulo),
+                    cor: cor_de_fundo(cena),
+                });
+            }
             if let Some(cor) = traco {
                 texto(&mut prims, elemento, cena, modo, cor);
             }
@@ -822,7 +842,7 @@ fn suave(pontos: &[Ponto]) -> Vec<Ponto> {
 }
 
 /// Os pontos absolutos de uma linha, seta ou traço livre, já girados.
-fn pontos_absolutos(g: &Geometria) -> Vec<Ponto> {
+pub(super) fn pontos_absolutos(g: &Geometria) -> Vec<Ponto> {
     let absolutos: Vec<Ponto> = g.pontos.iter().map(|&(x, y)| [g.x + x, g.y + y]).collect();
     let Some(caixa) = Caixa::de_pontos(absolutos.iter().copied()) else {
         return absolutos;
@@ -1170,6 +1190,7 @@ fn texto(prims: &mut Vec<Prim>, elemento: &Elemento, cena: &Cena, modo: ModoText
     // O texto da seção não vem quebrado nem posicionado: quebramos e centralizamos no contêiner.
     if da_secao
         && let Some(c) = container
+        && !matches!(c.tipo, Tipo::Linha | Tipo::Seta)
         && c.largura > 10.0
     {
         linhas = quebrar(&mostrado, c.largura - 10.0, tamanho);

@@ -138,13 +138,21 @@ impl Projection {
     }
 
     fn affects(&self, path: &Path) -> bool {
-        path.file_name()
-            .is_some_and(|name| self.affected.contains(name))
+        // O desenho puro se acha sem contar maiúsculas; o resto, pelo nome exato.
+        let drawing = crate::excalidraw::nome_de_desenho_puro(path);
+        path.file_name().is_some_and(|name| {
+            self.affected.contains(name)
+                || (drawing
+                    && self.affected.iter().any(|other| {
+                        other.to_string_lossy().to_lowercase()
+                            == name.to_string_lossy().to_lowercase()
+                    }))
+        })
     }
 
     /// What `Vault::resolve_destination` is going to answer.
     fn resolve(&self, vault: &Vault, from: &Path, target: &str) -> Option<PathBuf> {
-        self.image(from, target).or_else(|| {
+        let notes = self.image(from, target).or_else(|| {
             crate::vault::resolve_note(
                 from,
                 target,
@@ -163,7 +171,8 @@ impl Projection {
                     _ => None,
                 },
             )
-        })
+        });
+        notes.or_else(|| crate::vault::resolve_drawing(from, target, self.attachments.iter()))
     }
 
     /// The image part of the answer, by the rules of `Vault::resolve_attachment`.
@@ -562,7 +571,9 @@ impl Vault {
         create_folder: bool,
     ) -> Result<Option<LinkUpdates>> {
         if crate::vault::is_ignored_path(from)
-            || !(crate::vault::is_text_document(from) || crate::assets::is_image(from))
+            || !(crate::vault::is_text_document(from)
+                || crate::assets::is_image(from)
+                || crate::excalidraw::nome_de_desenho_puro(from))
             || crate::vault::is_ignored_path(folder)
             || folder
                 .components()
@@ -680,6 +691,8 @@ impl Vault {
         let folder = self.folders.iter().any(|path| path == from);
         let attachment = self.attachments.iter().any(|path| path == from);
         let image = attachment && crate::assets::is_image(from);
+        // O `.excalidraw` puro é um anexo, como a imagem: muda de lugar como arquivo.
+        let drawing = attachment && crate::excalidraw::nome_de_desenho_puro(from);
         let kind = if folder {
             MoveKind::Folder
         } else if attachment {
@@ -696,7 +709,10 @@ impl Vault {
         {
             return Err("Mantenha a extensão do nome da imagem ao renomeá-la ou movê-la.".into());
         }
-        if attachment && !image && !crate::vault::is_text_document(to) {
+        if drawing && !crate::excalidraw::nome_de_desenho_puro(to) {
+            return Err("Mantenha a extensão .excalidraw ao renomear ou mover o desenho.".into());
+        }
+        if attachment && !image && !drawing && !crate::vault::is_text_document(to) {
             return Err(
                 "Mantenha uma extensão de texto no nome ao renomear um arquivo de texto.".into(),
             );
@@ -1037,7 +1053,7 @@ impl Vault {
                 && (metadata.len() != plan.metadata.len()
                     || metadata.modified().ok() != plan.metadata.modified().ok())
             {
-                return Err("A imagem mudou fora do aplicativo. Nada foi renomeado.".into());
+                return Err("O arquivo mudou fora do aplicativo. Nada foi renomeado.".into());
             }
             let destination = if folder {
                 self.folder_path(&plan.to)?
@@ -1765,5 +1781,45 @@ mod u27_verif {
         let updates = vault.begin_rename(plan.unwrap()).unwrap();
         vault.finish_link_updates(updates);
         assert_eq!(ler(&root, "Ref.md"), "[[Plano]] [a](Plano.md)\n");
+    }
+
+    #[test]
+    fn renomear_e_mover_um_desenho_puro_atualiza_os_links() {
+        let desenho = "{\"type\":\"excalidraw\",\"version\":2,\"elements\":[]}";
+        let (root, mut vault) = cofre(&[
+            ("Plano.excalidraw", desenho),
+            (
+                "Ref.md",
+                "[[Plano.excalidraw]] ![[Plano.excalidraw|300]] [p](Plano.excalidraw)\n",
+            ),
+        ]);
+        let de = Path::new("Plano.excalidraw");
+        // Sem a extensão não é mais um desenho.
+        assert!(vault.plan_rename(de, Path::new("Plano.md")).is_err());
+        let plan = vault
+            .plan_rename(de, Path::new("Mapa.excalidraw"))
+            .expect("plano");
+        let updates = vault.begin_rename(plan).expect("renomear");
+        vault.finish_link_updates(updates);
+        assert_eq!(
+            ler(&root, "Ref.md"),
+            "[[Mapa.excalidraw]] ![[Mapa.excalidraw|300]] [p](Mapa.excalidraw)\n"
+        );
+
+        let updates = vault
+            .begin_move_file(Path::new("Mapa.excalidraw"), Path::new("arte"), true)
+            .expect("mover")
+            .expect("mudou de lugar");
+        vault.finish_link_updates(updates);
+        assert_eq!(ler(&root, "arte/Mapa.excalidraw"), desenho);
+        // O link curto continua achando o desenho e fica como está, como o de uma imagem.
+        assert_eq!(
+            ler(&root, "Ref.md"),
+            "[[Mapa.excalidraw]] ![[Mapa.excalidraw|300]] [p](Mapa.excalidraw)\n"
+        );
+        assert_eq!(
+            vault.resolve_destination(Path::new("Ref.md"), "mapa.excalidraw"),
+            Some("arte/Mapa.excalidraw".into())
+        );
     }
 }
