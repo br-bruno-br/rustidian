@@ -1877,8 +1877,9 @@ fn videos_readme_arte2() {
     filme.toque("Traço #c2255c");
     filme.tecla(NENHUM, egui::Key::Escape);
 
-    // Dois pássaros e a assinatura, na nuvem da frente.
-    filme.tecla(NENHUM, egui::Key::P);
+    // Dois pássaros e a assinatura, na nuvem da frente. O Escape tira o foco do desenho, então
+    // o lápis volta pelo botão da barra, não pela tecla.
+    filme.toque("Lápis");
     for ([x, y], t) in [([622.0, 116.0], 1.2_f32), ([664.0, 92.0], 0.8)] {
         let asas = [
             [-18.0, 1.0],
@@ -1899,12 +1900,12 @@ fn videos_readme_arte2() {
             .map(|[x, y]| [x - 76.0, y - 66.0])
             .collect::<Vec<Pt>>()
     });
-    filme.riscar(&letras, 3, 20);
+    filme.riscar(&letras, 3, 19);
     for traco in resto {
         filme.riscar(&traco, 1, 1);
     }
     filme.tirar_mouse();
-    filme.parar(8);
+    filme.parar(6);
 
     // O que o vídeo mostra está no arquivo.
     let cena = filme.cena_gravada();
