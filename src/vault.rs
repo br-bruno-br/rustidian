@@ -201,10 +201,38 @@ pub struct Note {
     pub text: String,
     pub aliases: Vec<String>,
     pub tags: Vec<String>,
-    folded: std::sync::OnceLock<String>,
-    /// Whether a search reads `text` whole, with no drawing block to leave out. Depends on the
-    /// path and on the text: see `set_path`.
-    whole_text: std::sync::OnceLock<bool>,
+    /// Built at the first search and kept. Depends on the path and on the text: see `set_path`.
+    search: std::sync::OnceLock<SearchKey>,
+}
+
+/// What a search compares a note with.
+#[derive(Clone, Debug)]
+struct SearchKey {
+    /// The text and then the path (`/` between folders), both in lower case, in one block: a
+    /// search goes through every note, and each separate block is one more wait for memory.
+    folded: String,
+    text_len: usize,
+    /// False only for a drawing whose compressed block stays out of the search.
+    whole_text: bool,
+}
+
+impl SearchKey {
+    fn new(path: &Path, text: &str) -> Self {
+        // A path in lower case is at most half longer than the original.
+        let room = path.as_os_str().len() * 3 / 2;
+        let mut folded = crate::fold::lowercase_with_room(text, room);
+        let text_len = folded.len();
+        crate::fold::push_path(&mut folded, path);
+        let whole_text = matches!(
+            crate::excalidraw::texto_sem_desenho(path, text),
+            std::borrow::Cow::Borrowed(_)
+        );
+        Self {
+            folded,
+            text_len,
+            whole_text,
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -299,8 +327,7 @@ impl Note {
             text,
             aliases: metadata.aliases,
             tags: metadata.tags,
-            folded: std::sync::OnceLock::new(),
-            whole_text: std::sync::OnceLock::new(),
+            search: std::sync::OnceLock::new(),
         }
     }
     /// A note whose text, aliases and tags the index photo already holds.
@@ -315,30 +342,32 @@ impl Note {
             text,
             aliases,
             tags,
-            folded: std::sync::OnceLock::new(),
-            whole_text: std::sync::OnceLock::new(),
+            search: std::sync::OnceLock::new(),
         }
     }
+    fn search_key(&self) -> &SearchKey {
+        self.search
+            .get_or_init(|| SearchKey::new(&self.path, &self.text))
+    }
     pub fn folded_text(&self) -> &str {
-        self.folded
-            .get_or_init(|| crate::fold::lowercase(&self.text))
+        let key = self.search_key();
+        &key.folded[..key.text_len]
+    }
+    /// `paths::slashed(path).to_lowercase()`, as a search compares it.
+    pub(crate) fn folded_path(&self) -> &str {
+        let key = self.search_key();
+        &key.folded[key.text_len..]
     }
     /// Whether a search reads all of `text`: false only for a drawing whose compressed block
-    /// stays out. Decided at the first search; asking again at every one, of every note, was
-    /// half the time of a search.
+    /// stays out. Decided once; asking again at every search, of every note, was half the time
+    /// of a search.
     pub(crate) fn searches_whole_text(&self) -> bool {
-        *self.whole_text.get_or_init(|| {
-            matches!(
-                crate::excalidraw::texto_sem_desenho(&self.path, &self.text),
-                std::borrow::Cow::Borrowed(_)
-            )
-        })
+        self.search_key().whole_text
     }
-    /// Moves the note in the index. A drawing is told by its name, so what a search leaves out
-    /// is decided again.
+    /// Moves the note in the index: what a search compares it with is built again.
     pub(crate) fn set_path(&mut self, path: PathBuf) {
         self.path = path;
-        self.whole_text = std::sync::OnceLock::new();
+        self.search = std::sync::OnceLock::new();
     }
     pub fn title(&self) -> String {
         file_title(&self.path)

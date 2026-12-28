@@ -156,14 +156,14 @@ impl Term {
         match self {
             Self::Text(value) => {
                 folded.contains(value)
-                    || crate::fold::path_contains(&note.path, value)
+                    || note.folded_path().contains(value)
                     || note
                         .aliases
                         .iter()
                         .any(|alias| crate::fold::contains(alias, value))
             }
             Self::Content(value) => folded.contains(value),
-            Self::Path(value) => crate::fold::path_contains(&note.path, value),
+            Self::Path(value) => note.folded_path().contains(value),
             Self::File(value) => crate::fold::contains(&note.title(), value),
             Self::Tag(value) => note.tags.iter().any(|tag| {
                 let tag = tag.to_lowercase();

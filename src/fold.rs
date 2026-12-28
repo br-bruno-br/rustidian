@@ -6,11 +6,18 @@ use std::path::Path;
 /// `text.to_lowercase()`, copying each run of ASCII at once: the standard library goes letter by
 /// letter from the first non-ASCII one to the end of the note.
 pub(crate) fn lowercase(text: &str) -> String {
+    lowercase_with_room(text, 0)
+}
+
+/// `lowercase`, with `room` spare bytes to append to the result.
+pub(crate) fn lowercase_with_room(text: &str, room: usize) -> String {
     // The one rule that reads the neighbours (a `Σ` that ends a word is `ς`) stays with `str`.
     if text.contains('Σ') {
-        return text.to_lowercase();
+        let mut folded = text.to_lowercase();
+        folded.reserve_exact(room);
+        return folded;
     }
-    let mut folded = String::with_capacity(text.len());
+    let mut folded = String::with_capacity(text.len() + room);
     let mut rest = text;
     while !rest.is_empty() {
         let run = rest
@@ -38,20 +45,18 @@ pub(crate) fn contains(text: &str, needle: &str) -> bool {
     }
 }
 
-/// `crate::paths::slashed(path).to_lowercase().contains(needle)`, for a `needle` already in
-/// lower case.
-pub(crate) fn path_contains(path: &Path, needle: &str) -> bool {
-    let bytes = path.as_os_str().as_encoded_bytes();
-    if bytes.is_ascii() {
-        ascii_contains(bytes, needle.as_bytes(), |&byte| {
-            if cfg!(windows) && byte == b'\\' {
-                b'/'
+/// Appends `crate::paths::slashed(path).to_lowercase()` to `folded`, without building it apart
+/// for the usual ASCII path.
+pub(crate) fn push_path(folded: &mut String, path: &Path) {
+    match path.to_str() {
+        Some(text) if text.is_ascii() => folded.extend(text.chars().map(|letter| {
+            if cfg!(windows) && letter == '\\' {
+                '/'
             } else {
-                byte.to_ascii_lowercase()
+                letter.to_ascii_lowercase()
             }
-        })
-    } else {
-        crate::paths::slashed(path).to_lowercase().contains(needle)
+        })),
+        _ => folded.push_str(&crate::paths::slashed(path).to_lowercase()),
     }
 }
 
@@ -86,7 +91,7 @@ pub(crate) fn ends_with(text: &[u8], suffix: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{contains, lowercase, name_ends_with, path_contains};
+    use super::{contains, lowercase, name_ends_with, push_path};
     use std::path::Path;
 
     /// Letters whose folding differs: accents, CJK, the Turkish dotted I and the Kelvin sign
@@ -132,10 +137,12 @@ mod tests {
                 "{text:?} {needle:?}"
             );
             let path = Path::new(&text);
+            let mut folded = String::from("Antes ");
+            push_path(&mut folded, path);
             assert_eq!(
-                path_contains(path, &needle),
-                crate::paths::slashed(path).to_lowercase().contains(&needle),
-                "{text:?} {needle:?}"
+                folded,
+                format!("Antes {}", crate::paths::slashed(path).to_lowercase()),
+                "{text:?}"
             );
         }
     }
@@ -149,7 +156,10 @@ mod tests {
         let outside_the_block = crate::query::Query::parse("compras").unwrap();
         let mut note = crate::vault::Note::new("Plano.md".into(), body.to_owned());
         assert!(inside_the_block.matches(&note) && outside_the_block.matches(&note));
+        let by_name = crate::query::Query::parse("path:plano.excalidraw").unwrap();
+        assert!(!by_name.matches(&note));
         note.set_path("Plano.excalidraw.md".into());
+        assert!(by_name.matches(&note));
         for _ in 0..2 {
             assert!(!inside_the_block.matches(&note) && outside_the_block.matches(&note));
         }
