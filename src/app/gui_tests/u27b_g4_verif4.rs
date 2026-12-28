@@ -18,10 +18,7 @@ const FOTO: &[u8] = include_bytes!(concat!(
 ));
 
 const ARQUIVO: &str = "Amostra.excalidraw.md";
-const NO_TEXTO: [f32; 2] = [95.0, 225.0];
 const NO_VAZIO: [f32; 2] = [300.0, 330.0];
-
-type Foto = (Vec<Value>, Vec<(String, String)>, Vec<(String, String)>);
 
 fn cofre_com(nome: &str, texto: &str) -> Session {
     Session::open_with(&[(nome, texto.as_bytes()), ("Anexos/foto.png", FOTO)])
@@ -103,28 +100,6 @@ fn no_disco(session: &Session, nome: &str) -> String {
 
 fn cena_de(texto: &str) -> Cena {
     Cena::de(&Envelope::ler(texto).expect("envelope")).expect("cena")
-}
-
-/// Os elementos vivos sem os carimbos, mais as seções: o que o usuário enxerga.
-fn conteudo(texto: &str) -> Foto {
-    let cena = cena_de(texto);
-    let elementos = cena
-        .elementos
-        .iter()
-        .filter(|e| !e.geo.apagado)
-        .map(|e| {
-            let mut bruto = e.bruto.clone();
-            for chave in ["version", "versionNonce", "updated"] {
-                bruto.remove(chave);
-            }
-            Value::Object(bruto)
-        })
-        .collect();
-    let mut textos: Vec<_> = cena.textos_md.into_iter().collect();
-    textos.sort();
-    let mut links: Vec<_> = cena.links_md.into_iter().collect();
-    links.sort();
-    (elementos, textos, links)
 }
 
 /// Ligações que o Excalidraw espera nos dois sentidos, entre os elementos vivos.
@@ -636,6 +611,7 @@ fn index_sorteado_segue_o_array_nao_muda_o_intocado_e_a_gravacao_assenta() {
                 texto = novo;
             }
             let mut ruins = indices_ruins(&texto);
+            ruins.extend(reciprocidade(&texto));
             let depois = cena_de(&texto);
             if !matches!(qual, 3 | 4 | 6 | 7) {
                 for a in antes.elementos.iter().filter(|e| !e.geo.apagado) {
