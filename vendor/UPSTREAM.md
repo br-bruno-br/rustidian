@@ -75,6 +75,11 @@ and actual desktop IME composition have not been established. These changes
 do not establish complete RTL editor parity. The draft patch's original
 auto-detected paragraph-direction tests also differ from this app's LTR policy.
 
+A row that holds a whole paragraph takes the paragraph's glyphs without their spare
+capacity (`shrink_to_fit`): they grew one by one, and the galley keeps them for as
+long as the note is open (about 12 MB of a 564 KB note)
+(`patches/row-without-spare-glyphs.patch`).
+
 `LICENSE-MIT` and `LICENSE-APACHE` were retrieved from the official egui
 repository's main branch because the published source commit URL returned 404.
 The crates declare `MIT OR Apache-2.0`; retain both license files when distributing.

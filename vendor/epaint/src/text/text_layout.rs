@@ -876,11 +876,15 @@ fn rows_from_paragraphs(
             let paragraph_width = paragraph.cursor_x_px / pixels_per_point;
             if paragraph_width <= job.effective_wrap_width() {
                 // Early-out optimization: the whole paragraph fits on one row.
+                // Rustidian: the glyphs grew one by one, and the row keeps them as long as the
+                // galley lives: give the spare capacity back (a wrapped row is collected exact).
+                let mut glyphs = paragraph.glyphs;
+                glyphs.shrink_to_fit();
                 rows.push(PlacedRow {
                     pos: pos2(0.0, f32::NAN),
                     row: Arc::new(Row {
                         section_index_at_start: paragraph.section_index_at_start,
-                        glyphs: paragraph.glyphs,
+                        glyphs,
                         visuals: Default::default(),
                         size: vec2(paragraph_width, 0.0),
                     }),

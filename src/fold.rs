@@ -141,6 +141,26 @@ mod tests {
     }
 
     #[test]
+    fn a_drawing_block_stays_out_of_the_search_also_after_a_rename() {
+        let sample = include_str!("../tests/fixtures/excalidraw/minimo-json.excalidraw.md");
+        // Without the frontmatter, only the name says that this is a drawing.
+        let body = &sample[sample.find("# Excalidraw Data").unwrap()..];
+        let inside_the_block = crate::query::Query::parse("strokecolor").unwrap();
+        let outside_the_block = crate::query::Query::parse("compras").unwrap();
+        let mut note = crate::vault::Note::new("Plano.md".into(), body.to_owned());
+        assert!(inside_the_block.matches(&note) && outside_the_block.matches(&note));
+        note.set_path("Plano.excalidraw.md".into());
+        for _ in 0..2 {
+            assert!(!inside_the_block.matches(&note) && outside_the_block.matches(&note));
+        }
+        note.set_path("Plano.md".into());
+        assert!(inside_the_block.matches(&note));
+        // With the frontmatter, under any name.
+        let note = crate::vault::Note::new("Nota.md".into(), sample.to_owned());
+        assert!(!inside_the_block.matches(&note) && outside_the_block.matches(&note));
+    }
+
+    #[test]
     fn a_name_suffix_is_found_as_in_the_lowercased_name() {
         for name in [
             "a.excalidraw",

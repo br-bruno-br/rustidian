@@ -202,6 +202,9 @@ pub struct Note {
     pub aliases: Vec<String>,
     pub tags: Vec<String>,
     folded: std::sync::OnceLock<String>,
+    /// Whether a search reads `text` whole, with no drawing block to leave out. Depends on the
+    /// path and on the text: see `set_path`.
+    whole_text: std::sync::OnceLock<bool>,
 }
 
 #[derive(Clone, Debug)]
@@ -297,6 +300,7 @@ impl Note {
             aliases: metadata.aliases,
             tags: metadata.tags,
             folded: std::sync::OnceLock::new(),
+            whole_text: std::sync::OnceLock::new(),
         }
     }
     /// A note whose text, aliases and tags the index photo already holds.
@@ -312,11 +316,29 @@ impl Note {
             aliases,
             tags,
             folded: std::sync::OnceLock::new(),
+            whole_text: std::sync::OnceLock::new(),
         }
     }
     pub fn folded_text(&self) -> &str {
         self.folded
             .get_or_init(|| crate::fold::lowercase(&self.text))
+    }
+    /// Whether a search reads all of `text`: false only for a drawing whose compressed block
+    /// stays out. Decided at the first search; asking again at every one, of every note, was
+    /// half the time of a search.
+    pub(crate) fn searches_whole_text(&self) -> bool {
+        *self.whole_text.get_or_init(|| {
+            matches!(
+                crate::excalidraw::texto_sem_desenho(&self.path, &self.text),
+                std::borrow::Cow::Borrowed(_)
+            )
+        })
+    }
+    /// Moves the note in the index. A drawing is told by its name, so what a search leaves out
+    /// is decided again.
+    pub(crate) fn set_path(&mut self, path: PathBuf) {
+        self.path = path;
+        self.whole_text = std::sync::OnceLock::new();
     }
     pub fn title(&self) -> String {
         file_title(&self.path)
