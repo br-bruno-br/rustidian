@@ -349,6 +349,13 @@ fn cenario(dado: &mut fastrand::Rng, variada: bool) -> Cenario {
     Cenario { a, b, desenho }
 }
 
+/// Anda 1 px as duas caixas, para as duas pontas da seta sintética irem para as âncoras.
+fn tracar(cena: &mut CenaEditavel) {
+    let as_duas = ["caixaA", "caixaB"];
+    cena.mover(&as_duas, 0.0, 1.0).expect("mover");
+    cena.acompanhar(&as_duas).expect("acompanhar");
+}
+
 fn forma_de(cena: &Cena, id: &str) -> Forma {
     let e = cena.elemento(id).expect("forma");
     let g = &e.geo;
@@ -466,9 +473,11 @@ fn sortear_cotovelos(variada: bool, trechos: bool) -> Achados {
                 f64::from(dado.i32(-30..=30) * 10),
             );
             match op {
+                0 if passo == 0 => {
+                    tracar(&mut cena);
+                    feitos.push("traçar".to_owned());
+                }
                 0 => {
-                    // O primeiro passo anda 1 px: só para o caminho ser traçado.
-                    let (dx, dy) = if passo == 0 { (0.0, 1.0) } else { (dx, dy) };
                     cena.mover(&[forma], dx, dy).expect("mover");
                     cena.acompanhar(&[forma]).expect("acompanhar");
                     feitos.push(format!("mover {forma} {dx} {dy}"));
@@ -593,8 +602,7 @@ fn cotovelo_trecho_levado_para_lugar_livre_fica_onde_foi_posto() {
             continue;
         }
         let mut cena = CenaEditavel::ler(&c.desenho).expect("cena");
-        cena.mover(&["caixaA"], 0.0, 1.0).expect("mover");
-        cena.acompanhar(&["caixaA"]).expect("acompanhar");
+        tracar(&mut cena);
         cena.concluir_passo();
         let p = pontos_de(cena.cena(), "cotovelo");
         let i = dado.usize(1..p.len());
