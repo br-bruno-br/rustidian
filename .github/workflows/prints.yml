@@ -11,7 +11,7 @@ permissions:
 jobs:
   prints:
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: 60
     env:
       CARGO_TERM_COLOR: always
     steps:
@@ -21,6 +21,8 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends libx11-dev libxcursor-dev libxi-dev libxrandr-dev libxinerama-dev libxkbcommon-dev libwayland-dev libegl1-mesa-dev
           sudo apt-get install -y --no-install-recommends mesa-vulkan-drivers libgl1-mesa-dri
+          # Só no runner: o ffmpeg monta os vídeos e o Pillow, as telas compostas.
+          sudo apt-get install -y --no-install-recommends ffmpeg python3-pil
       - name: Install declared Rust toolchain
         run: rustup toolchain install 1.95.0 --profile minimal --component rustfmt --component clippy
       - name: Restore the Rust build cache
@@ -32,11 +34,42 @@ jobs:
       - name: Render the screenshots
         run: cargo +1.95.0 test --locked --bin rustidian prints_readme -- --ignored --test-threads=1
         env:
-          RUSTIDIAN_PRINTS_DIR: ${{ github.workspace }}/saida
+          RUSTIDIAN_PRINTS_DIR: ${{ github.workspace }}/saida/capturas
+      - name: Record the video frames
+        run: cargo +1.95.0 test --locked --bin rustidian videos_readme -- --ignored --test-threads=1
+        env:
+          RUSTIDIAN_PRINTS_DIR: ${{ runner.temp }}/filmes
+      - name: Run the headless nota on the example vault
+        run: |
+          cargo +1.95.0 build --locked --no-default-features --bin nota
+          nota=$PWD/target/debug/nota
+          cp -r saida/capturas/cofre-terminal "$RUNNER_TEMP/Caderno"
+          cd "$RUNNER_TEMP"
+          {
+            for linha in 'buscar "papel"' 'ler "Catálogo de outono"' 'acrescentar Diario/2026-12-27 --texto "Feito."'; do
+              echo "\$ nota $linha --cofre Caderno"
+              eval "\"$nota\" $linha --cofre Caderno" 2>&1
+              echo
+            done
+          } > "$GITHUB_WORKSPACE/saida/capturas/terminal.txt"
+          cat "$GITHUB_WORKSPACE/saida/capturas/terminal.txt"
+      - name: Assemble the videos, the composed screens and the cover
+        run: |
+          python3 scripts/readme/videos.py "$RUNNER_TEMP/filmes/quadros" saida/midia
+          python3 scripts/readme/compor.py saida/capturas saida/midia
+          python3 scripts/readme/capa.py saida/midia
+          ls -l saida/midia
       - name: Upload the screenshots
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: prints-readme
-          path: saida
+          path: saida/capturas
+          if-no-files-found: error
+      - name: Upload the videos and composed screens
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: midia-readme
+          path: saida/midia
           if-no-files-found: error

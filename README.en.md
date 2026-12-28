@@ -1,5 +1,10 @@
 <div align="center">
 
+<picture>
+  <source media="(prefers-color-scheme: light)" srcset="docs/images/readme/capa-en-claro.svg">
+  <img src="docs/images/readme/capa-en-escuro.svg" width="100%" alt="Rustidian: Markdown notes, native in Rust. Layers of notes linked into a graph, next to the logo.">
+</picture>
+
 # Rustidian
 
 <table>
@@ -20,6 +25,10 @@ Windows · Linux · Android · headless server
 
 [Português](README.md) · English
 
+<p align="center">
+<a href="#simple-to-use">Simple to use</a> · <a href="#in-motion">Videos</a> · <a href="#many-tools">Tools</a> · <a href="#performance">Performance</a> · <a href="#project-numbers">Numbers</a> · <a href="#building">Build</a>
+</p>
+
 </div>
 
 <picture>
@@ -34,6 +43,41 @@ Windows · Linux · Android · headless server
 Rustidian keeps notes in plain folders of Markdown files. It needs no account and opens Obsidian vaults directly, with no import: `.md`, `.canvas` and `.excalidraw.md` drawings keep their format. Everything is native Rust, from the interface to the editor, with no embedded browser.
 
 This repository is a fork of [Masih Moafi's Rustidian](https://github.com/MasihMoafi/rustidian), made so its owner can leave Obsidian and use the same editor on Windows, Android and Linux. Independent, not affiliated with Obsidian.
+
+## Simple to use
+
+Open the folder where your notes already are, write Markdown and read it. No account, no import, no database: every note stays a `.md` file.
+
+<picture>
+  <source media="(prefers-color-scheme: light)" srcset="docs/images/readme/telas/simples-en-claro.webp">
+  <img src="docs/images/readme/telas/simples-en-escuro.webp" width="100%" alt="Three steps: open the folder from the File menu, write Markdown and read the finished note">
+</picture>
+
+## In motion
+
+Recorded frame by frame by the app itself, with no screen, on CI. Each one also comes as MP4.
+
+<!-- Slot for the sixth video: a drawing being edited (video/desenho.gif), once drawing editing lands on main. -->
+<table>
+  <tr>
+    <td width="50%"><img src="docs/images/readme/video/escrever.gif" alt="Type Markdown and watch it render"><br><sub><b>Type Markdown and watch it render</b>. The syntax hides on lines without the cursor; Ctrl+E shows the finished note. <a href="docs/images/readme/video/escrever.mp4">MP4</a></sub></td>
+    <td width="50%"><img src="docs/images/readme/video/paletas.gif" alt="Eight palettes, light and dark"><br><sub><b>Eight palettes, light and dark</b>. The same note changing palette, with no restart. <a href="docs/images/readme/video/paletas.mp4">MP4</a></sub></td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="docs/images/readme/video/grafo.gif" alt="Graph, played back in time"><br><sub><b>Graph, played back in time</b>. Notes appear in the order they were created, links included. <a href="docs/images/readme/video/grafo.mp4">MP4</a></sub></td>
+    <td width="50%"><img src="docs/images/readme/video/buscar.gif" alt="Vault search"><br><sub><b>Vault search</b>. Ctrl+Shift+F: results show up as you type. <a href="docs/images/readme/video/buscar.mp4">MP4</a></sub></td>
+  </tr>
+  <tr>
+    <td colspan="2" align="center"><img src="docs/images/readme/video/abrir.gif" width="72%" alt="Ctrl+O"><br><sub><b>Ctrl+O</b>. Open any note by name without leaving the keyboard. <a href="docs/images/readme/video/abrir.mp4">MP4</a></sub></td>
+  </tr>
+</table>
+
+## Many tools
+
+<picture>
+  <source media="(prefers-color-scheme: light)" srcset="docs/images/readme/telas/ferramentas-en-claro.webp">
+  <img src="docs/images/readme/telas/ferramentas-en-escuro.webp" width="100%" alt="Mosaic: graph, canvas, dated tasks, calendar, Dataview, version history, terminal with nota and a list of the other tools">
+</picture>
 
 ## One note, from text to screen
 
@@ -252,6 +296,110 @@ Guarantees that exist in the code and have automated tests.
 | Read aloud and dictation | — | ✅ (Linux) | plugin |
 | Plugins | — | own native plugins | ✅ community |
 
+## Performance
+
+This fork against [upstream](https://github.com/MasihMoafi/rustidian) (commit `b13bc9d`, only built and executed), on the same runner, 5 interleaved runs, median of each. It is a **CPU measurement on Linux on CI, with no GPU**: it compares the cost of the code, it is not how smooth it feels on your machine.
+
+This fork is below upstream almost everywhere and **loses two rows**: searching an absent term (**+16%**, 0.21 vs 0.18 ms) and peak memory with the big note (**+2%**, 242 vs 238 MB). Opening the vault was measured without the index snapshot, which upstream does not have.
+
+<p align="center">
+<picture>
+  <source media="(prefers-color-scheme: light)" srcset="docs/images/readme/medicoes/editor-en-claro.svg">
+  <img src="docs/images/readme/medicoes/editor-en-escuro.svg" width="100%" alt="Chart of editor CPU time per frame, this fork against upstream">
+</picture>
+</p>
+
+<p align="center">
+<picture>
+  <source media="(prefers-color-scheme: light)" srcset="docs/images/readme/medicoes/cofre-en-claro.svg">
+  <img src="docs/images/readme/medicoes/cofre-en-escuro.svg" width="100%" alt="Chart of opening the vault, searching, indexing links and drawing the explorer, this fork against upstream">
+</picture>
+</p>
+
+<p align="center">
+<picture>
+  <source media="(prefers-color-scheme: light)" srcset="docs/images/readme/medicoes/memoria-en-claro.svg">
+  <img src="docs/images/readme/medicoes/memoria-en-escuro.svg" width="100%" alt="Chart of peak memory and binary size, this fork against upstream">
+</picture>
+</p>
+
+<details>
+<summary>Full measurement table</summary>
+
+<!-- medicoes:inicio -->
+| Measurement | This fork | Upstream | Difference |
+| --- | ---: | ---: | ---: |
+| Editor, 20 repeated blocks: typing | 474 µs | 802 µs | -41% |
+| Editor, 20 repeated blocks: idle | 30.0 µs | 138 µs | -78% |
+| Editor, 20 repeated blocks: first frame | 20.9 ms | 23.2 ms | -10% |
+| Editor, 200 repeated blocks: typing | 1.51 ms | 3.92 ms | -61% |
+| Editor, 200 repeated blocks: idle | 79.0 µs | 1.18 ms | -93% |
+| Editor, 200 repeated blocks: first frame | 17.4 ms | 27.1 ms | -36% |
+| Editor, 500 repeated blocks: typing | 3.80 ms | 9.98 ms | -62% |
+| Editor, 500 repeated blocks: idle | 234 µs | 2.93 ms | -92% |
+| Editor, 500 repeated blocks: first frame | 36.2 ms | 60.8 ms | -40% |
+| Editor, 20 diverse blocks: typing | 490 µs | 824 µs | -41% |
+| Editor, 20 diverse blocks: idle | 30.0 µs | 138 µs | -78% |
+| Editor, 20 diverse blocks: first frame | 22.7 ms | 25.6 ms | -12% |
+| Editor, 200 diverse blocks: typing | 1.56 ms | 3.97 ms | -61% |
+| Editor, 200 diverse blocks: idle | 78.5 µs | 1.19 ms | -93% |
+| Editor, 200 diverse blocks: first frame | 38.0 ms | 55.8 ms | -32% |
+| Editor, 500 diverse blocks: typing | 3.96 ms | 10.1 ms | -61% |
+| Editor, 500 diverse blocks: idle | 229 µs | 2.98 ms | -92% |
+| Editor, 500 diverse blocks: first frame | 74.5 ms | 109 ms | -31% |
+| Editor, 564 KB note: typing | 33.3 ms | 94.2 ms | -65% |
+| Editor, 564 KB note: idle | 3.83 ms | 29.8 ms | -87% |
+| Editor, 564 KB note: first frame | 333 ms | 515 ms | -35% |
+| Open the 5000-note vault, no index snapshot | 14.5 ms | 16.2 ms | -10% |
+| Parse 104 KB of Markdown | 3.36 ms | 3.65 ms | -8% |
+| Search “connected” in 5000 notes | 1.31 ms | 2.12 ms | -38% |
+| Search “note 04999” | 0.35 ms | 0.39 ms | -11% |
+| Search “你好” | 0.21 ms | 0.61 ms | -65% |
+| Search an absent term | 0.21 ms | 0.18 ms | **+16%** |
+| Backlinks, 2000 notes: index | 5.49 ms | 6.04 ms | -9% |
+| Backlinks: first query | 12.8 ms | 13.5 ms | -5% |
+| Explorer, 100 notes: ui | 55.0 µs | 61.0 µs | -10% |
+| Explorer, 100 notes: tessellation | 6.00 µs | 6.00 µs | +0% |
+| Explorer, 1000 notes: ui | 57.0 µs | 92.0 µs | -38% |
+| Explorer, 1000 notes: tessellation | 6.00 µs | 6.00 µs | +0% |
+| Explorer, 5000 notes: ui | 69.0 µs | 228 µs | -70% |
+| Explorer, 5000 notes: tessellation | 6.00 µs | 7.00 µs | -14% |
+| Memory: editor, repeated blocks | 61.1 MB | 66.5 MB | -8% |
+| Memory: editor, diverse blocks | 71.8 MB | 76.3 MB | -6% |
+| Memory: editor, big note | 242 MB | 238 MB | **+2%** |
+| Memory: 5000-note vault | 16.2 MB | 16.6 MB | -2% |
+| Memory: backlinks | 6.48 MB | 7.21 MB | -10% |
+| Memory: explorer | 15.2 MB | 21.4 MB | -29% |
+| Release binary (Linux) | 53.0 MB | 54.1 MB | -2% |
+<!-- medicoes:fim -->
+
+</details>
+
+Source: [run 52189036091](https://github.com/br-bruno-br/rustidian/actions/runs/52189036091) of the [`medicoes.yml`](.github/workflows/medicoes.yml) workflow; data in [`medicoes.json`](docs/images/readme/medicoes/medicoes.json).
+
+### And Obsidian? (external source)
+
+**External source: we did not measure Obsidian**, and these numbers do not compare with the ones above (a compressed installer is not a binary, and memory reported by one user is not our measurement).
+
+| Obsidian (external source) | Value | Where and when |
+| --- | ---: | --- |
+| Windows installer (`.exe`, universal) | 250 MB | [release 1.16.2 on GitHub](https://github.com/obsidianmd/obsidian-releases/releases/tag/v1.16.2), 2026-12-22 |
+| Linux AppImage (x86_64) | 135 MB | same |
+| `.deb` package (amd64) | 108 MB | same |
+| Android APK | 22 MB | same |
+| Idle memory, no plugins (Windows 11, version 1.12.7) | 335 to 340 MB | [one user's report](https://github.com/Automattic/harper/issues/3354), 2026-05-11 |
+
+MB = 1,000,000 bytes. Checked on 2026-12-27.
+
+## Project numbers
+
+<picture>
+  <source media="(prefers-color-scheme: light)" srcset="docs/images/readme/numeros/numeros-en-claro.svg">
+  <img src="docs/images/readme/numeros/numeros-en-escuro.svg" width="100%" alt="Automated tests, lines of Rust, platforms and binary size">
+</picture>
+
+Counted by the workflow (`scripts/readme/numeros.py`), not typed: tests are the `#[test]` functions of our own code, without the ones that only render screenshots; lines exclude the third-party copies in `vendor/`.
+
 ## Building
 
 This fork has no release of its own yet. A Windows release is coming.
@@ -298,7 +446,7 @@ $env:RUSTIDIAN_PERF = "$env:TEMP\rustidian-perf.jsonl"; .\target\release\rustidi
 
 </details>
 
-The screenshots in this README are produced by the screen tests (`egui_kittest`) on GitHub Actions, through the [`prints.yml`](.github/workflows/prints.yml) workflow. The notes shown are examples.
+The screenshots, videos and composed screens in this README are generated by screen tests (`egui_kittest`) on GitHub Actions, by the [`prints.yml`](.github/workflows/prints.yml) workflow, with [`scripts/readme/`](scripts/readme). The notes shown are examples.
 
 ## Credits and license
 

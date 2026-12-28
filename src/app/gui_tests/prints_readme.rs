@@ -17,7 +17,7 @@ const ESCALA: f32 = 2.0;
 
 // ------------------------------------------------------------------------------ andaime
 
-fn pasta() -> PathBuf {
+pub(super) fn pasta() -> PathBuf {
     let dir = PathBuf::from(
         std::env::var_os("RUSTIDIAN_PRINTS_DIR").expect("defina RUSTIDIAN_PRINTS_DIR"),
     );
@@ -27,6 +27,15 @@ fn pasta() -> PathBuf {
 
 /// Abre o app num cofre `Caderno/` com estes arquivos, já vestido com a paleta e o tema.
 fn abrir_alto(arquivos: &[(&str, &str)], paleta: Palette, escuro: bool, altura: f32) -> Session {
+    abrir_tam(arquivos, paleta, escuro, [LARGURA, altura])
+}
+
+fn abrir_tam(
+    arquivos: &[(&str, &str)],
+    paleta: Palette,
+    escuro: bool,
+    [largura, altura]: [f32; 2],
+) -> Session {
     isolate_user_state();
     let folder = tempfile::tempdir().expect("cofre temporário");
     let root = folder.path().join("Caderno");
@@ -37,7 +46,7 @@ fn abrir_alto(arquivos: &[(&str, &str)], paleta: Palette, escuro: bool, altura: 
         std::fs::write(caminho, texto).expect("arquivo do cofre");
     }
     let harness = Harness::builder()
-        .with_size(egui::vec2(LARGURA, altura))
+        .with_size(egui::vec2(largura, altura))
         .with_pixels_per_point(ESCALA)
         .with_render_cursor(false)
         .allow_missing_glyphs()
@@ -54,7 +63,7 @@ fn abrir(arquivos: &[(&str, &str)], paleta: Palette, escuro: bool) -> Session {
 }
 
 /// Troca a paleta e o tema só em memória: nada vira preferência gravada.
-fn vestir(session: &mut Session, paleta: Palette, escuro: bool) {
+pub(super) fn vestir(session: &mut Session, paleta: Palette, escuro: bool) {
     let ctx = session.app().ctx.clone();
     let aparencia = crate::theme::Appearance::from_dark(escuro);
     let app = session.app_mut();
@@ -107,7 +116,7 @@ fn gravar(session: &mut Session, nome: &str) {
 }
 
 /// Abre uma pasta do explorador (elas nascem fechadas).
-fn expandir(session: &mut Session, nome: &str) {
+pub(super) fn expandir(session: &mut Session, nome: &str) {
     if let Some(no) = session.harness.query_all_by_label(nome).next() {
         no.click();
     }
@@ -133,7 +142,7 @@ const PAPEL: &str =
 const GRAFICA: &str =
     "# Gráfica do Porto\n\nFaz o corte e a serigrafia das capas. Orçamento em até dois dias.\n";
 
-fn cofre_da_loja() -> Vec<(&'static str, &'static str)> {
+pub(super) fn cofre_da_loja() -> Vec<(&'static str, &'static str)> {
     vec![
         ("Loja Maré.md", LOJA),
         ("Catálogo de outono.md", CATALOGO),
@@ -234,7 +243,7 @@ fn prints_readme_leitura() {
     std::fs::write(pasta().join("leitura-completa.md"), FISICA).expect("gravar o Markdown");
 }
 
-const ROTEIRO: &str = "# Roteiro de Paraty\n\nTrês dias sem pressa, saindo na sexta. A lista do que levar está em [[Mala]].\n\n> [!note] Reserva\n> Pousada confirmada para duas pessoas, com café da manhã.\n\n## Sexta\n\n- [x] Chegar antes do almoço\n- [ ] Caminhar pelo centro histórico\n- [ ] Jantar no [[Onde comer]]\n\n## Sábado\n\n| Horário | Passeio | Preço |\n| --- | --- | ---: |\n| 09:00 | Barco pelas ilhas | 90 |\n| 15:00 | Trilha da cachoeira | 0 |\n| 20:00 | Roda de choro | 25 |\n\n## Domingo\n\nVoltar pela serra, com ==parada no mirante== e *muita calma*. Gastos vão para `viagem-2027`.\n";
+pub(super) const ROTEIRO: &str = "# Roteiro de Paraty\n\nTrês dias sem pressa, saindo na sexta. A lista do que levar está em [[Mala]].\n\n> [!note] Reserva\n> Pousada confirmada para duas pessoas, com café da manhã.\n\n## Sexta\n\n- [x] Chegar antes do almoço\n- [ ] Caminhar pelo centro histórico\n- [ ] Jantar no [[Onde comer]]\n\n## Sábado\n\n| Horário | Passeio | Preço |\n| --- | --- | ---: |\n| 09:00 | Barco pelas ilhas | 90 |\n| 15:00 | Trilha da cachoeira | 0 |\n| 20:00 | Roda de choro | 25 |\n\n## Domingo\n\nVoltar pela serra, com ==parada no mirante== e *muita calma*. Gastos vão para `viagem-2027`.\n";
 
 #[test]
 #[ignore = "README: a mesma nota em todas as paletas; precisa de RUSTIDIAN_PRINTS_DIR"]
@@ -368,7 +377,7 @@ fn prints_readme_quadro() {
 }
 
 /// Uns quarenta assuntos, cada tema ligado ao seu índice e alguns ligados entre si.
-fn cofre_do_grafo() -> Vec<(String, String)> {
+pub(super) fn cofre_do_grafo() -> Vec<(String, String)> {
     let temas: [(&str, [&str; 6]); 6] = [
         (
             "Cozinha",
@@ -522,6 +531,9 @@ fn prints_readme_calendario() {
     session.settle();
     expandir(&mut session, "Diario");
     gravar(&mut session, "calendario.png");
+    // A versão escura do mosaico usa o mesmo calendário, no tema escuro.
+    vestir(&mut session, Palette::Forest, true);
+    gravar(&mut session, "calendario-escuro.png");
 }
 
 #[test]
@@ -799,4 +811,113 @@ fn prints_readme_video() {
     );
     leitura(&mut session, "Oficina de encadernação.md");
     gravar(&mut session, "cartao-video.png");
+}
+
+// ------------------------------------------------------------------ as três telas "simples de usar"
+
+/// A nota dos três passos (e do vídeo de digitação, em `videos_readme.rs`).
+pub(super) const SERRA: &str = "# Sábado na serra\n\nSair cedo e voltar com **pão quente**. Ver [[Mala]].\n\n> [!tip] Levar\n> Casaco e *muita* água.\n\n- [x] Reservar a pousada\n- [ ] Baixar o mapa\n";
+
+/// Janela pequena: os três passos ficam lado a lado e o texto continua legível.
+const PASSO_ABRIR: [f32; 2] = [720.0, 640.0];
+const PASSO: [f32; 2] = [460.0, 560.0];
+
+#[test]
+#[ignore = "README: os três passos; precisa de RUSTIDIAN_PRINTS_DIR"]
+fn prints_readme_passos() {
+    let cofre = [
+        ("Sábado na serra.md", SERRA),
+        ("Mala.md", "# Mala\n\n- Tênis de trilha\n- Capa de chuva\n"),
+        ("Loja Maré.md", LOJA),
+        ("Catálogo de outono.md", CATALOGO),
+        ("Orçamento.md", ORCAMENTO),
+        ("Reuniões/Reunião de quarta.md", REUNIAO),
+        ("Fornecedores/Papel Aurora.md", PAPEL),
+    ];
+    for escuro in [true, false] {
+        // 1: abrir a pasta.
+        let mut session = abrir_tam(&cofre, Palette::Teal, escuro, PASSO_ABRIR);
+        nota(&mut session, "Sábado na serra.md");
+        session.command("Reading view");
+        session.app_mut().show_right = false;
+        session.settle();
+        session.harness.get_by_label("Arquivo").click();
+        session.settle();
+        session.harness.get_by_label_contains("Abrir pasta").hover();
+        session.settle();
+        gravar(&mut session, &format!("passo-1-{}.png", modo(escuro)));
+
+        // 2: escrever, com o cursor na linha do negrito (a marcação aparece).
+        let mut session = abrir_tam(&cofre, Palette::Teal, escuro, PASSO);
+        session.app_mut().document_font_size = 18;
+        session.app_mut().show_left = false;
+        session.app_mut().show_right = false;
+        nota(&mut session, "Sábado na serra.md");
+        session.command("Live preview");
+        session.key(CTRL, egui::Key::Home);
+        for _ in 0..2 {
+            session.key(egui::Modifiers::NONE, egui::Key::ArrowDown);
+        }
+        session.key(egui::Modifiers::NONE, egui::Key::End);
+        gravar(&mut session, &format!("passo-2-{}.png", modo(escuro)));
+
+        // 3: ver.
+        let mut session = abrir_tam(&cofre, Palette::Teal, escuro, PASSO);
+        session.app_mut().document_font_size = 18;
+        session.app_mut().show_left = false;
+        session.app_mut().show_right = false;
+        leitura(&mut session, "Sábado na serra.md");
+        gravar(&mut session, &format!("passo-3-{}.png", modo(escuro)));
+    }
+}
+
+// ------------------------------------------------------------------------ tarefas e terminal
+
+#[test]
+#[ignore = "README: tarefas com data; precisa de RUSTIDIAN_PRINTS_DIR"]
+fn prints_readme_tarefas() {
+    let cofre = [
+        (
+            "Home.md",
+            "# Casa\n\n- [ ] Regar as mudas 📅 2026-12-27\n- [ ] Levar o notebook à assistência 📅 2026-12-27\n",
+        ),
+        (
+            "Contas.md",
+            "# Contas\n\n- [ ] Pagar a internet 📅 2026-12-22\n- [ ] Renovar o seguro ⏳ 2026-12-29\n- [ ] Guardar os recibos 📅 2026-12-31\n",
+        ),
+        (
+            "Loja Maré.md",
+            "# Loja Maré\n\n- [ ] Fotografar os doze modelos 📅 2026-12-24\n- [ ] Fechar o fornecedor de papel 📅 2026-12-28\n- [ ] Escrever o texto da fachada 📅 2027-01-02\n",
+        ),
+        (
+            "Viagem.md",
+            "# Viagem\n\n- [ ] Comprar as passagens 📅 2026-12-30\n- [ ] Reservar a pousada 📅 2027-01-03\n",
+        ),
+    ];
+    // Janela estreita: a vista fica do formato do cartão do mosaico e o enche inteiro.
+    let mut session = abrir_tam(&cofre, Palette::Signature, false, [640.0, ALTURA]);
+    session.app_mut().tarefas.today_override = chrono::NaiveDate::from_ymd_opt(2026, 12, 27);
+    leitura(&mut session, "Loja Maré.md");
+    session.command("Mostrar tarefas com data");
+    session.wait_for(|app| app.tarefas.open);
+    session.settle();
+    for escuro in [false, true] {
+        vestir(&mut session, Palette::Signature, escuro);
+        gravar(&mut session, &format!("tarefas-{}.png", modo(escuro)));
+    }
+}
+
+/// O cofre em que o workflow roda o `nota` (o Rustidian sem tela); a saída dele vira a imagem do
+/// terminal no README.
+#[test]
+#[ignore = "README: cofre para o terminal; precisa de RUSTIDIAN_PRINTS_DIR"]
+fn prints_readme_cofre_do_terminal() {
+    let raiz = pasta().join("cofre-terminal");
+    let mut arquivos = cofre_da_loja();
+    arquivos.push(("Diario/2026-12-27.md", "# Sábado, 27 de dezembro\n\n"));
+    for (nome, texto) in arquivos {
+        let caminho = raiz.join(nome);
+        std::fs::create_dir_all(caminho.parent().expect("pasta da nota")).expect("pasta da nota");
+        std::fs::write(caminho, texto).expect("arquivo do cofre");
+    }
 }
