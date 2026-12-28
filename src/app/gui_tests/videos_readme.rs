@@ -275,6 +275,8 @@ fn videos_readme_paletas() {
         let nome = nome_da_paleta(slug.as_str().expect("nome em texto"));
         let escuro = indice % 2 == 0;
         vestir(&mut filme.session, paleta, escuro);
+        // Desce por três paletas e sobe nas três seguintes, para a nota não parar no fim.
+        let sentido = if (indice / 3) % 2 == 0 { -1.0 } else { 1.0 };
         let modo = if escuro { "escuro" } else { "claro" };
         filme
             .legendas
@@ -283,7 +285,7 @@ fn videos_readme_paletas() {
             // A nota rola devagar o tempo todo: o movimento atravessa as trocas.
             filme.session.harness.event(egui::Event::MouseWheel {
                 unit: egui::MouseWheelUnit::Point,
-                delta: egui::vec2(0.0, -5.0),
+                delta: egui::vec2(0.0, sentido * 5.0),
                 phase: egui::TouchPhase::Move,
                 source: egui::MouseWheelSource::Unknown,
                 modifiers: NENHUM,
@@ -318,17 +320,17 @@ fn videos_readme_grafo() {
         filme.session.harness.step();
         std::thread::sleep(Duration::from_millis(10));
     }
-    filme.parar(8);
+    filme.parar(4);
     let botao = filme
         .onde("Animar", |_| true)
         .expect("o botão Animar do grafo")
         .center();
     filme.mouse = egui::pos2(700.0, 500.0);
-    filme.mover(botao, 8);
+    filme.mover(botao, 6);
     filme.clicar();
     // A animação dura 8 s: as notas entram uma a uma e os links vão junto.
     filme.mover(egui::pos2(520.0, 700.0), 12);
-    filme.parar(78);
+    filme.parar(88);
     filme.fim();
 }
 
@@ -352,7 +354,8 @@ fn videos_readme_buscar() {
     filme.teclar("papel", 3);
     filme.parar(12);
     let lateral = |rect: egui::Rect| rect.left() < 420.0 && rect.top() > 120.0;
-    for (termo, espera) in [("Loja Maré", 16), ("Orçamento", 16)] {
+    // Cada linha achada por um texto que só ela tem (o nome aparece no trecho de outras).
+    for (termo, espera) in [("Papelaria de bairro", 16), ("Orçamento", 16)] {
         if let Some(rect) = filme.onde(termo, lateral) {
             filme.mover(rect.center(), 10);
             filme.clicar();

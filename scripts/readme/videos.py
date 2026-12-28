@@ -50,7 +50,8 @@ def preparar(pasta, destino):
         for linha in arquivo.read_text(encoding="utf-8").splitlines():
             inicio, _, texto = linha.partition("\t")
             legendas.append((int(inicio), texto))
-    anterior = None
+    anterior = None  # o último quadro da paleta anterior, ainda sem legenda
+    limpo = None
     for numero, caminho in enumerate(quadros, start=1):
         quadro = Image.open(caminho).convert("RGB")
         vigente = [(i, t) for i, t in legendas if i <= numero]
@@ -58,8 +59,8 @@ def preparar(pasta, destino):
             inicio, texto = vigente[-1]
             passo = numero - inicio
             if len(vigente) > 1 and passo == 0:
-                anterior = Image.open(destino / f"{numero - 1:04}.png").convert("RGB")
-            legendar(quadro, texto)
+                anterior = limpo
+            limpo = quadro.copy()
             if anterior is not None and len(vigente) > 1 and passo < VARRIDA:
                 # A paleta nova entra da esquerda para a direita por cima da anterior.
                 corte = round(quadro.width * (passo + 1) / (VARRIDA + 1))
@@ -68,6 +69,7 @@ def preparar(pasta, destino):
                 ImageDraw.Draw(misto).rectangle((corte - 2, 0, corte + 1, quadro.height),
                                                 fill=(255, 255, 255))
                 quadro = misto
+            legendar(quadro, texto)
         quadro.save(destino / f"{numero:04}.png", compress_level=1)
     return len(quadros)
 

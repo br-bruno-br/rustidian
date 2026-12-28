@@ -33,15 +33,15 @@ TEMAS = {
 }
 
 PASSOS = [
-    ("passo-1", (0, 0, 420, 470), {
+    ("passo-1", (0, 0, 348, 375), {
         "pt": ("Abrir a pasta", "Arquivo → Abrir pasta. O cofre do Obsidian serve como está."),
         "en": ("Open the folder", "Arquivo → Abrir pasta. Your Obsidian vault works as it is."),
     }),
-    ("passo-2", (0, 34, 460, 549), {
+    ("passo-2", (0, 34, 460, 529), {
         "pt": ("Escrever", "Markdown comum: a marcação só aparece na linha do cursor."),
         "en": ("Write", "Plain Markdown: the syntax shows only on the cursor line."),
     }),
-    ("passo-3", (0, 34, 460, 549), {
+    ("passo-3", (0, 34, 460, 529), {
         "pt": ("Ver", "Ctrl+E mostra a nota pronta, com callouts, tarefas e links."),
         "en": ("Read", "Ctrl+E shows the finished note: callouts, tasks and links."),
     }),
@@ -49,7 +49,7 @@ PASSOS = [
 
 # (captura, recorte em pontos, textos). Proporção dos recortes: 16 por 10.
 FERRAMENTAS = [
-    ("grafo", (280, 140, 1180, 702), {
+    ("grafo", (352, 175, 1264, 745), {
         "pt": ("Grafo", "O cofre inteiro, com grupos, filtros e animação no tempo."),
         "en": ("Graph", "The whole vault, with groups, filters and time playback."),
     }),
@@ -57,11 +57,11 @@ FERRAMENTAS = [
         "pt": ("Quadro", "Cartões vivos de notas, com seções e mapa mental."),
         "en": ("Canvas", "Live note cards, with sections and mind map."),
     }),
-    ("tarefas", (216, 160, 1064, 690), {
+    ("tarefas", (224, 186, 1056, 706), {
         "pt": ("Tarefas", "Atrasadas, de hoje e dos próximos 7 dias, de todas as notas."),
         "en": ("Tasks", "Overdue, today and next 7 days, across all notes."),
     }),
-    ("calendario", (384, 40, 1280, 600), {
+    ("calendario", (350, 40, 1278, 620), {
         "pt": ("Calendário", "Notas diárias, semanais e mensais, com modelos."),
         "en": ("Calendar", "Daily, weekly and monthly notes, with templates."),
     }),
@@ -219,7 +219,7 @@ def tela_nova(altura, tema):
 def simples(capturas, tema_nome, idioma):
     tema = TEMAS[tema_nome]
     coluna = (LARGURA - 2 * MARGEM - 2 * VAO) // 3
-    foto = (coluna, coluna * 515 // 460)
+    foto = (coluna, coluna * 495 // 460)
     altura = 146 + MARGEM + 170 + foto[1] + MARGEM
     tela = tela_nova(altura, tema)
     y = cabecalho(tela, *TITULOS["simples"][idioma], tema)
@@ -237,7 +237,7 @@ def simples(capturas, tema_nome, idioma):
             desenho.text((x, y + 86 + n * 34), linha, font=letra, fill=tema["fraco"])
         # A proporção do recorte do passo 1 é um pouco diferente: corta a sobra de baixo.
         largura_recorte = caixa[2] - caixa[0]
-        caixa = (caixa[0], caixa[1], caixa[2], caixa[1] + largura_recorte * 515 // 460)
+        caixa = (caixa[0], caixa[1], caixa[2], caixa[1] + largura_recorte * 495 // 460)
         imagem = recortar(capturas, f"{nome}-{tema_nome}", caixa, foto)
         colar_cartao(tela, imagem, (x, y + 170), tema)
     return tela
