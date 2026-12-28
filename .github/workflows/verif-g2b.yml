@@ -1,0 +1,77 @@
+name: Verif G2b
+
+# Verificador: antes e depois da G2b na mesma maquina, e a primeira busca nos dois lados.
+on:
+  push:
+    branches: ['u27b-g2b-verif']
+
+permissions:
+  contents: read
+
+env:
+  ORIGINAL_COMMIT: b13bc9d
+  ANTES_COMMIT: 46ec916
+
+jobs:
+  comparar:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libx11-dev libxcursor-dev libxi-dev libxrandr-dev libxinerama-dev libxkbcommon-dev libwayland-dev libegl1-mesa-dev
+      - name: Install declared Rust toolchain
+        run: rustup toolchain install 1.95.0 --profile minimal
+      - name: Build after, before and the original (the original only as a binary)
+        run: |
+          cargo +1.95.0 build --release --locked --example editor_benchmark --example verif_g2b_busca
+          git worktree add -q --detach ../antes "$ANTES_COMMIT"
+          cp examples/verif_g2b_busca.rs ../antes/examples/
+          (cd ../antes && cargo +1.95.0 build --release --locked --example editor_benchmark --example verif_g2b_busca)
+          git clone -q --filter=blob:none https://github.com/MasihMoafi/rustidian ../original
+          git -C ../original checkout -q "$ORIGINAL_COMMIT"
+          cp examples/verif_g2b_busca.rs ../original/examples/
+          (cd ../original && cargo +1.95.0 build --release --example verif_g2b_busca)
+          python3 -I scripts/medicoes/gerar.py "$RUNNER_TEMP/cargas"
+      - name: First search, then repeated (one open per clean home)
+        run: |
+          for rodada in 1 2 3 4 5 6 7 8 9; do
+            for lado in antes depois original; do
+              case $lado in antes) dir=../antes;; depois) dir=.;; original) dir=../original;; esac
+              casa=$(mktemp -d)
+              echo "BUSCA $lado $rodada $(HOME=$casa XDG_STATE_HOME=$casa/state XDG_DATA_HOME=$casa/data XDG_CONFIG_HOME=$casa/config $dir/target/release/examples/verif_g2b_busca "$RUNNER_TEMP/cargas/cofre")"
+            done
+          done
+      - name: Editor before and after, interleaved (7 rounds)
+        run: |
+          cat > "$RUNNER_TEMP/resumir.py" <<'PY'
+          import json, statistics, sys
+          todos = {}
+          ordem = []
+          for linha in open(sys.argv[1]):
+              lado, nome, dados = linha.split("\t", 2)
+              for c in json.loads(dados)["conditions"]:
+                  for chave, parte in (("edited", "digitando"), ("stable", "parado")):
+                      k = f"{nome} {c['blocks']} {parte}"
+                      if k not in todos:
+                          todos[k] = {"antes": [], "depois": []}
+                          ordem.append(k)
+                      todos[k][lado].append(statistics.median(a["ui_us"] + a["tessellate_us"] for a in c[chave]))
+          for k in ordem:
+              a, d = (statistics.median(todos[k][l]) for l in ("antes", "depois"))
+              print(f"EDITOR {k}: antes={a} [{min(todos[k]['antes'])}-{max(todos[k]['antes'])}] depois={d} [{min(todos[k]['depois'])}-{max(todos[k]['depois'])}] {100*(d/a-1):+.1f}%")
+          PY
+          for rodada in 1 2 3 4 5 6 7; do
+            ordem="antes depois"; [ $((rodada % 2)) = 0 ] && ordem="depois antes"
+            for lado in $ordem; do
+              dir=.; [ $lado = antes ] && dir=../antes
+              bin=$dir/target/release/examples/editor_benchmark
+              printf '%s\trepetido\t%s\n' $lado "$($bin | jq -c .)" >> "$RUNNER_TEMP/editor.tsv"
+              printf '%s\tnota\t%s\n' $lado "$($bin --note "$RUNNER_TEMP/cargas/grande.md" --edits 50 | jq -c .)" >> "$RUNNER_TEMP/editor.tsv"
+            done
+          done
+          python3 -I "$RUNNER_TEMP/resumir.py" "$RUNNER_TEMP/editor.tsv"
