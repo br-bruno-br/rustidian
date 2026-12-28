@@ -182,12 +182,20 @@ pub fn ancora(g: &Geometria, ligacao: &Ligacao, outro: Ponto, folga: f64) -> (Po
             saida,
         );
     }
-    // No contorno de verdade (o losango e a elipse não vão até o canto da caixa).
-    let longe = largura + altura + folga;
-    let de = [ponto[0] + fora[0] * longe, ponto[1] + fora[1] * longe];
-    let para = [ponto[0] - fora[0] * longe, ponto[1] - fora[1] * longe];
-    let encosta = entrada(g, de, para, folga)
-        .unwrap_or([ponto[0] + fora[0] * folga, ponto[1] + fora[1] * folga]);
+    // No contorno de verdade (o losango e a elipse não vão até o canto da caixa), na reta do
+    // rumo: o trecho que chega por ela não passa por dentro. Quando essa reta não toca a forma
+    // (o canto de um losango, uma forma girada), vale a mais próxima dela na direção do meio.
+    let longe = 2.0 * (largura + altura) + folga;
+    let encosta = [0.0, 0.25, 0.5, 0.75, 1.0].into_iter().find_map(|puxa| {
+        let alvo = [
+            ponto[0] + (c[0] - ponto[0]) * puxa,
+            ponto[1] + (c[1] - ponto[1]) * puxa,
+        ];
+        let de = [alvo[0] + saida[0] * longe, alvo[1] + saida[1] * longe];
+        let para = [alvo[0] - saida[0] * longe, alvo[1] - saida[1] * longe];
+        entrada(g, de, para, folga)
+    });
+    let encosta = encosta.unwrap_or([ponto[0] + fora[0] * folga, ponto[1] + fora[1] * folga]);
     (encosta, saida)
 }
 
@@ -289,7 +297,7 @@ pub fn caixa(g: &Geometria) -> Caixa {
         )
 }
 
-/// O lado para o qual `p` está fora da caixa, se está.
+/// O lado para o qual `p` está fora da caixa (ou na borda dela), se está.
 pub fn lado_de(c: Caixa, p: Ponto) -> Option<Rumo> {
     [
         ([-1.0, 0.0], c[0] - p[0]),
@@ -298,7 +306,7 @@ pub fn lado_de(c: Caixa, p: Ponto) -> Option<Rumo> {
         ([0.0, 1.0], p[1] - c[3]),
     ]
     .into_iter()
-    .filter(|&(_, fora)| fora > 0.0)
+    .filter(|&(_, fora)| fora > -0.02)
     .max_by(|a, b| a.1.total_cmp(&b.1))
     .map(|(lado, _)| lado)
 }
@@ -595,7 +603,7 @@ fn encaixar(c: &Cotovelo, pontos: &[Ponto], fixos: &[Trecho]) -> Option<Vec<Pont
             let ate_dentro = k - usize::from(j > 0);
             p.extend_from_slice(&miolo[de_dentro..ate_dentro]);
             p.extend_from_slice(final_);
-            let p = enxugar(p);
+            let p = sem_voltas(enxugar(p));
             if serve(c, &p) && achar_fixos(&p, fixos).len() == fixos.len() {
                 return Some(p);
             }
@@ -612,7 +620,7 @@ pub fn ajeitar(
     proposto: Vec<Ponto>,
     mut fixos: Vec<Trecho>,
 ) -> (Vec<Ponto>, Vec<usize>) {
-    let proposto = enxugar(proposto);
+    let proposto = sem_voltas(enxugar(proposto));
     if serve(c, &proposto) {
         let indices = achar_fixos(&proposto, &fixos);
         return (proposto, indices);
@@ -629,6 +637,44 @@ pub fn ajeitar(
         }
     }
     (rota_livre(c), Vec::new())
+}
+
+/// Onde o trecho de `c` a `d` torna a tocar o de `a` a `b`: a ponta de um no outro, ou um pedaço
+/// em comum. Dois trechos que só se cruzam não contam.
+fn toque(a: Ponto, b: Ponto, c: Ponto, d: Ponto) -> Option<Ponto> {
+    let menor = |k: usize| a[k].min(b[k]).max(c[k].min(d[k]));
+    let maior = |k: usize| a[k].max(b[k]).min(c[k].max(d[k]));
+    if (0..2).any(|k| menor(k) > maior(k) + 0.011) {
+        return None;
+    }
+    // O ponto em comum mais perto de `a`.
+    let x = [0, 1].map(|k| a[k].clamp(menor(k), maior(k).max(menor(k))));
+    let pedaco = (0..2).any(|k| maior(k) - menor(k) > 0.011);
+    let ponta = [a, b, c, d]
+        .iter()
+        .any(|q| (q[0] - x[0]).abs() < 0.011 && (q[1] - x[1]).abs() < 0.011);
+    (pedaco || ponta).then_some(x)
+}
+
+/// Tira as voltas do caminho sobre si: um trecho que torna a tocar um anterior (no mesmo ponto ou
+/// correndo por cima) corta o que há entre os dois.
+pub fn sem_voltas(mut pontos: Vec<Ponto>) -> Vec<Ponto> {
+    loop {
+        let trechos = pontos.len().saturating_sub(1);
+        let volta = (0..trechos).find_map(|i| {
+            (i + 2..trechos).rev().find_map(|j| {
+                toque(pontos[i], pontos[i + 1], pontos[j], pontos[j + 1]).map(|x| (i, j, x))
+            })
+        });
+        let Some((i, j, x)) = volta else {
+            return pontos;
+        };
+        // Cada volta tirada deixa o caminho mais curto em pontos.
+        let mut nova = pontos[..=i].to_vec();
+        nova.push(x);
+        nova.extend_from_slice(&pontos[j + 1..]);
+        pontos = enxugar(nova);
+    }
 }
 
 /// O meio do caminho, onde vai o rótulo de uma linha ou seta.
@@ -758,6 +804,54 @@ mod tests {
             vec![([50.0, 30.0], [50.0, 100.0])],
         );
         assert!(serve(&c, &p) && fixos.is_empty(), "{p:?} {fixos:?}");
+    }
+
+    #[test]
+    fn a_volta_sobre_si_sai_e_o_cruzamento_fica() {
+        let volta = vec![
+            [0.0, 0.0],
+            [0.0, 40.0],
+            [30.0, 40.0],
+            [30.0, 20.0],
+            [0.0, 20.0],
+            [0.0, 60.0],
+        ];
+        assert_eq!(sem_voltas(volta), [[0.0, 0.0], [0.0, 60.0]]);
+        let cruzado = vec![
+            [0.0, 10.0],
+            [40.0, 10.0],
+            [40.0, 40.0],
+            [20.0, 40.0],
+            [20.0, 0.0],
+        ];
+        assert_eq!(sem_voltas(cruzado.clone()), cruzado);
+    }
+
+    #[test]
+    fn a_ponta_de_forma_girada_chega_por_fora() {
+        let bruto = json!({"type": "ellipse", "x": -660, "y": 400, "width": 240, "height": 210,
+            "angle": 0.7});
+        let elipse = Geometria::de_bruto(bruto.as_object().expect("objeto"));
+        let ligacao = Ligacao {
+            elemento_id: "b".to_owned(),
+            focus: None,
+            gap: None,
+            ponto_fixo: Some((1.0, 0.5)),
+            modo: None,
+            bruto: Default::default(),
+        };
+        let (p, r) = ancora(&elipse, &ligacao, [0.0, 0.0], 4.0);
+        // Saindo da ponta pelo rumo, nunca se entra na forma.
+        let c = centro(&elipse);
+        for passo in 0..300 {
+            let q = [
+                p[0] + r[0] * f64::from(passo),
+                p[1] + r[1] * f64::from(passo),
+            ];
+            let q = girar(q, c, -elipse.angulo);
+            let (x, y) = ((q[0] - c[0]) / 120.0, (q[1] - c[1]) / 105.0);
+            assert!(x * x + y * y > 1.0, "{p:?} {r:?} {passo}");
+        }
     }
 
     #[test]

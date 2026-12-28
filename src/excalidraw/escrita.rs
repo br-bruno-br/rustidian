@@ -1001,6 +1001,10 @@ impl CenaEditavel {
     fn cotovelo(&self, g: &Geometria, s: Ponto, e: Ponto) -> ligacoes::Cotovelo {
         let pontos = desenho::pontos_absolutos(g);
         let n = pontos.len();
+        let centro = |ligacao: &Option<Ligacao>, ou: Ponto| {
+            self.presa(ligacao)
+                .map_or(ou, |(_, f)| [f.x + f.largura / 2.0, f.y + f.altura / 2.0])
+        };
         let ponta = |ligacao: &Option<Ligacao>, p: Ponto, vizinho: Ponto, outra: Ponto| {
             let reto = ligacoes::rumo([vizinho[0] - p[0], vizinho[1] - p[1]]);
             let Some((l, forma)) = self.presa(ligacao) else {
@@ -1008,12 +1012,22 @@ impl CenaEditavel {
             };
             let caixa = ligacoes::caixa(&forma);
             let folga = l.gap.unwrap_or(5.0).clamp(0.0, 32.0);
-            let saida = ligacoes::lado_de(caixa, p)
-                .unwrap_or_else(|| ligacoes::ancora(&forma, &l, outra, folga).1);
+            let (ancora, da_ancora) = ligacoes::ancora(&forma, &l, outra, folga);
+            // Na âncora, vale o rumo dela; fora dali, o lado em que a ponta está.
+            let saida = if junto(ancora, p) {
+                da_ancora
+            } else {
+                ligacoes::lado_de(caixa, p).unwrap_or(da_ancora)
+            };
             (saida, Some(caixa))
         };
-        let (saida, de) = ponta(&g.ligacao_inicio, s, pontos[1], e);
-        let (chegada, ate) = ponta(&g.ligacao_fim, e, pontos[n - 2], s);
+        let (saida, de) = ponta(&g.ligacao_inicio, s, pontos[1], centro(&g.ligacao_fim, e));
+        let (chegada, ate) = ponta(
+            &g.ligacao_fim,
+            e,
+            pontos[n - 2],
+            centro(&g.ligacao_inicio, s),
+        );
         ligacoes::Cotovelo {
             inicio: s,
             saida,
@@ -1073,8 +1087,20 @@ impl CenaEditavel {
                 ligacoes::ancora(f, l, outro, folga)
             })
         };
-        let novo_inicio = nova(&inicio, meio(&fim, pontos[n - 1])).filter(|_| mudou_inicio);
-        let novo_fim = nova(&fim, meio(&inicio, pontos[0])).filter(|_| mudou_fim);
+        // A ponta que não mudou também é refeita quando o lado em que ficou já não é o da
+        // âncora: dali o trecho passaria por dentro da própria forma.
+        let troca_de_lado = |ponta: &Option<(Ligacao, Geometria)>,
+                             (ancora, saida): (Ponto, ligacoes::Rumo),
+                             p: Ponto| {
+            !junto(ancora, p)
+                && ponta
+                    .as_ref()
+                    .is_some_and(|(_, f)| ligacoes::lado_de(ligacoes::caixa(f), p) != Some(saida))
+        };
+        let novo_inicio = nova(&inicio, meio(&fim, pontos[n - 1]))
+            .filter(|&a| mudou_inicio || troca_de_lado(&inicio, a, pontos[0]));
+        let novo_fim = nova(&fim, meio(&inicio, pontos[0]))
+            .filter(|&a| mudou_fim || troca_de_lado(&fim, a, pontos[n - 1]));
         let s = novo_inicio.map_or(pontos[0], |(s, _)| s);
         let e = novo_fim.map_or(pontos[n - 1], |(e, _)| e);
         let mut cotovelo = self.cotovelo(&g, s, e);
@@ -2165,6 +2191,11 @@ impl CenaEditavel {
             }
         }
     }
+}
+
+/// A ponta está na âncora, a menos do arredondamento do arquivo.
+fn junto(a: Ponto, b: Ponto) -> bool {
+    (a[0] - b[0]).hypot(a[1] - b[1]) < 0.05
 }
 
 /// As caixas dos dois elementos se tocam (numa linha, a dos pontos).
