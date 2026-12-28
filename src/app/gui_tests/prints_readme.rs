@@ -531,6 +531,9 @@ fn prints_readme_calendario() {
     session.settle();
     expandir(&mut session, "Diario");
     gravar(&mut session, "calendario.png");
+    // A versão escura do mosaico usa o mesmo calendário, no tema escuro.
+    vestir(&mut session, Palette::Forest, true);
+    gravar(&mut session, "calendario-escuro.png");
 }
 
 #[test]
@@ -891,13 +894,17 @@ fn prints_readme_tarefas() {
             "# Viagem\n\n- [ ] Comprar as passagens 📅 2026-12-30\n- [ ] Reservar a pousada 📅 2027-01-03\n",
         ),
     ];
-    let mut session = abrir(&cofre, Palette::Signature, false);
+    // Janela estreita: a vista fica do formato do cartão do mosaico e o enche inteiro.
+    let mut session = abrir_tam(&cofre, Palette::Signature, false, [640.0, ALTURA]);
     session.app_mut().tarefas.today_override = chrono::NaiveDate::from_ymd_opt(2026, 12, 27);
     leitura(&mut session, "Loja Maré.md");
     session.command("Mostrar tarefas com data");
     session.wait_for(|app| app.tarefas.open);
     session.settle();
-    gravar(&mut session, "tarefas.png");
+    for escuro in [false, true] {
+        vestir(&mut session, Palette::Signature, escuro);
+        gravar(&mut session, &format!("tarefas-{}.png", modo(escuro)));
+    }
 }
 
 /// O cofre em que o workflow roda o `nota` (o Rustidian sem tela); a saída dele vira a imagem do

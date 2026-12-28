@@ -10,7 +10,7 @@ O terminal do mosaico é desenhado com a saída real do `nota` (`<capturas>/term
 import pathlib
 import sys
 
-from PIL import Image, ImageDraw, ImageFilter, ImageFont
+from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont
 
 RAIZ = pathlib.Path(__file__).resolve().parents[2]
 ESCALA = 2  # pixels por ponto das capturas
@@ -57,7 +57,7 @@ FERRAMENTAS = [
         "pt": ("Quadro", "Cartões vivos de notas, com seções e mapa mental."),
         "en": ("Canvas", "Live note cards, with sections and mind map."),
     }),
-    ("tarefas", (222, 186, 1062, 711), {
+    ("tarefas", None, {
         "pt": ("Tarefas", "Atrasadas, de hoje e dos próximos 7 dias, de todas as notas."),
         "en": ("Tasks", "Overdue, today and next 7 days, across all notes."),
     }),
@@ -154,6 +154,27 @@ def recortar(capturas, nome, caixa, tamanho):
     if caixa[2] > imagem.width or caixa[3] > imagem.height:
         raise SystemExit(f"recorte {caixa} fora da captura {nome} {imagem.size}")
     return imagem.crop(caixa).resize(tamanho, Image.LANCZOS)
+
+
+def janela(capturas, nome, tamanho):
+    """Só a janela aberta no meio da captura, sem o fundo escurecido: a moldura é a área que tem
+    a cor de fundo da janela (a cor mais comum do miolo)."""
+    imagem = Image.open(capturas / f"{nome}.png").convert("RGB")
+    l, a = imagem.size
+    miolo = imagem.crop((l // 4, a * 3 // 8, l * 3 // 4, a * 5 // 8))
+    fundo = max(miolo.getcolors(miolo.width * miolo.height))[1]
+    diferenca = ImageChops.difference(imagem, Image.new("RGB", imagem.size, fundo))
+    r, g, b = diferenca.split()
+    igual = ImageChops.lighter(ImageChops.lighter(r, g), b).point(lambda v: 255 if v == 0 else 0)
+    caixa = igual.getbbox()
+    largura, altura = caixa[2] - caixa[0], caixa[3] - caixa[1]
+    certa = largura * tamanho[1] // tamanho[0]
+    if not 0.8 * certa <= altura <= 1.25 * certa:
+        raise SystemExit(f"janela {largura}x{altura} em {nome}: longe do formato do cartão")
+    # O que faltar embaixo é completado com o fundo da própria janela; o que sobrar é cortado.
+    saida = Image.new("RGB", (largura, certa), fundo)
+    saida.paste(imagem.crop((caixa[0], caixa[1], caixa[2], caixa[1] + min(altura, certa))), (0, 0))
+    return saida.resize(tamanho, Image.LANCZOS)
 
 
 def terminal(capturas, tamanho):
@@ -261,6 +282,10 @@ def ferramentas(capturas, tema_nome, idioma):
             imagem = terminal(capturas, foto)
         elif nome == "mais":
             imagem = cartao_mais(foto, tema, idioma)
+        elif nome == "tarefas":
+            imagem = janela(capturas, f"tarefas-{tema_nome}", foto)
+        elif nome == "calendario" and tema_nome == "escuro":
+            imagem = recortar(capturas, "calendario-escuro", caixa, foto)
         else:
             imagem = recortar(capturas, nome, caixa, foto)
         colar_cartao(tela, imagem, (x, y), tema)
