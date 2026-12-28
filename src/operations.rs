@@ -322,7 +322,7 @@ impl Vault {
             .retain(|path| !path.starts_with(&destination));
         self.folders.retain(|path| !path.starts_with(&destination));
         self.notes.extend(index.notes.into_iter().map(|mut note| {
-            note.path = destination.join(note.path);
+            note.set_path(destination.join(&note.path));
             note
         }));
         self.attachments.extend(
@@ -1076,7 +1076,7 @@ impl Vault {
     /// Os caminhos do índice depois de `from` virar `to`; quem chama refaz a busca por caminho.
     fn move_in_index(&mut self, from: &Path, to: &Path, folder: bool) {
         for note in &mut self.notes {
-            note.path = moved_path(&note.path, from, to, folder);
+            note.set_path(moved_path(&note.path, from, to, folder));
         }
         if folder {
             for path in &mut self.folders {

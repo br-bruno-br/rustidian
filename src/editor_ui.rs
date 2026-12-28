@@ -4997,6 +4997,7 @@ fn layout(
     let bold = crate::theme::fonts::text("bold");
     let semibold = crate::theme::fonts::text("semibold");
     let italic = crate::theme::fonts::text("italic");
+    let regular = crate::theme::fonts::text("regular");
     let mut character = 0;
     // Where each task's text begins, in text order.
     let mut task_texts = task_text_starts(text, parsed).into_iter().peekable();
@@ -5065,7 +5066,7 @@ fn layout(
             } else if style.html.italic.unwrap_or(style.italic) {
                 italic.clone()
             } else {
-                crate::theme::fonts::text("regular")
+                regular.clone()
             };
             let color = if hidden {
                 Color32::TRANSPARENT
