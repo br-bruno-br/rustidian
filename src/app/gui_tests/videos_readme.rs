@@ -569,7 +569,8 @@ fn videos_readme_desenho() {
     filme.mover(borda, 5);
     filme.clicar();
     filme.parar(4);
-    let ate = filme.no_desenho([130.0, 261.0]);
+    // Para a esquerda, onde não há nada: não passa por cima do cotovelo.
+    let ate = filme.no_desenho([-100.0, 261.0]);
     filme.arrastar(ate, 8);
     filme.parar(2);
 
@@ -600,7 +601,7 @@ fn videos_readme_desenho() {
         .to_owned();
     let caixa = &cena.elemento(&nova).expect("a caixa nova").bruto;
     assert!(
-        caixa["x"].as_f64().unwrap_or(0.0) > 60.0,
+        caixa["x"].as_f64().unwrap_or(0.0) < -60.0,
         "a caixa não andou: {}",
         caixa["x"]
     );

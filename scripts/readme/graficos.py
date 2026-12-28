@@ -123,7 +123,15 @@ def diferenca(linha):
     return (linha["nosso"]["mediana"] / linha["original"]["mediana"] - 1) * 100
 
 
-def por_cento(valor):
+def acima(valor):
+    """Acima do original, mesmo que por uma fração: a linha é destacada e não some no arredondamento."""
+    return round(valor, 1) > 0
+
+
+def por_cento(valor, idioma):
+    if acima(valor) and valor < 0.5:
+        texto = f"{valor:+.1f}%"
+        return texto.replace(".", ",") if idioma == "pt" else texto
     return f"{valor:+.0f}%"
 
 
@@ -168,7 +176,7 @@ def painel(nome, idioma, tema, linhas, dados):
         for chave, rotulo_pt, rotulo_en in itens:
             linha = linhas[chave]
             delta = diferenca(linha)
-            pior = round(delta) > 0
+            pior = acima(delta)
             if pior:
                 corpo.append(f'<rect x="12" y="{y - 2}" width="{LARGURA - 24}" height="40" rx="6" fill="{t["realce"]}"/>')
             corpo.append(texto(ROTULO - 14, y + 23, rotulo_pt if idioma == "pt" else rotulo_en,
@@ -184,10 +192,10 @@ def painel(nome, idioma, tema, linhas, dados):
                                    halo=t["realce"] if pior else t["fundo"]))
             if pior:
                 corpo.append(f'<path d="M778 {y + 9}l7 12h-14z" fill="{t["aviso"]}"/>')
-                corpo.append(texto(LARGURA - 24, y + 20, por_cento(delta), t["texto"], 16, 700, "end"))
+                corpo.append(texto(LARGURA - 24, y + 20, por_cento(delta, idioma), t["texto"], 16, 700, "end"))
                 corpo.append(texto(LARGURA - 24, y + 34, pior_em(linha, x), t["texto"], 11, ancora="end"))
             else:
-                corpo.append(texto(LARGURA - 24, y + 23, por_cento(delta), t["texto"], 16, 700, "end"))
+                corpo.append(texto(LARGURA - 24, y + 23, por_cento(delta, idioma), t["texto"], 16, 700, "end"))
             y += 44
         guias.append(f'<line x1="{referencia}" y1="{inicio - 2}" x2="{referencia}" y2="{y - 6}" '
                      f'stroke="{t["fraco"]}" stroke-width="1" stroke-dasharray="4 4"/>')
@@ -260,8 +268,8 @@ def tabela(dados, idioma):
             continue
         if not linha["nosso"] or not linha["original"] or not linha["original"]["mediana"]:
             continue
-        delta = por_cento(diferenca(linha))
-        if round(diferenca(linha)) > 0:
+        delta = por_cento(diferenca(linha), idioma)
+        if acima(diferenca(linha)):
             delta = f"**{delta}**"
         saida.append(f"| {nome_da_linha(chave, idioma)} | {celula(linha['nosso'], linha['unidade'], idioma)} | "
                      f"{celula(linha['original'], linha['unidade'], idioma)} | {delta} |")

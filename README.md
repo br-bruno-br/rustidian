@@ -298,7 +298,9 @@ Garantias que existem no código e têm testes automatizados.
 
 O nosso contra o [original](https://github.com/MasihMoafi/rustidian) (commit `b13bc9d`, só compilado e executado), no mesmo runner, em 5 rodadas intercaladas, mediana de cada uma. É **medição de CPU em Linux no CI, sem GPU**: compara o custo do código, não é a fluidez na sua máquina.
 
-O nosso fica abaixo em quase tudo e **perde em duas linhas**: buscar um termo que não existe (**+16%**, 0,21 contra 0,18 ms) e a memória de pico com a nota grande (**+2%**, 242 contra 238 MB). Abrir o cofre foi medido sem a foto do índice, que o original não tem.
+O nosso fica abaixo em quase tudo e **está acima em duas linhas**: ler Markdown de 104 KB (**+9%**, 4,33 contra 3,96 ms na mediana, com faixas que se cruzam: 2,43 a 6,24 ms contra 3,86 a 7,68) e o binário release (**+0,2%**, 54,2 contra 54,1 MB; a edição completa do desenho o fez crescer cerca de 1,2 MB). Abrir o cofre foi medido sem a foto do índice, que o original não tem.
+
+A busca tem dois custos. A primeira depois de abrir o cofre prepara o texto em minúsculas: achando as 5000 notas (“connected”) ficou 41% abaixo; procurando um termo que não existe, numa [medição à parte](https://github.com/br-bruno-br/rustidian/actions/runs/52209292513), cerca de 27% abaixo. As buscas repetidas, marcadas assim nos gráficos, ficaram de 32% a 88% abaixo (termo que não existe: −53%).
 
 <p align="center">
 <picture>
@@ -327,53 +329,53 @@ O nosso fica abaixo em quase tudo e **perde em duas linhas**: buscar um termo qu
 <!-- medicoes:inicio -->
 | Medida | Este fork | Original | Diferença |
 | --- | ---: | ---: | ---: |
-| Editor, 20 blocos iguais: digitando | 474 µs | 802 µs | -41% |
-| Editor, 20 blocos iguais: parado | 30,0 µs | 138 µs | -78% |
-| Editor, 20 blocos iguais: primeiro quadro | 20,9 ms | 23,2 ms | -10% |
-| Editor, 200 blocos iguais: digitando | 1,51 ms | 3,92 ms | -61% |
-| Editor, 200 blocos iguais: parado | 79,0 µs | 1,18 ms | -93% |
-| Editor, 200 blocos iguais: primeiro quadro | 17,4 ms | 27,1 ms | -36% |
-| Editor, 500 blocos iguais: digitando | 3,80 ms | 9,98 ms | -62% |
-| Editor, 500 blocos iguais: parado | 234 µs | 2,93 ms | -92% |
-| Editor, 500 blocos iguais: primeiro quadro | 36,2 ms | 60,8 ms | -40% |
-| Editor, 20 blocos variados: digitando | 490 µs | 824 µs | -41% |
-| Editor, 20 blocos variados: parado | 30,0 µs | 138 µs | -78% |
-| Editor, 20 blocos variados: primeiro quadro | 22,7 ms | 25,6 ms | -12% |
-| Editor, 200 blocos variados: digitando | 1,56 ms | 3,97 ms | -61% |
-| Editor, 200 blocos variados: parado | 78,5 µs | 1,19 ms | -93% |
-| Editor, 200 blocos variados: primeiro quadro | 38,0 ms | 55,8 ms | -32% |
-| Editor, 500 blocos variados: digitando | 3,96 ms | 10,1 ms | -61% |
-| Editor, 500 blocos variados: parado | 229 µs | 2,98 ms | -92% |
-| Editor, 500 blocos variados: primeiro quadro | 74,5 ms | 109 ms | -31% |
-| Editor, nota de 564 KB: digitando | 33,3 ms | 94,2 ms | -65% |
-| Editor, nota de 564 KB: parado | 3,83 ms | 29,8 ms | -87% |
-| Editor, nota de 564 KB: primeiro quadro | 333 ms | 515 ms | -35% |
-| Abrir o cofre de 5000 notas, sem a foto do índice | 14,5 ms | 16,2 ms | -10% |
-| Ler Markdown de 104 KB | 3,36 ms | 3,65 ms | -8% |
-| Buscar “connected” em 5000 notas | 1,31 ms | 2,12 ms | -38% |
-| Buscar “note 04999” | 0,35 ms | 0,39 ms | -11% |
-| Buscar “你好” | 0,21 ms | 0,61 ms | -65% |
-| Buscar um termo que não existe | 0,21 ms | 0,18 ms | **+16%** |
-| Backlinks, 2000 notas: indexar | 5,49 ms | 6,04 ms | -9% |
-| Backlinks: primeira consulta | 12,8 ms | 13,5 ms | -5% |
-| Explorador, 100 notas: interface | 55,0 µs | 61,0 µs | -10% |
-| Explorador, 100 notas: tesselação | 6,00 µs | 6,00 µs | +0% |
-| Explorador, 1000 notas: interface | 57,0 µs | 92,0 µs | -38% |
-| Explorador, 1000 notas: tesselação | 6,00 µs | 6,00 µs | +0% |
-| Explorador, 5000 notas: interface | 69,0 µs | 228 µs | -70% |
-| Explorador, 5000 notas: tesselação | 6,00 µs | 7,00 µs | -14% |
-| Memória: editor, blocos iguais | 61,1 MB | 66,5 MB | -8% |
-| Memória: editor, blocos variados | 71,8 MB | 76,3 MB | -6% |
-| Memória: editor, nota grande | 242 MB | 238 MB | **+2%** |
+| Editor, 20 blocos iguais: digitando | 482 µs | 856 µs | -44% |
+| Editor, 20 blocos iguais: parado | 30,0 µs | 154 µs | -80% |
+| Editor, 20 blocos iguais: primeiro quadro | 22,5 ms | 24,7 ms | -9% |
+| Editor, 200 blocos iguais: digitando | 1,35 ms | 4,14 ms | -67% |
+| Editor, 200 blocos iguais: parado | 88,5 µs | 1,29 ms | -93% |
+| Editor, 200 blocos iguais: primeiro quadro | 20,0 ms | 30,9 ms | -35% |
+| Editor, 500 blocos iguais: digitando | 3,38 ms | 10,5 ms | -68% |
+| Editor, 500 blocos iguais: parado | 204 µs | 3,21 ms | -94% |
+| Editor, 500 blocos iguais: primeiro quadro | 41,0 ms | 69,7 ms | -41% |
+| Editor, 20 blocos variados: digitando | 490 µs | 864 µs | -43% |
+| Editor, 20 blocos variados: parado | 30,0 µs | 154 µs | -81% |
+| Editor, 20 blocos variados: primeiro quadro | 24,3 ms | 27,0 ms | -10% |
+| Editor, 200 blocos variados: digitando | 1,38 ms | 4,23 ms | -67% |
+| Editor, 200 blocos variados: parado | 92,0 µs | 1,32 ms | -93% |
+| Editor, 200 blocos variados: primeiro quadro | 40,4 ms | 59,2 ms | -32% |
+| Editor, 500 blocos variados: digitando | 3,54 ms | 10,7 ms | -67% |
+| Editor, 500 blocos variados: parado | 219 µs | 3,30 ms | -93% |
+| Editor, 500 blocos variados: primeiro quadro | 76,9 ms | 114 ms | -33% |
+| Editor, nota de 564 KB: digitando | 30,3 ms | 96,1 ms | -68% |
+| Editor, nota de 564 KB: parado | 2,92 ms | 31,3 ms | -91% |
+| Editor, nota de 564 KB: primeiro quadro | 382 ms | 583 ms | -35% |
+| Abrir o cofre de 5000 notas, sem a foto do índice | 23,4 ms | 25,2 ms | -7% |
+| Ler Markdown de 104 KB | 4,33 ms | 3,96 ms | **+9%** |
+| Primeira busca (“connected”, 5000 notas) | 1,55 ms | 2,62 ms | -41% |
+| Busca repetida: “note 04999” | 0,30 ms | 0,44 ms | -32% |
+| Busca repetida: “你好” | 0,10 ms | 0,83 ms | -88% |
+| Busca repetida: termo que não existe | 0,10 ms | 0,21 ms | -53% |
+| Backlinks, 2000 notas: indexar | 8,57 ms | 9,03 ms | -5% |
+| Backlinks: primeira consulta | 14,8 ms | 15,2 ms | -3% |
+| Explorador, 100 notas: interface | 51,0 µs | 61,0 µs | -16% |
+| Explorador, 100 notas: tesselação | 6,00 µs | 7,00 µs | -14% |
+| Explorador, 1000 notas: interface | 55,0 µs | 89,0 µs | -38% |
+| Explorador, 1000 notas: tesselação | 6,00 µs | 7,00 µs | -14% |
+| Explorador, 5000 notas: interface | 72,0 µs | 243 µs | -70% |
+| Explorador, 5000 notas: tesselação | 7,00 µs | 8,00 µs | -12% |
+| Memória: editor, blocos iguais | 57,9 MB | 66,2 MB | -13% |
+| Memória: editor, blocos variados | 66,7 MB | 76,5 MB | -13% |
+| Memória: editor, nota grande | 227 MB | 238 MB | -5% |
 | Memória: cofre de 5000 notas | 16,2 MB | 16,6 MB | -2% |
-| Memória: backlinks | 6,48 MB | 7,21 MB | -10% |
-| Memória: explorador | 15,2 MB | 21,4 MB | -29% |
-| Binário release (Linux) | 53,0 MB | 54,1 MB | -2% |
+| Memória: backlinks | 6,19 MB | 7,26 MB | -15% |
+| Memória: explorador | 15,4 MB | 21,2 MB | -28% |
+| Binário release (Linux) | 54,2 MB | 54,1 MB | **+0,2%** |
 <!-- medicoes:fim -->
 
 </details>
 
-Fonte: [run 52189036091](https://github.com/br-bruno-br/rustidian/actions/runs/52189036091) do workflow [`medicoes.yml`](.github/workflows/medicoes.yml); os dados estão em [`medicoes.json`](docs/images/readme/medicoes/medicoes.json).
+Fonte: [run 52224683694](https://github.com/br-bruno-br/rustidian/actions/runs/52224683694) do workflow [`medicoes.yml`](.github/workflows/medicoes.yml); os dados estão em [`medicoes.json`](docs/images/readme/medicoes/medicoes.json).
 
 ### E o Obsidian? (fonte externa)
 
