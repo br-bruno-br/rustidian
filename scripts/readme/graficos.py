@@ -56,10 +56,10 @@ PAINEIS = {
         "grupos": [
             (("Cofre de 5000 notas", "Vault of 5000 notes"), [
                 ("cofre 5000: abrir/indexar", "Abrir o cofre (sem foto do índice)", "Open vault (no index snapshot)"),
-                ("cofre 5000: busca \"connected\"", "Buscar “connected”", "Search “connected”"),
-                ("cofre 5000: busca \"note 04999\"", "Buscar “note 04999”", "Search “note 04999”"),
-                ("cofre 5000: busca \"你好\"", "Buscar “你好”", "Search “你好”"),
-                ("cofre 5000: busca \"absent_query_zzzz\"", "Buscar um termo que não existe", "Search an absent term"),
+                ("cofre 5000: busca \"connected\"", "Primeira busca: “connected”", "First search: “connected”"),
+                ("cofre 5000: busca \"note 04999\"", "Busca repetida: “note 04999”", "Repeated search: “note 04999”"),
+                ("cofre 5000: busca \"你好\"", "Busca repetida: “你好”", "Repeated search: “你好”"),
+                ("cofre 5000: busca \"absent_query_zzzz\"", "Busca repetida: termo que não existe", "Repeated search: absent term"),
                 ("cofre: parse de markdown 104 KB", "Ler Markdown de 104 KB", "Parse 104 KB of Markdown"),
             ]),
             (("Backlinks, 2000 notas", "Backlinks, 2000 notes"), [
@@ -209,10 +209,10 @@ def celula(lado, unidade, idioma):
 NOMES = {
     "cofre 5000: abrir/indexar": ("Abrir o cofre de 5000 notas, sem a foto do índice", "Open the 5000-note vault, no index snapshot"),
     "cofre: parse de markdown 104 KB": ("Ler Markdown de 104 KB", "Parse 104 KB of Markdown"),
-    "cofre 5000: busca \"connected\"": ("Buscar “connected” em 5000 notas", "Search “connected” in 5000 notes"),
-    "cofre 5000: busca \"note 04999\"": ("Buscar “note 04999”", "Search “note 04999”"),
-    "cofre 5000: busca \"你好\"": ("Buscar “你好”", "Search “你好”"),
-    "cofre 5000: busca \"absent_query_zzzz\"": ("Buscar um termo que não existe", "Search an absent term"),
+    "cofre 5000: busca \"connected\"": ("Primeira busca (“connected”, 5000 notas)", "First search (“connected”, 5000 notes)"),
+    "cofre 5000: busca \"note 04999\"": ("Busca repetida: “note 04999”", "Repeated search: “note 04999”"),
+    "cofre 5000: busca \"你好\"": ("Busca repetida: “你好”", "Repeated search: “你好”"),
+    "cofre 5000: busca \"absent_query_zzzz\"": ("Busca repetida: termo que não existe", "Repeated search: absent term"),
     "backlinks 2000: indexar": ("Backlinks, 2000 notas: indexar", "Backlinks, 2000 notes: index"),
     "backlinks 2000: primeira consulta": ("Backlinks: primeira consulta", "Backlinks: first query"),
     "memória de pico: editor_repeated": ("Memória: editor, blocos iguais", "Memory: editor, repeated blocks"),

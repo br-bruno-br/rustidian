@@ -48,7 +48,12 @@ PASSOS = [
 ]
 
 # (captura, recorte em pontos, textos). Proporção dos recortes: 16 por 10.
+# O primeiro é o destaque: ocupa a largura toda.
 FERRAMENTAS = [
+    ("desenho", None, {
+        "pt": ("Desenho", "Excalidraw criado e editado no app: setas presas, grupos, molduras, biblioteca, laço e minimapa."),
+        "en": ("Drawing", "Excalidraw, created and edited in the app: bound arrows, groups, frames, library, lasso and minimap."),
+    }),
     ("grafo", (334, 155, 1280, 746), {
         "pt": ("Grafo", "O cofre inteiro, com grupos, filtros e animação no tempo."),
         "en": ("Graph", "The whole vault, with groups, filters and time playback."),
@@ -77,8 +82,6 @@ FERRAMENTAS = [
         "pt": ("Terminal", "`nota`: o mesmo cofre sem tela, para servidor e agentes."),
         "en": ("Terminal", "`nota`: the same vault headless, for servers and agents."),
     }),
-    # A vaga do desenho: quando a edição do Excalidraw estiver na main, este cartão dá lugar a
-    # ("desenho", recorte, textos) e a lista "E mais" sai.
     ("mais", None, {
         "pt": ("E mais", "No mesmo programa, sem plugin para instalar."),
         "en": ("And more", "In the same program, with no plugin to install."),
@@ -89,11 +92,11 @@ MAIS = {
     "pt": ["Busca no cofre", "Paleta de comandos", "Tela dividida", "Modo foco",
            "Vários cursores", "Propriedades", "Menções sem link", "Modelos",
            "Sync cifrado", "App Android", "Exportar PDF e HTML", "Corretor pt-BR",
-           "Desenhos do Excalidraw", "Fórmulas e Mermaid", "Favoritos"],
+           "Fórmulas e Mermaid", "Favoritos"],
     "en": ["Vault search", "Command palette", "Split view", "Focus mode",
            "Multiple cursors", "Properties", "Unlinked mentions", "Templates",
            "Encrypted sync", "Android app", "PDF and HTML export", "pt-BR spell check",
-           "Excalidraw drawings", "Math and Mermaid", "Bookmarks"],
+           "Math and Mermaid", "Bookmarks"],
 }
 
 TITULOS = {
@@ -269,16 +272,24 @@ def ferramentas(capturas, tema_nome, idioma):
     coluna = (LARGURA - 2 * MARGEM - VAO) // 2
     foto = (coluna, coluna * 10 // 16)
     celula = foto[1] + 124
-    fileiras = (len(FERRAMENTAS) + 1) // 2
-    altura = 146 + MARGEM + fileiras * celula + MARGEM - 20
+    fileiras = len(FERRAMENTAS) // 2
+    destaque = (LARGURA - 2 * MARGEM, (LARGURA - 2 * MARGEM) * 560 // 1176)
+    altura = 146 + MARGEM + destaque[1] + 124 + fileiras * celula + MARGEM - 20
     tela = tela_nova(altura, tema)
     y0 = cabecalho(tela, *TITULOS["ferramentas"][idioma], tema)
     desenho = ImageDraw.Draw(tela)
     for i, (nome, caixa, textos) in enumerate(FERRAMENTAS):
-        x = MARGEM + (i % 2) * (coluna + VAO)
-        y = y0 + (i // 2) * celula
+        if i == 0:
+            x, y, tamanho = MARGEM, y0, destaque
+        else:
+            x = MARGEM + ((i - 1) % 2) * (coluna + VAO)
+            y = y0 + destaque[1] + 124 + ((i - 1) // 2) * celula
+            tamanho = foto
         titulo, descricao = textos[idioma]
-        if nome == "terminal":
+        if nome == "desenho":
+            imagem = Image.open(capturas / f"desenho-mosaico-{tema_nome}.png").convert("RGB")
+            imagem = imagem.resize(tamanho, Image.LANCZOS)
+        elif nome == "terminal":
             imagem = terminal(capturas, foto)
         elif nome == "mais":
             imagem = cartao_mais(foto, tema, idioma)
@@ -289,10 +300,10 @@ def ferramentas(capturas, tema_nome, idioma):
         else:
             imagem = recortar(capturas, nome, caixa, foto)
         colar_cartao(tela, imagem, (x, y), tema)
-        desenho.text((x + 4, y + foto[1] + 22), titulo, font=fonte("Bold", 34), fill=tema["texto"])
+        desenho.text((x + 4, y + tamanho[1] + 22), titulo, font=fonte("Bold", 34), fill=tema["texto"])
         letra = fonte("Regular", 23)
         descricao = descricao.replace("`", "")
-        desenho.text((x + 4, y + foto[1] + 68), linhas(desenho, descricao, letra, coluna)[0],
+        desenho.text((x + 4, y + tamanho[1] + 68), linhas(desenho, descricao, letra, tamanho[0])[0],
                      font=letra, fill=tema["fraco"])
     return tela
 
