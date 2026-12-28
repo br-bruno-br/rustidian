@@ -66,6 +66,7 @@ mod u27b_g1_verif;
 mod u27b_g4;
 mod u27b_g4_verif;
 mod u27b_g4_verif2;
+mod u27b_g4_verif3;
 mod ux;
 
 /// Ctrl no Windows/Linux: o egui precisa dos dois marcadores para casar `COMMAND` e `CTRL`.
