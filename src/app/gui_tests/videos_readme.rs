@@ -1804,7 +1804,7 @@ fn videos_readme_arte2() {
     // O cesto.
     filme.forma(egui::Key::R, [434.0, 372.0, 486.0, 410.0], "Fundo #ffec99");
 
-    // A lápis: as cordas num traço só, a guirlanda, a chama e a trama do cesto.
+    // A lápis: as cordas num traço só, a guirlanda e a trama do cesto.
     filme.tecla(NENHUM, egui::Key::P);
     let cordas = reta(&[
         [390.0, 293.0],
@@ -1815,19 +1815,7 @@ fn videos_readme_arte2() {
         [530.0, 293.0],
     ]);
     filme.riscar(&cordas, 2, 9);
-    filme.riscar(&guirlanda(), 2, 12);
-    let chama = curva(&[
-        [453.0, 352.0],
-        [448.0, 343.0],
-        [457.0, 337.0],
-        [460.0, 327.0],
-        [466.0, 339.0],
-        [473.0, 344.0],
-        [467.0, 353.0],
-        [460.0, 356.0],
-        [453.0, 352.0],
-    ]);
-    filme.riscar(&chama, 2, 4);
+    filme.riscar(&guirlanda(), 2, 11);
     let trama = reta(&[
         [438.0, 380.0],
         [445.0, 402.0],
@@ -1838,6 +1826,8 @@ fn videos_readme_arte2() {
         [482.0, 380.0],
     ]);
     filme.riscar(&trama, 2, 6);
+    // A chama, um losango amarelo entre as cordas.
+    filme.forma(egui::Key::D, [450.0, 324.0, 470.0, 356.0], "Fundo #ffec99");
 
     // O balão menor: uma elipse lilás, o gomo e o cesto a lápis.
     filme.forma(egui::Key::O, [120.0, 180.0, 212.0, 292.0], "Fundo #d0bfff");
@@ -1851,7 +1841,7 @@ fn videos_readme_arte2() {
         [183.0, 206.0],
         [166.0, 180.0],
     ]);
-    filme.riscar(&gomo, 2, 6);
+    filme.riscar(&gomo, 2, 5);
     let cesto = reta(&[
         [131.0, 269.0],
         [157.0, 322.0],
@@ -1862,7 +1852,7 @@ fn videos_readme_arte2() {
         [175.0, 322.0],
         [201.0, 269.0],
     ]);
-    filme.riscar(&cesto, 2, 7);
+    filme.riscar(&cesto, 2, 6);
 
     // O laço cerca os dois balões e troca a cor do traço de todos de uma vez.
     filme.tecla(NENHUM, egui::Key::Q);
@@ -1914,7 +1904,7 @@ fn videos_readme_arte2() {
         filme.riscar(&traco, 1, 1);
     }
     filme.tirar_mouse();
-    filme.parar(12);
+    filme.parar(8);
 
     // O que o vídeo mostra está no arquivo.
     let cena = filme.cena_gravada();
@@ -1933,10 +1923,11 @@ fn videos_readme_arte2() {
         assert_eq!(com("ellipse", "#c2255c", fundo), 1, "o gomo {fundo}");
     }
     assert_eq!(com("rectangle", "#c2255c", "#ffec99"), 1, "o cesto");
+    assert_eq!(com("diamond", "#c2255c", "#ffec99"), 1, "a chama");
     assert_eq!(
         com("freedraw", "#c2255c", "transparent"),
-        6,
-        "cordas, guirlanda, chama, trama e o balão menor"
+        5,
+        "cordas, guirlanda, trama e o balão menor"
     );
     assert_eq!(
         com("freedraw", "#1e1e1e", "transparent"),
