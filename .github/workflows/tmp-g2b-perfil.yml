@@ -1,0 +1,69 @@
+name: Perfil temporario G2b
+
+on:
+  push:
+    branches: ['u27b-g2b']
+
+permissions:
+  contents: read
+
+jobs:
+  perfil:
+    if: ${{ contains(github.event.head_commit.message, '[perfil]') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      CARGO_PROFILE_RELEASE_DEBUG: line-tables-only
+      CARGO_PROFILE_RELEASE_STRIP: 'false'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libx11-dev libxcursor-dev libxi-dev libxrandr-dev libxinerama-dev libxkbcommon-dev libwayland-dev libegl1-mesa-dev valgrind time
+          sudo apt-get install -y linux-tools-common "linux-tools-$(uname -r)" || sudo apt-get install -y linux-tools-azure
+          sudo sysctl -w kernel.perf_event_paranoid=-1 kernel.kptr_restrict=0
+      - name: Install declared Rust toolchain
+        run: rustup toolchain install 1.95.0 --profile minimal
+      - name: Restore the Rust build cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        env:
+          RUSTUP_TOOLCHAIN: '1.95.0'
+        with:
+          cache-on-failure: true
+          shared-key: medicoes-perfil
+      - name: Build
+        run: |
+          python3 -I scripts/medicoes/gerar.py "$RUNNER_TEMP/cargas"
+          sed -i 's/for query in \["connected"/let hits = vault.query("absent_query_zzzz").unwrap().len(); assert_eq!(hits, 0); for _ in 0..3000 { std::hint::black_box(vault.query("absent_query_zzzz").unwrap()); }\n        for query in ["connected"/' examples/vault_benchmark.rs
+          cargo +1.95.0 build --release --locked --example editor_benchmark --example vault_benchmark
+      - name: Heap of the big note (DHAT) and search profile (perf)
+        run: |
+          mkdir -p saida
+          /usr/bin/time -v -o saida/rss.txt target/release/examples/editor_benchmark --note "$RUNNER_TEMP/cargas/grande.md" --edits 50 > /dev/null
+          grep -E "Maximum resident|faults" saida/rss.txt
+          valgrind --tool=dhat --num-callers=40 --dhat-out-file=saida/dhat.json target/release/examples/editor_benchmark --note "$RUNNER_TEMP/cargas/grande.md" --edits 50 > /dev/null
+          python3 -I - saida/dhat.json <<'PY' | tee saida/dhat.txt
+          import json, sys, re
+          d = json.load(open(sys.argv[1]))
+          frames = d["ftbl"]
+          def nome(i):
+              f = frames[i]
+              f = re.sub(r"^0x[0-9A-F]+: ", "", f)
+              return f[:200]
+          pps = d["pps"]
+          print("total no pico (MB):", sum(p.get("gb", 0) for p in pps) / 1e6)
+          for p in sorted(pps, key=lambda p: -p.get("gb", 0))[:45]:
+              print(f"\n== {p.get('gb',0)/1e6:.2f} MB no pico, {p.get('gbk',0)} blocos, total alocado {p['tb']/1e6:.1f} MB em {p['tbk']}")
+              for i in p["fs"][:14]:
+                  print("   ", nome(i))
+          PY
+          perf record -q -F 9999 -e cpu-clock --call-graph=fp -o "$RUNNER_TEMP/busca.data" target/release/examples/vault_benchmark "$RUNNER_TEMP/cargas/cofre" > /dev/null
+          perf report -i "$RUNNER_TEMP/busca.data" --no-children --percent-limit 1 -g none 2>/dev/null > saida/busca.txt || true
+          head -60 saida/busca.txt
+      - name: Upload
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: perfil-g2b
+          path: saida
