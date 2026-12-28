@@ -57,7 +57,7 @@ FERRAMENTAS = [
         "pt": ("Quadro", "Cartões vivos de notas, com seções e mapa mental."),
         "en": ("Canvas", "Live note cards, with sections and mind map."),
     }),
-    ("tarefas", (192, 80, 1088, 640), {
+    ("tarefas", (216, 160, 1064, 690), {
         "pt": ("Tarefas", "Atrasadas, de hoje e dos próximos 7 dias, de todas as notas."),
         "en": ("Tasks", "Overdue, today and next 7 days, across all notes."),
     }),

@@ -11,6 +11,7 @@ import argparse
 import html
 import json
 import pathlib
+import re
 
 FONTE = "Inter, 'Segoe UI', system-ui, -apple-system, Helvetica, Arial, sans-serif"
 LARGURA = 900
@@ -201,18 +202,57 @@ def painel(nome, idioma, tema, linhas, dados):
 
 
 def celula(lado, unidade, idioma):
-    return com_unidade(lado["mediana"], unidade, idioma) if lado else "-"
+    return com_unidade(lado["mediana"], unidade, idioma)
+
+
+# Os nomes das linhas da tabela completa que não saem dos gráficos.
+NOMES = {
+    "cofre 5000: abrir/indexar": ("Abrir o cofre de 5000 notas, sem a foto do índice", "Open the 5000-note vault, no index snapshot"),
+    "cofre: parse de markdown 104 KB": ("Ler Markdown de 104 KB", "Parse 104 KB of Markdown"),
+    "cofre 5000: busca \"connected\"": ("Buscar “connected” em 5000 notas", "Search “connected” in 5000 notes"),
+    "cofre 5000: busca \"note 04999\"": ("Buscar “note 04999”", "Search “note 04999”"),
+    "cofre 5000: busca \"你好\"": ("Buscar “你好”", "Search “你好”"),
+    "cofre 5000: busca \"absent_query_zzzz\"": ("Buscar um termo que não existe", "Search an absent term"),
+    "backlinks 2000: indexar": ("Backlinks, 2000 notas: indexar", "Backlinks, 2000 notes: index"),
+    "backlinks 2000: primeira consulta": ("Backlinks: primeira consulta", "Backlinks: first query"),
+    "memória de pico: editor_repeated": ("Memória: editor, blocos iguais", "Memory: editor, repeated blocks"),
+    "memória de pico: editor_diverse": ("Memória: editor, blocos variados", "Memory: editor, diverse blocks"),
+    "memória de pico: editor_bignote": ("Memória: editor, nota grande", "Memory: editor, big note"),
+    "memória de pico: vault": ("Memória: cofre de 5000 notas", "Memory: 5000-note vault"),
+    "memória de pico: backlink": ("Memória: backlinks", "Memory: backlinks"),
+    "memória de pico: explorer": ("Memória: explorador", "Memory: explorer"),
+    "tamanho do binário release": ("Binário release (Linux)", "Release binary (Linux)"),
+}
+CONDICOES = {"digitando": ("digitando", "typing"), "parado": ("parado", "idle"),
+             "1o quadro frio": ("primeiro quadro", "first frame"), "ui": ("interface", "ui"),
+             "tessellate": ("tesselação", "tessellation")}
+
+
+def nome_da_linha(chave, idioma):
+    i = 0 if idioma == "pt" else 1
+    if chave in NOMES:
+        return NOMES[chave][i]
+    alvo, _, condicao = chave.partition(": ")
+    condicao = CONDICOES[condicao][i]
+    achado = re.fullmatch(r"editor (repetido|diverso) (\d+) blocos", alvo)
+    if achado:
+        tipo, blocos = achado.groups()
+        if i == 0:
+            return f"Editor, {blocos} blocos {'iguais' if tipo == 'repetido' else 'variados'}: {condicao}"
+        return f"Editor, {blocos} {'repeated' if tipo == 'repetido' else 'diverse'} blocks: {condicao}"
+    achado = re.fullmatch(r"explorador (\d+) notas", alvo)
+    if achado:
+        return (f"Explorador, {achado[1]} notas: {condicao}" if i == 0
+                else f"Explorer, {achado[1]} notes: {condicao}")
+    if alvo.startswith("nota grande"):
+        return f"Editor, nota de 564 KB: {condicao}" if i == 0 else f"Editor, 564 KB note: {condicao}"
+    raise SystemExit(f"linha sem nome: {chave}")
 
 
 def tabela(dados, idioma):
     cabeca = ("| Medida | Este fork | Original | Diferença |" if idioma == "pt"
               else "| Measurement | This fork | Upstream | Difference |")
     saida = [cabeca, "| --- | ---: | ---: | ---: |"]
-    rotulos = {}
-    for definicao in PAINEIS.values():
-        for (grupo_pt, grupo_en), itens in definicao["grupos"]:
-            for chave, pt, en in itens:
-                rotulos[chave] = (f"{grupo_pt}: {pt}", f"{grupo_en}: {en}")
     for linha in dados["medidas"]:
         chave = linha["medida"]
         # "consulta" (mediana 0: o índice já montado) esconde a primeira, que é a que se sente.
@@ -220,19 +260,10 @@ def tabela(dados, idioma):
             continue
         if not linha["nosso"] or not linha["original"] or not linha["original"]["mediana"]:
             continue
-        if chave in rotulos:
-            nome = rotulos[chave][0 if idioma == "pt" else 1]
-        elif idioma == "pt":
-            nome = chave
-        else:
-            nome = (chave.replace("editor repetido", "editor, repeated").replace("editor diverso", "editor, diverse")
-                    .replace("blocos", "blocks").replace("digitando", "typing").replace("parado", "idle")
-                    .replace("1o quadro frio", "cold first frame").replace("tessellate", "tessellate")
-                    .replace("explorador", "explorer").replace("notas", "notes"))
         delta = por_cento(diferenca(linha))
         if round(diferenca(linha)) > 0:
             delta = f"**{delta}**"
-        saida.append(f"| {nome} | {celula(linha['nosso'], linha['unidade'], idioma)} | "
+        saida.append(f"| {nome_da_linha(chave, idioma)} | {celula(linha['nosso'], linha['unidade'], idioma)} | "
                      f"{celula(linha['original'], linha['unidade'], idioma)} | {delta} |")
     return "\n".join(saida)
 

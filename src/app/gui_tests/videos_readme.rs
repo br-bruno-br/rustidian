@@ -215,10 +215,9 @@ fn videos_readme_escrever() {
     filme.tecla(NENHUM, egui::Key::Enter);
     filme.tecla(NENHUM, egui::Key::Enter);
     filme.digitar("> [!tip] Levar");
-    // O Enter dentro da citação já traz o `> `; o segundo, na linha vazia, sai dela.
+    // O Enter dentro da citação já traz o `> `; o segundo, na linha vazia, sai dela e já deixa a linha em branco.
     filme.tecla(NENHUM, egui::Key::Enter);
     filme.digitar("Casaco e *muita* água.");
-    filme.tecla(NENHUM, egui::Key::Enter);
     filme.tecla(NENHUM, egui::Key::Enter);
     filme.tecla(NENHUM, egui::Key::Enter);
     filme.digitar("- [x] Reservar a pousada");

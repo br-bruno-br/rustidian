@@ -1,5 +1,10 @@
 <div align="center">
 
+<picture>
+  <source media="(prefers-color-scheme: light)" srcset="docs/images/readme/capa-claro.svg">
+  <img src="docs/images/readme/capa-escuro.svg" width="100%" alt="Rustidian: notas em Markdown, nativo em Rust. Camadas de notas ligadas num grafo, ao lado do logo.">
+</picture>
+
 # Rustidian
 
 <table>
@@ -20,6 +25,10 @@ Windows · Linux · Android · servidor sem tela
 
 Português · [English](README.en.md)
 
+<p align="center">
+<a href="#simples-de-usar">Simples de usar</a> · <a href="#em-movimento">Vídeos</a> · <a href="#muitas-ferramentas">Ferramentas</a> · <a href="#desempenho">Desempenho</a> · <a href="#números-do-projeto">Números</a> · <a href="#como-compilar">Compilar</a>
+</p>
+
 </div>
 
 <picture>
@@ -32,6 +41,41 @@ Português · [English](README.en.md)
 O Rustidian guarda as notas em pastas comuns de arquivos Markdown. Não pede conta e abre cofres do Obsidian direto, sem importar nada: os `.md`, os `.canvas` e os desenhos `.excalidraw.md` continuam no mesmo formato. Tudo é nativo em Rust, da interface ao editor, sem navegador embutido.
 
 Este repositório é um fork do [Rustidian de Masih Moafi](https://github.com/MasihMoafi/rustidian), feito para o dono largar o Obsidian e usar o mesmo editor no Windows, no Android e no Linux. Independente, sem ligação com o Obsidian.
+
+## Simples de usar
+
+Abra a pasta onde as notas já estão, escreva em Markdown e veja. Não há conta, importação nem banco de dados: cada nota continua um arquivo `.md`.
+
+<picture>
+  <source media="(prefers-color-scheme: light)" srcset="docs/images/readme/telas/simples-claro.webp">
+  <img src="docs/images/readme/telas/simples-escuro.webp" width="100%" alt="Três passos: abrir a pasta pelo menu Arquivo, escrever em Markdown e ver a nota pronta">
+</picture>
+
+## Em movimento
+
+Gravados quadro a quadro pelo próprio app, sem tela, no CI. Cada um tem a versão em MP4.
+
+<!-- Vaga do sexto vídeo: desenho sendo editado (video/desenho.gif), quando a edição de desenho entrar na main. -->
+<table>
+  <tr>
+    <td width="50%"><img src="docs/images/readme/video/escrever.gif" alt="Digitar Markdown e ver virar tela"><br><sub><b>Digitar Markdown e ver virar tela</b>. A marcação some das linhas em que o cursor não está; Ctrl+E mostra a nota pronta. <a href="docs/images/readme/video/escrever.mp4">MP4</a></sub></td>
+    <td width="50%"><img src="docs/images/readme/video/paletas.gif" alt="Oito paletas, claro e escuro"><br><sub><b>Oito paletas, claro e escuro</b>. A mesma nota trocando de paleta, sem reiniciar. <a href="docs/images/readme/video/paletas.mp4">MP4</a></sub></td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="docs/images/readme/video/grafo.gif" alt="Grafo, animado no tempo"><br><sub><b>Grafo, animado no tempo</b>. As notas entram na ordem em que foram criadas, com os links junto. <a href="docs/images/readme/video/grafo.mp4">MP4</a></sub></td>
+    <td width="50%"><img src="docs/images/readme/video/buscar.gif" alt="Buscar no cofre"><br><sub><b>Buscar no cofre</b>. Ctrl+Shift+F: o resultado aparece enquanto se digita. <a href="docs/images/readme/video/buscar.mp4">MP4</a></sub></td>
+  </tr>
+  <tr>
+    <td colspan="2" align="center"><img src="docs/images/readme/video/abrir.gif" width="72%" alt="Ctrl+O"><br><sub><b>Ctrl+O</b>. Abrir qualquer nota pelo nome, sem tirar as mãos do teclado. <a href="docs/images/readme/video/abrir.mp4">MP4</a></sub></td>
+  </tr>
+</table>
+
+## Muitas ferramentas
+
+<picture>
+  <source media="(prefers-color-scheme: light)" srcset="docs/images/readme/telas/ferramentas-claro.webp">
+  <img src="docs/images/readme/telas/ferramentas-escuro.webp" width="100%" alt="Mosaico: grafo, quadro, tarefas com data, calendário, Dataview, histórico de versões, terminal com o nota e a lista das outras ferramentas">
+</picture>
 
 ## Uma nota, do texto à tela
 
@@ -250,6 +294,110 @@ Garantias que existem no código e têm testes automatizados.
 | Ler em voz alta e ditado | — | ✅ (Linux) | plugin |
 | Plugins | — | plugins nativos próprios | ✅ comunidade |
 
+## Desempenho
+
+O nosso contra o [original](https://github.com/MasihMoafi/rustidian) (commit `b13bc9d`, só compilado e executado), no mesmo runner, em 5 rodadas intercaladas, mediana de cada uma. É **medição de CPU em Linux no CI, sem GPU**: compara o custo do código, não é a fluidez na sua máquina.
+
+O nosso fica abaixo em quase tudo e **perde em duas linhas**: buscar um termo que não existe (**+16%**, 0,21 contra 0,18 ms) e a memória de pico com a nota grande (**+2%**, 242 contra 238 MB). Abrir o cofre foi medido sem a foto do índice, que o original não tem.
+
+<p align="center">
+<picture>
+  <source media="(prefers-color-scheme: light)" srcset="docs/images/readme/medicoes/editor-claro.svg">
+  <img src="docs/images/readme/medicoes/editor-escuro.svg" width="100%" alt="Gráfico do tempo de CPU por quadro no editor, este fork contra o original">
+</picture>
+</p>
+
+<p align="center">
+<picture>
+  <source media="(prefers-color-scheme: light)" srcset="docs/images/readme/medicoes/cofre-claro.svg">
+  <img src="docs/images/readme/medicoes/cofre-escuro.svg" width="100%" alt="Gráfico do tempo de abrir o cofre, buscar, indexar links e desenhar o explorador, este fork contra o original">
+</picture>
+</p>
+
+<p align="center">
+<picture>
+  <source media="(prefers-color-scheme: light)" srcset="docs/images/readme/medicoes/memoria-claro.svg">
+  <img src="docs/images/readme/medicoes/memoria-escuro.svg" width="100%" alt="Gráfico de memória de pico e tamanho do binário, este fork contra o original">
+</picture>
+</p>
+
+<details>
+<summary>Tabela completa da medição</summary>
+
+<!-- medicoes:inicio -->
+| Medida | Este fork | Original | Diferença |
+| --- | ---: | ---: | ---: |
+| Editor, 20 blocos iguais: digitando | 474 µs | 802 µs | -41% |
+| Editor, 20 blocos iguais: parado | 30,0 µs | 138 µs | -78% |
+| Editor, 20 blocos iguais: primeiro quadro | 20,9 ms | 23,2 ms | -10% |
+| Editor, 200 blocos iguais: digitando | 1,51 ms | 3,92 ms | -61% |
+| Editor, 200 blocos iguais: parado | 79,0 µs | 1,18 ms | -93% |
+| Editor, 200 blocos iguais: primeiro quadro | 17,4 ms | 27,1 ms | -36% |
+| Editor, 500 blocos iguais: digitando | 3,80 ms | 9,98 ms | -62% |
+| Editor, 500 blocos iguais: parado | 234 µs | 2,93 ms | -92% |
+| Editor, 500 blocos iguais: primeiro quadro | 36,2 ms | 60,8 ms | -40% |
+| Editor, 20 blocos variados: digitando | 490 µs | 824 µs | -41% |
+| Editor, 20 blocos variados: parado | 30,0 µs | 138 µs | -78% |
+| Editor, 20 blocos variados: primeiro quadro | 22,7 ms | 25,6 ms | -12% |
+| Editor, 200 blocos variados: digitando | 1,56 ms | 3,97 ms | -61% |
+| Editor, 200 blocos variados: parado | 78,5 µs | 1,19 ms | -93% |
+| Editor, 200 blocos variados: primeiro quadro | 38,0 ms | 55,8 ms | -32% |
+| Editor, 500 blocos variados: digitando | 3,96 ms | 10,1 ms | -61% |
+| Editor, 500 blocos variados: parado | 229 µs | 2,98 ms | -92% |
+| Editor, 500 blocos variados: primeiro quadro | 74,5 ms | 109 ms | -31% |
+| Editor, nota de 564 KB: digitando | 33,3 ms | 94,2 ms | -65% |
+| Editor, nota de 564 KB: parado | 3,83 ms | 29,8 ms | -87% |
+| Editor, nota de 564 KB: primeiro quadro | 333 ms | 515 ms | -35% |
+| Abrir o cofre de 5000 notas, sem a foto do índice | 14,5 ms | 16,2 ms | -10% |
+| Ler Markdown de 104 KB | 3,36 ms | 3,65 ms | -8% |
+| Buscar “connected” em 5000 notas | 1,31 ms | 2,12 ms | -38% |
+| Buscar “note 04999” | 0,35 ms | 0,39 ms | -11% |
+| Buscar “你好” | 0,21 ms | 0,61 ms | -65% |
+| Buscar um termo que não existe | 0,21 ms | 0,18 ms | **+16%** |
+| Backlinks, 2000 notas: indexar | 5,49 ms | 6,04 ms | -9% |
+| Backlinks: primeira consulta | 12,8 ms | 13,5 ms | -5% |
+| Explorador, 100 notas: interface | 55,0 µs | 61,0 µs | -10% |
+| Explorador, 100 notas: tesselação | 6,00 µs | 6,00 µs | +0% |
+| Explorador, 1000 notas: interface | 57,0 µs | 92,0 µs | -38% |
+| Explorador, 1000 notas: tesselação | 6,00 µs | 6,00 µs | +0% |
+| Explorador, 5000 notas: interface | 69,0 µs | 228 µs | -70% |
+| Explorador, 5000 notas: tesselação | 6,00 µs | 7,00 µs | -14% |
+| Memória: editor, blocos iguais | 61,1 MB | 66,5 MB | -8% |
+| Memória: editor, blocos variados | 71,8 MB | 76,3 MB | -6% |
+| Memória: editor, nota grande | 242 MB | 238 MB | **+2%** |
+| Memória: cofre de 5000 notas | 16,2 MB | 16,6 MB | -2% |
+| Memória: backlinks | 6,48 MB | 7,21 MB | -10% |
+| Memória: explorador | 15,2 MB | 21,4 MB | -29% |
+| Binário release (Linux) | 53,0 MB | 54,1 MB | -2% |
+<!-- medicoes:fim -->
+
+</details>
+
+Fonte: [run 52189036091](https://github.com/br-bruno-br/rustidian/actions/runs/52189036091) do workflow [`medicoes.yml`](.github/workflows/medicoes.yml); os dados estão em [`medicoes.json`](docs/images/readme/medicoes/medicoes.json).
+
+### E o Obsidian? (fonte externa)
+
+**Fonte externa: não medimos o Obsidian**, e estes números não se comparam com os de cima (instalador compactado não é binário, e memória relatada por um usuário não é a nossa medição).
+
+| Obsidian (fonte externa) | Valor | De onde e quando |
+| --- | ---: | --- |
+| Instalador Windows (`.exe`, universal) | 250 MB | [release 1.16.2 no GitHub](https://github.com/obsidianmd/obsidian-releases/releases/tag/v1.16.2), 2026-12-22 |
+| AppImage Linux (x86_64) | 135 MB | idem |
+| Pacote `.deb` (amd64) | 108 MB | idem |
+| APK Android | 22 MB | idem |
+| Memória parado, sem plugins (Windows 11, versão 1.12.7) | 335 a 340 MB | [relato de um usuário](https://github.com/Automattic/harper/issues/3354), 2026-05-11 |
+
+MB = 1.000.000 de bytes. Consultado em 2026-12-27.
+
+## Números do projeto
+
+<picture>
+  <source media="(prefers-color-scheme: light)" srcset="docs/images/readme/numeros/numeros-claro.svg">
+  <img src="docs/images/readme/numeros/numeros-escuro.svg" width="100%" alt="Testes automatizados, linhas de Rust, plataformas e tamanho do binário">
+</picture>
+
+Contados pelo workflow (`scripts/readme/numeros.py`), não digitados: testes são as funções `#[test]` do nosso código, sem as que só geram capturas; as linhas não incluem as cópias de terceiros em `vendor/`.
+
 ## Como compilar
 
 Este fork ainda não tem release próprio. Release para Windows: em breve.
@@ -296,7 +444,7 @@ $env:RUSTIDIAN_PERF = "$env:TEMP\rustidian-perf.jsonl"; .\target\release\rustidi
 
 </details>
 
-As capturas deste README são geradas pelos testes de tela (`egui_kittest`) no GitHub Actions, pelo workflow [`prints.yml`](.github/workflows/prints.yml). As notas mostradas são de exemplo.
+As capturas, os vídeos e as telas compostas deste README são geradas pelos testes de tela (`egui_kittest`) no GitHub Actions, pelo workflow [`prints.yml`](.github/workflows/prints.yml), com [`scripts/readme/`](scripts/readme). As notas mostradas são de exemplo.
 
 ## Créditos e licença
 
