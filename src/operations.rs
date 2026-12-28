@@ -1812,12 +1812,13 @@ mod u27_verif {
             .expect("mudou de lugar");
         vault.finish_link_updates(updates);
         assert_eq!(ler(&root, "arte/Mapa.excalidraw"), desenho);
+        // O link curto continua achando o desenho e fica como está, como o de uma imagem.
         assert_eq!(
             ler(&root, "Ref.md"),
-            "[[arte/Mapa.excalidraw]] ![[arte/Mapa.excalidraw|300]] [p](arte/Mapa.excalidraw)\n"
+            "[[Mapa.excalidraw]] ![[Mapa.excalidraw|300]] [p](Mapa.excalidraw)\n"
         );
         assert_eq!(
-            vault.resolve_destination(Path::new("Ref.md"), "arte/Mapa.excalidraw"),
+            vault.resolve_destination(Path::new("Ref.md"), "mapa.excalidraw"),
             Some("arte/Mapa.excalidraw".into())
         );
     }
