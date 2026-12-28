@@ -205,30 +205,30 @@ pub struct Note {
     search: std::sync::OnceLock<SearchKey>,
 }
 
-/// What a search compares a note with.
+/// What a search compares a note with. Kept as small as the lower-case text alone was: every
+/// note of the vault carries the room for it, searched or not.
 #[derive(Clone, Debug)]
 struct SearchKey {
     /// The text and then the path (`/` between folders), both in lower case, in one block: a
     /// search goes through every note, and each separate block is one more wait for memory.
-    folded: String,
-    text_len: usize,
+    folded: Box<str>,
+    text_len: u32,
     /// False only for a drawing whose compressed block stays out of the search.
     whole_text: bool,
 }
 
 impl SearchKey {
     fn new(path: &Path, text: &str) -> Self {
-        // A path in lower case is at most half longer than the original.
-        let room = path.as_os_str().len() * 3 / 2;
-        let mut folded = crate::fold::lowercase_with_room(text, room);
-        let text_len = folded.len();
+        // Exactly the room of an ASCII path; another one may make the block grow once.
+        let mut folded = crate::fold::lowercase_with_room(text, path.as_os_str().len());
+        let text_len = u32::try_from(folded.len()).expect("a note is far below 4 GiB");
         crate::fold::push_path(&mut folded, path);
         let whole_text = matches!(
             crate::excalidraw::texto_sem_desenho(path, text),
             std::borrow::Cow::Borrowed(_)
         );
         Self {
-            folded,
+            folded: folded.into_boxed_str(),
             text_len,
             whole_text,
         }
@@ -351,12 +351,12 @@ impl Note {
     }
     pub fn folded_text(&self) -> &str {
         let key = self.search_key();
-        &key.folded[..key.text_len]
+        &key.folded[..key.text_len as usize]
     }
     /// `paths::slashed(path).to_lowercase()`, as a search compares it.
     pub(crate) fn folded_path(&self) -> &str {
         let key = self.search_key();
-        &key.folded[key.text_len..]
+        &key.folded[key.text_len as usize..]
     }
     /// Whether a search reads all of `text`: false only for a drawing whose compressed block
     /// stays out. Decided once; asking again at every search, of every note, was half the time
