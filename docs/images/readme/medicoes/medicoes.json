@@ -8,15 +8,15 @@
    "medida": "editor repetido 20 blocos: digitando",
    "unidade": "us/quadro",
    "nosso": {
-    "mediana": 482.5,
-    "min": 480.5,
-    "max": 495.0,
+    "mediana": 473.5,
+    "min": 470.5,
+    "max": 483.5,
     "n": 5
    },
    "original": {
-    "mediana": 856.5,
-    "min": 853.0,
-    "max": 872.0,
+    "mediana": 867.5,
+    "min": 843.0,
+    "max": 874.5,
     "n": 5
    }
   },
@@ -24,15 +24,15 @@
    "medida": "detalhe editor repetido 20 blocos: digitando ui",
    "unidade": "us/quadro",
    "nosso": {
-    "mediana": 470.5,
-    "min": 469.5,
-    "max": 483.0,
+    "mediana": 460.0,
+    "min": 459.0,
+    "max": 471.0,
     "n": 5
    },
    "original": {
-    "mediana": 843.5,
-    "min": 839.5,
-    "max": 856.5,
+    "mediana": 854.0,
+    "min": 827.5,
+    "max": 859.0,
     "n": 5
    }
   },
@@ -48,7 +48,7 @@
    "original": {
     "mediana": 13.5,
     "min": 13.0,
-    "max": 16.5,
+    "max": 15.5,
     "n": 5
    }
   },
@@ -58,13 +58,13 @@
    "nosso": {
     "mediana": 30.0,
     "min": 30.0,
-    "max": 30.0,
+    "max": 31.0,
     "n": 5
    },
    "original": {
-    "mediana": 153.5,
-    "min": 153.0,
-    "max": 161.0,
+    "mediana": 154.5,
+    "min": 152.0,
+    "max": 159.5,
     "n": 5
    }
   },
@@ -78,9 +78,9 @@
     "n": 5
    },
    "original": {
-    "mediana": 143.5,
+    "mediana": 145.0,
     "min": 143.0,
-    "max": 151.5,
+    "max": 149.0,
     "n": 5
    }
   },
@@ -90,7 +90,7 @@
    "nosso": {
     "mediana": 8.0,
     "min": 8.0,
-    "max": 8.0,
+    "max": 9.0,
     "n": 5
    },
    "original": {
@@ -104,15 +104,15 @@
    "medida": "editor repetido 20 blocos: 1o quadro frio",
    "unidade": "us",
    "nosso": {
-    "mediana": 22531,
-    "min": 22436,
-    "max": 23045,
+    "mediana": 22848,
+    "min": 22667,
+    "max": 23560,
     "n": 5
    },
    "original": {
-    "mediana": 24710,
-    "min": 24574,
-    "max": 25574,
+    "mediana": 24880,
+    "min": 24657,
+    "max": 25256,
     "n": 5
    }
   },
@@ -120,14 +120,14 @@
    "medida": "editor repetido 200 blocos: digitando",
    "unidade": "us/quadro",
    "nosso": {
-    "mediana": 1347.0,
-    "min": 1339.5,
-    "max": 1394.0,
+    "mediana": 1327.0,
+    "min": 1319.0,
+    "max": 1333.0,
     "n": 5
    },
    "original": {
-    "mediana": 4141.0,
-    "min": 4128.5,
+    "mediana": 4211.5,
+    "min": 4153.0,
     "max": 4304.0,
     "n": 5
    }
@@ -136,15 +136,15 @@
    "medida": "detalhe editor repetido 200 blocos: digitando ui",
    "unidade": "us/quadro",
    "nosso": {
-    "mediana": 1327.0,
-    "min": 1320.5,
-    "max": 1374.0,
+    "mediana": 1307.0,
+    "min": 1299.5,
+    "max": 1313.0,
     "n": 5
    },
    "original": {
-    "mediana": 4104.5,
-    "min": 4092.0,
-    "max": 4255.0,
+    "mediana": 4173.5,
+    "min": 4117.0,
+    "max": 4260.0,
     "n": 5
    }
   },
@@ -152,14 +152,14 @@
    "medida": "detalhe editor repetido 200 blocos: digitando tessellate",
    "unidade": "us/quadro",
    "nosso": {
-    "mediana": 19.5,
+    "mediana": 19.0,
     "min": 19.0,
     "max": 20.0,
     "n": 5
    },
    "original": {
-    "mediana": 36.0,
-    "min": 35.0,
+    "mediana": 38.5,
+    "min": 37.0,
     "max": 40.5,
     "n": 5
    }
@@ -168,15 +168,15 @@
    "medida": "editor repetido 200 blocos: parado",
    "unidade": "us/quadro",
    "nosso": {
-    "mediana": 88.5,
-    "min": 88.0,
-    "max": 89.0,
+    "mediana": 89.0,
+    "min": 89.0,
+    "max": 152.0,
     "n": 5
    },
    "original": {
-    "mediana": 1292.0,
-    "min": 1284.5,
-    "max": 1371.0,
+    "mediana": 1306.0,
+    "min": 1292.5,
+    "max": 1351.0,
     "n": 5
    }
   },
@@ -184,15 +184,15 @@
    "medida": "detalhe editor repetido 200 blocos: parado ui",
    "unidade": "us/quadro",
    "nosso": {
-    "mediana": 73.0,
-    "min": 73.0,
-    "max": 74.0,
+    "mediana": 74.0,
+    "min": 74.0,
+    "max": 122.0,
     "n": 5
    },
    "original": {
-    "mediana": 1258.0,
-    "min": 1251.0,
-    "max": 1337.5,
+    "mediana": 1272.5,
+    "min": 1258.5,
+    "max": 1316.0,
     "n": 5
    }
   },
@@ -202,13 +202,13 @@
    "nosso": {
     "mediana": 15.0,
     "min": 15.0,
-    "max": 15.0,
+    "max": 29.0,
     "n": 5
    },
    "original": {
-    "mediana": 33.0,
-    "min": 33.0,
-    "max": 34.0,
+    "mediana": 34.0,
+    "min": 33.5,
+    "max": 35.0,
     "n": 5
    }
   },
@@ -216,15 +216,15 @@
    "medida": "editor repetido 200 blocos: 1o quadro frio",
    "unidade": "us",
    "nosso": {
-    "mediana": 20007,
-    "min": 19744,
-    "max": 20154,
+    "mediana": 19758,
+    "min": 19333,
+    "max": 22947,
     "n": 5
    },
    "original": {
-    "mediana": 30937,
-    "min": 30886,
-    "max": 31383,
+    "mediana": 31217,
+    "min": 31180,
+    "max": 32224,
     "n": 5
    }
   },
@@ -232,15 +232,15 @@
    "medida": "editor repetido 500 blocos: digitando",
    "unidade": "us/quadro",
    "nosso": {
-    "mediana": 3379.5,
-    "min": 3371.0,
-    "max": 3408.5,
+    "mediana": 3354.5,
+    "min": 3334.0,
+    "max": 3472.5,
     "n": 5
    },
    "original": {
-    "mediana": 10504.5,
-    "min": 10361.0,
-    "max": 10613.0,
+    "mediana": 10986.5,
+    "min": 10753.0,
+    "max": 11115.0,
     "n": 5
    }
   },
@@ -248,15 +248,15 @@
    "medida": "detalhe editor repetido 500 blocos: digitando ui",
    "unidade": "us/quadro",
    "nosso": {
-    "mediana": 3333.0,
-    "min": 3330.0,
-    "max": 3363.0,
+    "mediana": 3306.5,
+    "min": 3292.5,
+    "max": 3419.5,
     "n": 5
    },
    "original": {
-    "mediana": 10404.0,
-    "min": 10255.5,
-    "max": 10510.0,
+    "mediana": 10869.0,
+    "min": 10635.5,
+    "max": 10989.0,
     "n": 5
    }
   },
@@ -264,15 +264,15 @@
    "medida": "detalhe editor repetido 500 blocos: digitando tessellate",
    "unidade": "us/quadro",
    "nosso": {
-    "mediana": 42.0,
-    "min": 41.0,
-    "max": 46.5,
+    "mediana": 46.0,
+    "min": 42.5,
+    "max": 56.0,
     "n": 5
    },
    "original": {
-    "mediana": 102.5,
-    "min": 100.0,
-    "max": 103.5,
+    "mediana": 123.5,
+    "min": 117.5,
+    "max": 124.5,
     "n": 5
    }
   },
@@ -280,15 +280,15 @@
    "medida": "editor repetido 500 blocos: parado",
    "unidade": "us/quadro",
    "nosso": {
-    "mediana": 203.5,
-    "min": 202.5,
-    "max": 208.5,
+    "mediana": 202.0,
+    "min": 200.5,
+    "max": 202.5,
     "n": 5
    },
    "original": {
-    "mediana": 3210.5,
-    "min": 3204.5,
-    "max": 3384.0,
+    "mediana": 3238.0,
+    "min": 3199.0,
+    "max": 3347.5,
     "n": 5
    }
   },
@@ -296,15 +296,15 @@
    "medida": "detalhe editor repetido 500 blocos: parado ui",
    "unidade": "us/quadro",
    "nosso": {
-    "mediana": 172.0,
-    "min": 171.0,
-    "max": 176.5,
+    "mediana": 170.5,
+    "min": 169.5,
+    "max": 172.0,
     "n": 5
    },
    "original": {
-    "mediana": 3111.5,
-    "min": 3104.0,
-    "max": 3286.5,
+    "mediana": 3140.5,
+    "min": 3102.0,
+    "max": 3251.0,
     "n": 5
    }
   },
@@ -312,14 +312,14 @@
    "medida": "detalhe editor repetido 500 blocos: parado tessellate",
    "unidade": "us/quadro",
    "nosso": {
-    "mediana": 32.0,
-    "min": 31.0,
-    "max": 33.0,
+    "mediana": 31.0,
+    "min": 30.0,
+    "max": 32.0,
     "n": 5
    },
    "original": {
-    "mediana": 98.0,
-    "min": 97.0,
+    "mediana": 97.0,
+    "min": 96.0,
     "max": 99.0,
     "n": 5
    }
@@ -328,15 +328,15 @@
    "medida": "editor repetido 500 blocos: 1o quadro frio",
    "unidade": "us",
    "nosso": {
-    "mediana": 41046,
-    "min": 40402,
-    "max": 42045,
+    "mediana": 43434,
+    "min": 42933,
+    "max": 43931,
     "n": 5
    },
    "original": {
-    "mediana": 69668,
-    "min": 67546,
-    "max": 70672,
+    "mediana": 70024,
+    "min": 68913,
+    "max": 70676,
     "n": 5
    }
   },
@@ -345,14 +345,14 @@
    "unidade": "us/quadro",
    "nosso": {
     "mediana": 490.5,
-    "min": 488.0,
-    "max": 498.0,
+    "min": 480.0,
+    "max": 492.0,
     "n": 5
    },
    "original": {
-    "mediana": 863.5,
-    "min": 860.0,
-    "max": 873.0,
+    "mediana": 860.0,
+    "min": 859.0,
+    "max": 874.5,
     "n": 5
    }
   },
@@ -360,15 +360,15 @@
    "medida": "detalhe editor diverso 20 blocos: digitando ui",
    "unidade": "us/quadro",
    "nosso": {
-    "mediana": 479.5,
-    "min": 475.0,
-    "max": 487.0,
+    "mediana": 479.0,
+    "min": 468.5,
+    "max": 480.5,
     "n": 5
    },
    "original": {
-    "mediana": 850.5,
-    "min": 846.5,
-    "max": 860.0,
+    "mediana": 846.5,
+    "min": 846.0,
+    "max": 861.0,
     "n": 5
    }
   },
@@ -378,13 +378,13 @@
    "nosso": {
     "mediana": 11.0,
     "min": 11.0,
-    "max": 11.0,
+    "max": 11.5,
     "n": 5
    },
    "original": {
     "mediana": 13.0,
     "min": 13.0,
-    "max": 14.0,
+    "max": 13.5,
     "n": 5
    }
   },
@@ -398,9 +398,9 @@
     "n": 5
    },
    "original": {
-    "mediana": 154.0,
+    "mediana": 153.5,
     "min": 152.0,
-    "max": 156.5,
+    "max": 154.0,
     "n": 5
    }
   },
@@ -410,13 +410,13 @@
    "nosso": {
     "mediana": 22.0,
     "min": 22.0,
-    "max": 23.0,
+    "max": 22.0,
     "n": 5
    },
    "original": {
-    "mediana": 144.5,
-    "min": 143.0,
-    "max": 146.5,
+    "mediana": 144.0,
+    "min": 142.5,
+    "max": 145.0,
     "n": 5
    }
   },
@@ -440,15 +440,15 @@
    "medida": "editor diverso 20 blocos: 1o quadro frio",
    "unidade": "us",
    "nosso": {
-    "mediana": 24342,
-    "min": 24170,
-    "max": 25644,
+    "mediana": 24705,
+    "min": 24582,
+    "max": 28645,
     "n": 5
    },
    "original": {
-    "mediana": 27008,
-    "min": 26894,
-    "max": 27420,
+    "mediana": 27462,
+    "min": 27104,
+    "max": 27550,
     "n": 5
    }
   },
@@ -456,15 +456,15 @@
    "medida": "editor diverso 200 blocos: digitando",
    "unidade": "us/quadro",
    "nosso": {
-    "mediana": 1384.0,
-    "min": 1377.0,
-    "max": 1389.0,
+    "mediana": 1373.5,
+    "min": 1363.5,
+    "max": 1398.5,
     "n": 5
    },
    "original": {
-    "mediana": 4228.5,
-    "min": 4197.0,
-    "max": 4238.5,
+    "mediana": 4224.0,
+    "min": 4184.0,
+    "max": 4356.5,
     "n": 5
    }
   },
@@ -472,15 +472,15 @@
    "medida": "detalhe editor diverso 200 blocos: digitando ui",
    "unidade": "us/quadro",
    "nosso": {
-    "mediana": 1363.5,
-    "min": 1357.0,
-    "max": 1364.5,
+    "mediana": 1354.0,
+    "min": 1344.5,
+    "max": 1378.5,
     "n": 5
    },
    "original": {
-    "mediana": 4192.0,
-    "min": 4157.5,
-    "max": 4201.0,
+    "mediana": 4186.0,
+    "min": 4148.0,
+    "max": 4314.0,
     "n": 5
    }
   },
@@ -488,15 +488,15 @@
    "medida": "detalhe editor diverso 200 blocos: digitando tessellate",
    "unidade": "us/quadro",
    "nosso": {
-    "mediana": 19.0,
+    "mediana": 20.0,
     "min": 19.0,
     "max": 20.0,
     "n": 5
    },
    "original": {
-    "mediana": 36.5,
-    "min": 36.0,
-    "max": 37.0,
+    "mediana": 38.0,
+    "min": 37.0,
+    "max": 43.5,
     "n": 5
    }
   },
@@ -504,15 +504,15 @@
    "medida": "editor diverso 200 blocos: parado",
    "unidade": "us/quadro",
    "nosso": {
-    "mediana": 92.0,
+    "mediana": 91.5,
     "min": 91.0,
-    "max": 93.0,
+    "max": 92.0,
     "n": 5
    },
    "original": {
-    "mediana": 1319.0,
-    "min": 1313.0,
-    "max": 1329.0,
+    "mediana": 1310.0,
+    "min": 1306.0,
+    "max": 1330.5,
     "n": 5
    }
   },
@@ -520,15 +520,15 @@
    "medida": "detalhe editor diverso 200 blocos: parado ui",
    "unidade": "us/quadro",
    "nosso": {
-    "mediana": 77.0,
+    "mediana": 76.0,
     "min": 76.0,
-    "max": 77.5,
+    "max": 76.0,
     "n": 5
    },
    "original": {
-    "mediana": 1284.5,
-    "min": 1279.0,
-    "max": 1294.0,
+    "mediana": 1275.5,
+    "min": 1272.0,
+    "max": 1296.5,
     "n": 5
    }
   },
@@ -542,9 +542,9 @@
     "n": 5
    },
    "original": {
-    "mediana": 35.0,
-    "min": 34.0,
-    "max": 35.0,
+    "mediana": 34.0,
+    "min": 33.0,
+    "max": 34.0,
     "n": 5
    }
   },
@@ -552,15 +552,15 @@
    "medida": "editor diverso 200 blocos: 1o quadro frio",
    "unidade": "us",
    "nosso": {
-    "mediana": 40421,
-    "min": 40153,
-    "max": 42594,
+    "mediana": 40457,
+    "min": 39971,
+    "max": 41193,
     "n": 5
    },
    "original": {
-    "mediana": 59164,
-    "min": 58345,
-    "max": 60487,
+    "mediana": 59746,
+    "min": 59689,
+    "max": 60885,
     "n": 5
    }
   },
@@ -568,15 +568,15 @@
    "medida": "editor diverso 500 blocos: digitando",
    "unidade": "us/quadro",
    "nosso": {
-    "mediana": 3540.0,
-    "min": 3460.0,
-    "max": 3547.5,
+    "mediana": 3514.0,
+    "min": 3497.5,
+    "max": 3621.5,
     "n": 5
    },
    "original": {
-    "mediana": 10659.0,
-    "min": 10622.5,
-    "max": 10724.0,
+    "mediana": 11124.5,
+    "min": 10965.5,
+    "max": 11534.5,
     "n": 5
    }
   },
@@ -584,15 +584,15 @@
    "medida": "detalhe editor diverso 500 blocos: digitando ui",
    "unidade": "us/quadro",
    "nosso": {
-    "mediana": 3497.5,
-    "min": 3419.0,
-    "max": 3502.0,
+    "mediana": 3465.0,
+    "min": 3452.5,
+    "max": 3562.5,
     "n": 5
    },
    "original": {
-    "mediana": 10550.0,
-    "min": 10497.5,
-    "max": 10617.5,
+    "mediana": 10997.0,
+    "min": 10838.5,
+    "max": 11392.5,
     "n": 5
    }
   },
@@ -600,15 +600,15 @@
    "medida": "detalhe editor diverso 500 blocos: digitando tessellate",
    "unidade": "us/quadro",
    "nosso": {
-    "mediana": 44.0,
-    "min": 42.0,
-    "max": 45.0,
+    "mediana": 48.0,
+    "min": 45.0,
+    "max": 57.5,
     "n": 5
    },
    "original": {
-    "mediana": 108.0,
-    "min": 105.0,
-    "max": 110.0,
+    "mediana": 127.0,
+    "min": 124.5,
+    "max": 138.0,
     "n": 5
    }
   },
@@ -616,15 +616,15 @@
    "medida": "editor diverso 500 blocos: parado",
    "unidade": "us/quadro",
    "nosso": {
-    "mediana": 219.0,
-    "min": 217.0,
-    "max": 219.5,
+    "mediana": 214.5,
+    "min": 213.0,
+    "max": 220.0,
     "n": 5
    },
    "original": {
-    "mediana": 3298.0,
-    "min": 3288.5,
-    "max": 3322.5,
+    "mediana": 3293.5,
+    "min": 3286.0,
+    "max": 3567.0,
     "n": 5
    }
   },
@@ -632,15 +632,15 @@
    "medida": "detalhe editor diverso 500 blocos: parado ui",
    "unidade": "us/quadro",
    "nosso": {
-    "mediana": 186.0,
-    "min": 185.0,
-    "max": 187.0,
+    "mediana": 182.5,
+    "min": 181.5,
+    "max": 187.5,
     "n": 5
    },
    "original": {
-    "mediana": 3194.5,
-    "min": 3184.5,
-    "max": 3220.5,
+    "mediana": 3188.5,
+    "min": 3181.5,
+    "max": 3422.5,
     "n": 5
    }
   },
@@ -649,14 +649,14 @@
    "unidade": "us/quadro",
    "nosso": {
     "mediana": 32.0,
-    "min": 32.0,
-    "max": 33.0,
+    "min": 31.0,
+    "max": 32.0,
     "n": 5
    },
    "original": {
-    "mediana": 103.0,
-    "min": 102.0,
-    "max": 104.5,
+    "mediana": 103.5,
+    "min": 100.5,
+    "max": 157.5,
     "n": 5
    }
   },
@@ -664,15 +664,15 @@
    "medida": "editor diverso 500 blocos: 1o quadro frio",
    "unidade": "us",
    "nosso": {
-    "mediana": 76934,
-    "min": 74515,
-    "max": 83430,
+    "mediana": 79134,
+    "min": 77324,
+    "max": 82527,
     "n": 5
    },
    "original": {
-    "mediana": 113991,
-    "min": 113588,
-    "max": 115947,
+    "mediana": 116749,
+    "min": 115386,
+    "max": 119033,
     "n": 5
    }
   },
@@ -680,15 +680,15 @@
    "medida": "nota grande 564 KB: digitando",
    "unidade": "us/quadro",
    "nosso": {
-    "mediana": 30324,
-    "min": 30188,
-    "max": 30548,
+    "mediana": 29443,
+    "min": 29056,
+    "max": 29672,
     "n": 5
    },
    "original": {
-    "mediana": 96095,
-    "min": 95321,
-    "max": 97074,
+    "mediana": 99228,
+    "min": 98261,
+    "max": 99725,
     "n": 5
    }
   },
@@ -696,15 +696,15 @@
    "medida": "detalhe nota grande 564 KB: digitando ui",
    "unidade": "us/quadro",
    "nosso": {
-    "mediana": 29931,
-    "min": 29792,
-    "max": 30157,
+    "mediana": 29018,
+    "min": 28644,
+    "max": 29250,
     "n": 5
    },
    "original": {
-    "mediana": 95276,
-    "min": 94656,
-    "max": 96478,
+    "mediana": 98285,
+    "min": 97584,
+    "max": 99066,
     "n": 5
    }
   },
@@ -712,15 +712,15 @@
    "medida": "detalhe nota grande 564 KB: digitando tessellate",
    "unidade": "us/quadro",
    "nosso": {
-    "mediana": 394,
-    "min": 393,
-    "max": 395,
+    "mediana": 412,
+    "min": 411,
+    "max": 419,
     "n": 5
    },
    "original": {
-    "mediana": 552,
-    "min": 547,
-    "max": 562,
+    "mediana": 596,
+    "min": 585,
+    "max": 603,
     "n": 5
    }
   },
@@ -728,15 +728,15 @@
    "medida": "nota grande 564 KB: parado",
    "unidade": "us/quadro",
    "nosso": {
-    "mediana": 2919.0,
-    "min": 2910.5,
-    "max": 2950.0,
+    "mediana": 2846.0,
+    "min": 2780.0,
+    "max": 2873.5,
     "n": 5
    },
    "original": {
-    "mediana": 31315.5,
-    "min": 31223.5,
-    "max": 31474.5,
+    "mediana": 32265.0,
+    "min": 32221.5,
+    "max": 32681.0,
     "n": 5
    }
   },
@@ -744,15 +744,15 @@
    "medida": "detalhe nota grande 564 KB: parado ui",
    "unidade": "us/quadro",
    "nosso": {
-    "mediana": 2757.0,
-    "min": 2751.5,
-    "max": 2790.5,
+    "mediana": 2673.0,
+    "min": 2631.5,
+    "max": 2697.5,
     "n": 5
    },
    "original": {
-    "mediana": 30823.0,
-    "min": 30738.5,
-    "max": 30989.5,
+    "mediana": 31318.5,
+    "min": 31308.0,
+    "max": 31650.5,
     "n": 5
    }
   },
@@ -760,15 +760,15 @@
    "medida": "detalhe nota grande 564 KB: parado tessellate",
    "unidade": "us/quadro",
    "nosso": {
-    "mediana": 158.0,
-    "min": 155.5,
-    "max": 161.0,
+    "mediana": 172.0,
+    "min": 151.0,
+    "max": 188.5,
     "n": 5
    },
    "original": {
-    "mediana": 488.0,
-    "min": 479.0,
-    "max": 491.0,
+    "mediana": 960.5,
+    "min": 872.5,
+    "max": 1022.0,
     "n": 5
    }
   },
@@ -776,15 +776,15 @@
    "medida": "nota grande 564 KB: 1o quadro frio",
    "unidade": "us",
    "nosso": {
-    "mediana": 381639,
-    "min": 378029,
-    "max": 384666,
+    "mediana": 373281,
+    "min": 366597,
+    "max": 375108,
     "n": 5
    },
    "original": {
-    "mediana": 583348,
-    "min": 579445,
-    "max": 584431,
+    "mediana": 583656,
+    "min": 576460,
+    "max": 598372,
     "n": 5
    }
   },
@@ -792,15 +792,15 @@
    "medida": "cofre 5000: abrir/indexar",
    "unidade": "ms",
    "nosso": {
-    "mediana": 23.427,
-    "min": 22.33,
-    "max": 31.143,
+    "mediana": 23.879,
+    "min": 23.052,
+    "max": 29.536,
     "n": 25
    },
    "original": {
-    "mediana": 25.168,
-    "min": 24.784,
-    "max": 28.85,
+    "mediana": 25.641,
+    "min": 24.606,
+    "max": 27.929,
     "n": 25
    }
   },
@@ -808,15 +808,15 @@
    "medida": "cofre: parse de markdown 104 KB",
    "unidade": "ms",
    "nosso": {
-    "mediana": 4.327,
-    "min": 2.43,
-    "max": 6.235,
+    "mediana": 2.978,
+    "min": 2.95,
+    "max": 5.127,
     "n": 25
    },
    "original": {
-    "mediana": 3.961,
-    "min": 3.856,
-    "max": 7.678,
+    "mediana": 4.091,
+    "min": 3.932,
+    "max": 7.878,
     "n": 25
    }
   },
@@ -824,15 +824,15 @@
    "medida": "cofre 5000: busca \"connected\"",
    "unidade": "ms",
    "nosso": {
-    "mediana": 1.551,
-    "min": 1.508,
-    "max": 1.95,
+    "mediana": 1.555,
+    "min": 1.489,
+    "max": 2.054,
     "n": 25
    },
    "original": {
-    "mediana": 2.623,
-    "min": 2.556,
-    "max": 3.113,
+    "mediana": 2.603,
+    "min": 2.503,
+    "max": 3.087,
     "n": 25
    }
   },
@@ -840,15 +840,15 @@
    "medida": "cofre 5000: busca \"note 04999\"",
    "unidade": "ms",
    "nosso": {
-    "mediana": 0.299,
-    "min": 0.295,
-    "max": 0.319,
+    "mediana": 0.306,
+    "min": 0.304,
+    "max": 0.333,
     "n": 25
    },
    "original": {
-    "mediana": 0.438,
-    "min": 0.418,
-    "max": 0.459,
+    "mediana": 0.445,
+    "min": 0.433,
+    "max": 0.47,
     "n": 25
    }
   },
@@ -856,15 +856,15 @@
    "medida": "cofre 5000: busca \"你好\"",
    "unidade": "ms",
    "nosso": {
-    "mediana": 0.096,
+    "mediana": 0.097,
     "min": 0.095,
-    "max": 0.133,
+    "max": 0.119,
     "n": 25
    },
    "original": {
-    "mediana": 0.83,
-    "min": 0.798,
-    "max": 0.894,
+    "mediana": 0.828,
+    "min": 0.795,
+    "max": 0.843,
     "n": 25
    }
   },
@@ -872,15 +872,15 @@
    "medida": "cofre 5000: busca \"absent_query_zzzz\"",
    "unidade": "ms",
    "nosso": {
-    "mediana": 0.102,
-    "min": 0.101,
-    "max": 0.122,
+    "mediana": 0.101,
+    "min": 0.1,
+    "max": 0.119,
     "n": 25
    },
    "original": {
-    "mediana": 0.215,
-    "min": 0.213,
-    "max": 0.243,
+    "mediana": 0.218,
+    "min": 0.215,
+    "max": 0.274,
     "n": 25
    }
   },
@@ -888,15 +888,15 @@
    "medida": "backlinks 2000: indexar",
    "unidade": "ms",
    "nosso": {
-    "mediana": 8.566,
-    "min": 8.398,
-    "max": 11.022,
+    "mediana": 8.69,
+    "min": 8.43,
+    "max": 11.088,
     "n": 15
    },
    "original": {
-    "mediana": 9.033,
-    "min": 8.943,
-    "max": 11.389,
+    "mediana": 9.294,
+    "min": 9.033,
+    "max": 11.891,
     "n": 15
    }
   },
@@ -904,15 +904,15 @@
    "medida": "backlinks 2000: primeira consulta",
    "unidade": "ms",
    "nosso": {
-    "mediana": 14.765,
-    "min": 14.636,
-    "max": 15.089,
+    "mediana": 14.922,
+    "min": 14.798,
+    "max": 14.981,
     "n": 15
    },
    "original": {
-    "mediana": 15.219,
-    "min": 15.05,
-    "max": 15.374,
+    "mediana": 15.162,
+    "min": 15.047,
+    "max": 15.336,
     "n": 15
    }
   },
@@ -922,13 +922,13 @@
    "nosso": {
     "mediana": 0.0,
     "min": 0,
-    "max": 15089,
+    "max": 14981,
     "n": 90
    },
    "original": {
     "mediana": 0.0,
     "min": 0,
-    "max": 15374,
+    "max": 15336,
     "n": 90
    }
   },
@@ -936,15 +936,15 @@
    "medida": "explorador 100 notas: ui",
    "unidade": "us/quadro",
    "nosso": {
-    "mediana": 51.0,
-    "min": 51.0,
-    "max": 52.0,
+    "mediana": 52.0,
+    "min": 51.5,
+    "max": 52.5,
     "n": 5
    },
    "original": {
-    "mediana": 61.0,
-    "min": 60.0,
-    "max": 61.5,
+    "mediana": 60.0,
+    "min": 59.5,
+    "max": 61.0,
     "n": 5
    }
   },
@@ -959,7 +959,7 @@
    },
    "original": {
     "mediana": 7.0,
-    "min": 6.0,
+    "min": 6.5,
     "max": 7.0,
     "n": 5
    }
@@ -968,15 +968,15 @@
    "medida": "explorador 1000 notas: ui",
    "unidade": "us/quadro",
    "nosso": {
-    "mediana": 55.0,
+    "mediana": 55.5,
     "min": 55.0,
     "max": 56.0,
     "n": 5
    },
    "original": {
-    "mediana": 89.0,
-    "min": 88.0,
-    "max": 89.0,
+    "mediana": 90.0,
+    "min": 90.0,
+    "max": 91.0,
     "n": 5
    }
   },
@@ -986,13 +986,13 @@
    "nosso": {
     "mediana": 6.0,
     "min": 6.0,
-    "max": 6.0,
+    "max": 7.0,
     "n": 5
    },
    "original": {
     "mediana": 7.0,
     "min": 7.0,
-    "max": 8.0,
+    "max": 7.5,
     "n": 5
    }
   },
@@ -1000,15 +1000,15 @@
    "medida": "explorador 5000 notas: ui",
    "unidade": "us/quadro",
    "nosso": {
-    "mediana": 72.0,
-    "min": 71.0,
-    "max": 72.0,
+    "mediana": 71.0,
+    "min": 70.0,
+    "max": 72.5,
     "n": 5
    },
    "original": {
-    "mediana": 243.0,
-    "min": 235.5,
-    "max": 244.0,
+    "mediana": 238.0,
+    "min": 235.0,
+    "max": 243.5,
     "n": 5
    }
   },
@@ -1017,7 +1017,7 @@
    "unidade": "us/quadro",
    "nosso": {
     "mediana": 7.0,
-    "min": 6.5,
+    "min": 7.0,
     "max": 7.0,
     "n": 5
    },
@@ -1032,15 +1032,15 @@
    "medida": "memória de pico: editor_repeated",
    "unidade": "MB",
    "nosso": {
-    "mediana": 57.94921875,
-    "min": 57.640625,
-    "max": 58.23046875,
+    "mediana": 54.68359375,
+    "min": 53.8984375,
+    "max": 55.18359375,
     "n": 5
    },
    "original": {
-    "mediana": 66.2421875,
-    "min": 66.140625,
-    "max": 66.48828125,
+    "mediana": 65.98046875,
+    "min": 65.59375,
+    "max": 67.65234375,
     "n": 5
    }
   },
@@ -1048,15 +1048,15 @@
    "medida": "memória de pico: editor_diverse",
    "unidade": "MB",
    "nosso": {
-    "mediana": 66.734375,
-    "min": 64.96484375,
-    "max": 67.69921875,
+    "mediana": 63.40234375,
+    "min": 62.5859375,
+    "max": 63.5625,
     "n": 5
    },
    "original": {
-    "mediana": 76.52734375,
-    "min": 76.20703125,
-    "max": 76.76953125,
+    "mediana": 76.15234375,
+    "min": 76.0703125,
+    "max": 76.90625,
     "n": 5
    }
   },
@@ -1064,15 +1064,15 @@
    "medida": "memória de pico: editor_bignote",
    "unidade": "MB",
    "nosso": {
-    "mediana": 226.7421875,
-    "min": 226.36328125,
-    "max": 227.03515625,
+    "mediana": 190.265625,
+    "min": 189.921875,
+    "max": 190.515625,
     "n": 5
    },
    "original": {
-    "mediana": 237.56640625,
-    "min": 237.3359375,
-    "max": 237.78125,
+    "mediana": 237.23046875,
+    "min": 237.10546875,
+    "max": 237.43359375,
     "n": 5
    }
   },
@@ -1080,15 +1080,15 @@
    "medida": "memória de pico: vault",
    "unidade": "MB",
    "nosso": {
-    "mediana": 16.1953125,
-    "min": 15.625,
-    "max": 16.86328125,
+    "mediana": 12.171875,
+    "min": 12.06640625,
+    "max": 12.30859375,
     "n": 5
    },
    "original": {
     "mediana": 16.5703125,
-    "min": 16.515625,
-    "max": 16.74609375,
+    "min": 16.53125,
+    "max": 16.66015625,
     "n": 5
    }
   },
@@ -1096,15 +1096,15 @@
    "medida": "memória de pico: backlink",
    "unidade": "MB",
    "nosso": {
-    "mediana": 6.1875,
-    "min": 6.078125,
-    "max": 6.625,
+    "mediana": 6.25390625,
+    "min": 6.21484375,
+    "max": 6.421875,
     "n": 5
    },
    "original": {
-    "mediana": 7.26171875,
-    "min": 7.09765625,
-    "max": 7.3828125,
+    "mediana": 7.25,
+    "min": 7.12890625,
+    "max": 7.34375,
     "n": 5
    }
   },
@@ -1112,15 +1112,15 @@
    "medida": "memória de pico: explorer",
    "unidade": "MB",
    "nosso": {
-    "mediana": 15.375,
-    "min": 15.20703125,
-    "max": 15.6796875,
+    "mediana": 15.4921875,
+    "min": 15.15625,
+    "max": 16.015625,
     "n": 5
    },
    "original": {
-    "mediana": 21.20703125,
-    "min": 20.8828125,
-    "max": 21.29296875,
+    "mediana": 21.3046875,
+    "min": 21.08984375,
+    "max": 21.6328125,
     "n": 5
    }
   },
@@ -1128,9 +1128,9 @@
    "medida": "tamanho do binário release",
    "unidade": "MB",
    "nosso": {
-    "mediana": 54.218936,
-    "min": 54.218936,
-    "max": 54.218936,
+    "mediana": 52.6942,
+    "min": 52.6942,
+    "max": 52.6942,
     "n": 1
    },
    "original": {
