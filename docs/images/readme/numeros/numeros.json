@@ -1,0 +1,11 @@
+{
+ "testes": 2279,
+ "linhas_de_rust": 177185,
+ "plataformas": [
+  "Windows",
+  "Linux",
+  "Android",
+  "Headless"
+ ],
+ "binario_mb": 53.048248
+}
