@@ -208,6 +208,9 @@ A mesma nota (um roteiro de viagem) em cada paleta. Troca em **Configurações �
   <tr>
     <td colspan="2"><img src="docs/images/readme/arte.png" width="100%" alt="Ilustração Fim de tarde na serra aberta no editor de desenho"><br><sub><b>Fim de tarde na serra</b>: a paisagem do vídeo, pronta, num <code>.excalidraw.md</code>. Áreas preenchidas, opacidade, lápis e formas, sem imagem importada.</sub></td>
   </tr>
+  <tr>
+    <td colspan="2"><img src="docs/images/readme/video/arte2.gif" width="100%" alt="Balões de ar quente sendo desenhados no editor, sobre um mar de nuvens"><br><sub><b>Balões sobre as nuvens</b>: elipses uma dentro da outra viram os gomos, o lápis puxa as cordas e a guirlanda, e o laço troca a cor do traço de tudo de uma vez. <a href="docs/images/readme/video/arte2.mp4">MP4</a></sub></td>
+  </tr>
 </table>
 
 ## Histórico das notas

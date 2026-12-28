@@ -1415,6 +1415,548 @@ fn videos_readme_arte() {
     filme.fim_ate(MAXIMO_DA_ARTE);
 }
 
+// ------------------------------------------------------------------ "Balões sobre as nuvens"
+//
+// A segunda ilustração do README. O fundo (céu em faixas, raios, lua, estrelas, balões ao longe e
+// o mar de nuvens) vem no arquivo, travado; o filme desenha por cima, com as ferramentas do app,
+// dois balões inteiros, pinta o traço deles de uma vez com o laço, solta os pássaros e assina.
+
+const LARGURA_2: f32 = 800.0;
+const ALTURA_2: f32 = 540.0;
+/// O meio do balão grande; o clarão e os raios saem daqui.
+const FOCO: Pt = [460.0, 190.0];
+
+/// Uma faixa do céu: borda ondulada em `y`, descendo até o pé do quadro.
+fn faixa_do_ceu(y: f32, onda: f32, fase: f32) -> Vec<Pt> {
+    let mut pontos: Vec<Pt> = (0..=40)
+        .map(|i| {
+            let x = i as f32 * 20.0;
+            let desvio =
+                onda * (x / 113.0 + fase).sin() + onda * 0.5 * (x / 47.0 + 2.0 * fase).sin();
+            [x, y + desvio]
+        })
+        .collect();
+    pontos.extend([[LARGURA_2, ALTURA_2], [0.0, ALTURA_2]]);
+    pontos
+}
+
+/// Onde o raio que sai do foco em `graus` bate na moldura.
+fn na_moldura(graus: f32) -> Pt {
+    let (dy, dx) = graus.to_radians().sin_cos();
+    let ate = |d: f32, de: f32, lado: f32| {
+        if d > 1e-4 {
+            (lado - de) / d
+        } else if d < -1e-4 {
+            -de / d
+        } else {
+            f32::INFINITY
+        }
+    };
+    let t = ate(dx, FOCO[0], LARGURA_2).min(ate(dy, FOCO[1], ALTURA_2));
+    [
+        (FOCO[0] + dx * t).clamp(0.0, LARGURA_2).round(),
+        (FOCO[1] + dy * t).clamp(0.0, ALTURA_2).round(),
+    ]
+}
+
+/// O contorno de um mar de nuvens: o alto de cada bola, um piso ondulado entre elas e o pé.
+fn nuvens(bolas: &[[f32; 3]], piso: f32) -> Vec<Pt> {
+    let mut pontos: Vec<Pt> = (0..=160)
+        .map(|i| {
+            let x = i as f32 * 5.0;
+            let chao = piso + 3.0 * (x / 23.0).sin();
+            let alto = bolas
+                .iter()
+                .filter(|[cx, _, r]| (x - cx).abs() < *r)
+                .map(|[cx, cy, r]| cy - (r * r - (x - cx) * (x - cx)).sqrt())
+                .fold(chao, f32::min);
+            [x, alto]
+        })
+        .collect();
+    pontos.extend([[LARGURA_2, ALTURA_2], [0.0, ALTURA_2]]);
+    pontos
+}
+
+/// A gota de um balão visto de longe; `magreza` estreita para fazer o gomo do meio.
+fn gota([cx, cy]: Pt, raio: f32, magreza: f32) -> Vec<Pt> {
+    let mut pontos: Vec<Pt> = (0..=26)
+        .map(|i| {
+            let (sen, cos) = (140.0 + 10.0 * i as f32).to_radians().sin_cos();
+            [cx + raio * magreza * cos, cy + raio * sen]
+        })
+        .collect();
+    pontos.extend([
+        [cx + raio * magreza * 0.25, cy + raio * 1.45],
+        [cx - raio * magreza * 0.25, cy + raio * 1.45],
+    ]);
+    pontos
+}
+
+impl Fundo {
+    fn balao_longe(&mut self, centro: Pt, raio: f32, cor: &str, gomo: &str, opacidade: u32) {
+        let [cx, cy] = centro;
+        for lado in [-1.0, 1.0] {
+            self.risco(
+                "#3b4f73",
+                &[
+                    [cx + lado * raio * 0.25, cy + raio * 1.45],
+                    [cx + lado * raio * 0.18, cy + raio * 1.8],
+                ],
+                1,
+                opacidade,
+            );
+        }
+        self.area(cor, &gota(centro, raio, 1.0), opacidade);
+        self.area(gomo, &gota(centro, raio, 0.5), opacidade);
+        self.cheio(
+            "rectangle",
+            "#6b4a5e",
+            [
+                (cx - raio * 0.22) as i32,
+                (cy + raio * 1.75) as i32,
+                (raio * 0.44).round() as i32,
+                (raio * 0.34).round() as i32,
+            ],
+            opacidade,
+        );
+    }
+
+    /// Uma elipse só de hachura: a textura das sombras.
+    fn hachura(&mut self, cor: &str, caixa: [i32; 4], opacidade: u32) {
+        self.por(
+            "ellipse",
+            caixa,
+            json!({
+                "strokeColor": "transparent", "backgroundColor": cor, "fillStyle": "hachure",
+                "strokeWidth": 2, "opacity": opacidade
+            }),
+        );
+    }
+
+    /// Um brilho de quatro pontas.
+    fn estrela(&mut self, [x, y]: Pt, raio: f32, opacidade: u32) {
+        let r = raio * 0.24;
+        self.area(
+            "#fff6da",
+            &[
+                [x, y - raio],
+                [x + r, y - r],
+                [x + raio, y],
+                [x + r, y + r],
+                [x, y + raio],
+                [x - r, y + r],
+                [x - raio, y],
+                [x - r, y - r],
+            ],
+            opacidade,
+        );
+    }
+}
+
+fn ceu_dos_baloes(fundo: &mut Fundo) {
+    fundo.cheio(
+        "rectangle",
+        "#2b4a7c",
+        [0, 0, LARGURA_2 as i32, ALTURA_2 as i32],
+        100,
+    );
+    let faixas = [
+        ("#31598a", 34.0),
+        ("#376a98", 70.0),
+        ("#3f7ea4", 108.0),
+        ("#4a93ad", 146.0),
+        ("#5ca8b3", 184.0),
+        ("#74bcb8", 222.0),
+        ("#94cec0", 260.0),
+        ("#b9ddc6", 298.0),
+        ("#dbe8c9", 334.0),
+        ("#f6e9c6", 368.0),
+        ("#fdd9b5", 402.0),
+        ("#f8c0ac", 436.0),
+    ];
+    for (i, (cor, y)) in faixas.into_iter().enumerate() {
+        fundo.area(cor, &faixa_do_ceu(y, 4.0, i as f32 * 1.7), 100);
+    }
+    // O sol nascendo atrás do balão: raios finos e três halos.
+    for i in 0..14 {
+        let meio = 8.0 + i as f32 * 360.0 / 14.0;
+        let (a, b) = (na_moldura(meio - 5.0), na_moldura(meio + 5.0));
+        let mut raio = vec![FOCO, a];
+        if (a[0] - b[0]).abs() > 0.5 && (a[1] - b[1]).abs() > 0.5 {
+            let de_lado = a[0] == 0.0 || a[0] == LARGURA_2;
+            raio.push(if de_lado { [a[0], b[1]] } else { [b[0], a[1]] });
+        }
+        raio.push(b);
+        fundo.area("#fff5d2", &raio, 10);
+    }
+    for (raio, opacidade) in [(212, 10), (170, 10), (132, 20)] {
+        let (x, y) = (FOCO[0] as i32 - raio, FOCO[1] as i32 - raio);
+        fundo.cheio(
+            "ellipse",
+            "#fff3c8",
+            [x, y.max(0), 2 * raio, raio + FOCO[1] as i32 - y.max(0)],
+            opacidade,
+        );
+    }
+    // A lua minguando no canto, inclinada.
+    let (centro, raio, giro): (Pt, f32, f32) = ([78.0, 66.0], 30.0, -28.0);
+    let (sen, cos) = giro.to_radians().sin_cos();
+    let girar = |[x, y]: Pt| [centro[0] + x * cos - y * sen, centro[1] + x * sen + y * cos];
+    let mut lua: Vec<Pt> = (0..=18)
+        .map(|i| {
+            let (s, c) = (90.0 + 10.0 * i as f32).to_radians().sin_cos();
+            girar([raio * c, raio * s])
+        })
+        .collect();
+    lua.extend((1..18).map(|i| {
+        let (s, c) = (10.0 * i as f32).to_radians().sin_cos();
+        girar([-raio * 0.42 * s, -raio * c])
+    }));
+    fundo.cheio("ellipse", "#fff3c8", [34, 22, 88, 88], 10);
+    fundo.area("#fff3cf", &lua, 100);
+    for (x, y, raio, opacidade) in [
+        (158.0, 34.0, 7.0, 90),
+        (232.0, 88.0, 4.0, 70),
+        (286.0, 26.0, 5.0, 80),
+        (36.0, 132.0, 4.0, 60),
+        (618.0, 30.0, 6.0, 90),
+        (700.0, 68.0, 4.0, 70),
+        (772.0, 30.0, 5.0, 80),
+        (558.0, 18.0, 3.0, 60),
+        (128.0, 118.0, 3.0, 60),
+    ] {
+        fundo.estrela([x, y], raio, opacidade);
+    }
+    for (x, y, lado) in [
+        (196, 56, 3),
+        (264, 142, 2),
+        (330, 44, 3),
+        (740, 118, 3),
+        (582, 66, 2),
+        (18, 44, 3),
+        (108, 16, 2),
+    ] {
+        fundo.cheio("ellipse", "#fff6da", [x, y, lado, lado], 70);
+    }
+    // Véus de nuvem no alto.
+    for (centro, largura, altura, opacidade) in [
+        ([180.0, 150.0], 190.0, 9.0, 30),
+        ([240.0, 163.0], 130.0, 7.0, 20),
+        ([676.0, 168.0], 180.0, 9.0, 30),
+        ([622.0, 182.0], 110.0, 6.0, 20),
+        ([96.0, 368.0], 150.0, 8.0, 60),
+        ([664.0, 350.0], 200.0, 9.0, 60),
+        ([612.0, 364.0], 100.0, 6.0, 50),
+    ] {
+        fundo.area("#ffffff", &capsula(centro, largura, altura), opacidade);
+    }
+}
+
+#[rustfmt::skip]
+fn mar_de_nuvens(fundo: &mut Fundo) {
+    fundo.balao_longe([694.0, 252.0], 30.0, "#f08a78", "#ffe8b8", 100);
+    fundo.balao_longe([756.0, 196.0], 15.0, "#8f7cc0", "#e9d8f2", 80);
+    fundo.balao_longe([56.0, 228.0], 20.0, "#e9a15f", "#fff0c4", 80);
+    // Ao longe, lilás; cada camada mais perto é mais clara.
+    fundo.area(
+        "#b9a3cc",
+        &nuvens(
+            &[
+                [30.0, 452.0, 46.0], [92.0, 446.0, 34.0], [150.0, 456.0, 44.0], [236.0, 468.0, 38.0],
+                [318.0, 462.0, 30.0], [574.0, 462.0, 34.0], [640.0, 448.0, 50.0], [712.0, 446.0, 38.0],
+                [776.0, 438.0, 52.0],
+            ],
+            462.0,
+        ),
+        100,
+    );
+    fundo.area(
+        "#dfc0d6",
+        &nuvens(
+            &[
+                [10.0, 482.0, 40.0], [76.0, 488.0, 46.0], [196.0, 490.0, 42.0], [262.0, 484.0, 50.0],
+                [342.0, 494.0, 38.0], [420.0, 492.0, 30.0], [506.0, 490.0, 44.0], [590.0, 484.0, 36.0],
+                [668.0, 480.0, 48.0], [750.0, 476.0, 42.0],
+            ],
+            488.0,
+        ),
+        100,
+    );
+    for caixa in [[40, 452, 96, 40], [226, 446, 90, 36], [636, 440, 96, 38]] {
+        fundo.hachura("#fdeee9", caixa, 60);
+    }
+    fundo.area(
+        "#f8dcda",
+        &nuvens(
+            &[
+                [40.0, 520.0, 50.0], [120.0, 512.0, 40.0], [170.0, 522.0, 44.0], [300.0, 524.0, 52.0],
+                [388.0, 516.0, 36.0], [454.0, 522.0, 46.0], [548.0, 514.0, 40.0], [628.0, 506.0, 54.0],
+                [724.0, 500.0, 50.0], [792.0, 508.0, 42.0],
+            ],
+            516.0,
+        ),
+        100,
+    );
+    for caixa in [[10, 486, 84, 34], [262, 484, 90, 32], [426, 490, 74, 28]] {
+        fundo.hachura("#d9a9c4", caixa, 40);
+    }
+    fundo.area(
+        "#fff6ee",
+        &nuvens(
+            &[
+                [8.0, 548.0, 52.0], [90.0, 550.0, 44.0], [218.0, 552.0, 56.0], [352.0, 556.0, 48.0],
+                [506.0, 552.0, 46.0], [590.0, 536.0, 56.0], [660.0, 526.0, 62.0], [736.0, 522.0, 58.0],
+                [800.0, 534.0, 48.0],
+            ],
+            532.0,
+        ),
+        100,
+    );
+}
+
+/// O arquivo do segundo desenho com o fundo pronto.
+fn desenho_da_arte2() -> String {
+    let mut fundo = Fundo::default();
+    ceu_dos_baloes(&mut fundo);
+    mar_de_nuvens(&mut fundo);
+    fundo.por(
+        "rectangle",
+        [0, 0, LARGURA_2 as i32, ALTURA_2 as i32],
+        json!({"strokeColor": "#24345a", "strokeWidth": 3}),
+    );
+    let cena = json!({
+        "type": "excalidraw", "version": 2, "source": "rustidian", "elements": fundo.0,
+        "appState": {"gridSize": null, "viewBackgroundColor": "#f7f4ee"}, "files": {}
+    });
+    format!(
+        "---\n\nexcalidraw-plugin: parsed\ntags: [excalidraw]\n\n---\n\n# Excalidraw Data\n\n## Text Elements\n%%\n## Drawing\n```json\n{cena}\n```\n%%\n"
+    )
+}
+
+/// Segmentos retos, com um ponto a cada 3 unidades: o lápis faz canto.
+fn reta(cantos: &[Pt]) -> Vec<Pt> {
+    let mut saida = vec![cantos[0]];
+    for par in cantos.windows(2) {
+        let (a, b) = (par[0], par[1]);
+        let passos = ((b[0] - a[0]).hypot(b[1] - a[1]) / 3.0).ceil().max(1.0) as usize;
+        saida.extend((1..=passos).map(|i| {
+            let t = i as f32 / passos as f32;
+            [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]
+        }));
+    }
+    saida
+}
+
+/// A guirlanda em seis festões, acompanhando a barriga do balão.
+fn guirlanda() -> Vec<Pt> {
+    let altura = |x: f32| 176.0 + 18.0 * (1.0 - ((x - FOCO[0]) / 116.0).powi(2));
+    let mut pontos = Vec::new();
+    for i in 0..6 {
+        let de = 345.0 + i as f32 * 230.0 / 6.0;
+        let ate = de + 230.0 / 6.0;
+        let meio = (de + ate) / 2.0;
+        pontos.extend(curva(&[
+            [de, altura(de)],
+            [meio, altura(meio) + 15.0],
+            [ate, altura(ate)],
+        ]));
+    }
+    pontos
+}
+
+impl Filme {
+    /// Uma forma nova: a tecla da ferramenta, o arrasto de um canto ao outro e a cor no painel.
+    fn forma(&mut self, tecla: egui::Key, [x0, y0, x1, y1]: [f32; 4], cor: &str) {
+        self.tecla(NENHUM, tecla);
+        let de = self.no_desenho([x0, y0]);
+        self.mover(de, 3);
+        let ate = self.no_desenho([x1, y1]);
+        self.arrastar(ate, 3);
+        // A coluna de estilo aparece no quadro seguinte ao da seleção.
+        self.parar(1);
+        self.toque(cor);
+    }
+}
+
+#[test]
+#[ignore = "README: vídeo da segunda ilustração; precisa de RUSTIDIAN_PRINTS_DIR"]
+fn videos_readme_arte2() {
+    const ARQUIVO: &str = "Balões sobre as nuvens.excalidraw.md";
+    let desenho = desenho_da_arte2();
+    let cofre = [(ARQUIVO, desenho.as_str()), ("Home.md", "# Início\n")];
+    let mut filme = Filme::novo("arte2", &cofre, Palette::Teal, false);
+    filme.session.app_mut().show_left = false;
+    abrir_o_desenho(&mut filme.session, ARQUIVO);
+    filme.mouse = egui::pos2(640.0, 420.0);
+    filme.parar(2);
+
+    // O balão grande: três elipses da mesma altura, uma dentro da outra, viram cinco gomos.
+    filme.toque("Elipse");
+    let de = filme.no_desenho([344.0, 58.0]);
+    filme.mover(de, 3);
+    let ate = filme.no_desenho([576.0, 320.0]);
+    filme.arrastar(ate, 5);
+    filme.parar(2);
+    filme.toque("Fundo #ffc9c9");
+    filme.forma(egui::Key::O, [381.0, 58.0, 539.0, 320.0], "Fundo #ffec99");
+    filme.forma(egui::Key::O, [425.0, 58.0, 495.0, 320.0], "Fundo #eebefa");
+
+    // O cesto.
+    filme.forma(egui::Key::R, [434.0, 372.0, 486.0, 410.0], "Fundo #ffec99");
+
+    // A lápis: as cordas num traço só, a guirlanda e a trama do cesto.
+    filme.tecla(NENHUM, egui::Key::P);
+    let cordas = reta(&[
+        [390.0, 293.0],
+        [438.0, 372.0],
+        [452.0, 320.0],
+        [468.0, 320.0],
+        [482.0, 372.0],
+        [530.0, 293.0],
+    ]);
+    filme.riscar(&cordas, 2, 9);
+    filme.riscar(&guirlanda(), 2, 11);
+    let trama = reta(&[
+        [438.0, 380.0],
+        [445.0, 402.0],
+        [452.0, 380.0],
+        [460.0, 402.0],
+        [468.0, 380.0],
+        [475.0, 402.0],
+        [482.0, 380.0],
+    ]);
+    filme.riscar(&trama, 2, 6);
+    // A chama, um losango amarelo entre as cordas.
+    filme.forma(egui::Key::D, [450.0, 324.0, 470.0, 356.0], "Fundo #ffec99");
+
+    // O balão menor: uma elipse lilás, o gomo e o cesto a lápis.
+    filme.forma(egui::Key::O, [120.0, 180.0, 212.0, 292.0], "Fundo #d0bfff");
+    filme.tecla(NENHUM, egui::Key::P);
+    let gomo = curva(&[
+        [166.0, 180.0],
+        [149.0, 206.0],
+        [147.0, 252.0],
+        [166.0, 292.0],
+        [185.0, 252.0],
+        [183.0, 206.0],
+        [166.0, 180.0],
+    ]);
+    filme.riscar(&gomo, 2, 5);
+    let cesto = reta(&[
+        [131.0, 269.0],
+        [157.0, 322.0],
+        [157.0, 339.0],
+        [175.0, 339.0],
+        [175.0, 322.0],
+        [157.0, 322.0],
+        [175.0, 322.0],
+        [201.0, 269.0],
+    ]);
+    filme.riscar(&cesto, 2, 6);
+
+    // O laço cerca os dois balões e troca a cor do traço de todos de uma vez.
+    filme.tecla(NENHUM, egui::Key::Q);
+    let laco = curva(&[
+        [98.0, 168.0],
+        [200.0, 140.0],
+        [318.0, 96.0],
+        [400.0, 40.0],
+        [530.0, 42.0],
+        [604.0, 150.0],
+        [578.0, 300.0],
+        [520.0, 430.0],
+        [404.0, 428.0],
+        [330.0, 310.0],
+        [236.0, 352.0],
+        [116.0, 354.0],
+        [92.0, 260.0],
+        [98.0, 171.0],
+    ]);
+    filme.riscar(&laco, 2, 9);
+    filme.parar(2);
+    filme.toque("Traço #c2255c");
+    filme.tecla(NENHUM, egui::Key::Escape);
+
+    // Dois pássaros e a assinatura, na nuvem da frente. O Escape tira o foco do desenho, então
+    // o lápis volta pelo botão da barra, não pela tecla.
+    filme.toque("Lápis");
+    for ([x, y], t) in [([622.0, 116.0], 1.2_f32), ([664.0, 92.0], 0.8)] {
+        let asas = [
+            [-18.0, 1.0],
+            [-11.0, -7.0],
+            [-4.0, -5.0],
+            [0.0, 2.0],
+            [4.0, -6.0],
+            [11.0, -9.0],
+            [19.0, -2.0],
+        ]
+        .map(|p: Pt| [x + p[0] * t, y + p[1] * t]);
+        filme.riscar(&curva(&asas), 2, 3);
+    }
+    // A mesma letra da primeira arte, noutro lugar do papel.
+    let [letras, resto @ ..] = assinatura_da_arte().map(|traco| {
+        traco
+            .into_iter()
+            .map(|[x, y]| [x - 76.0, y - 66.0])
+            .collect::<Vec<Pt>>()
+    });
+    filme.riscar(&letras, 3, 19);
+    for traco in resto {
+        filme.riscar(&traco, 1, 1);
+    }
+    filme.tirar_mouse();
+    filme.parar(6);
+
+    // O que o vídeo mostra está no arquivo.
+    let cena = filme.cena_gravada();
+    let novos: Vec<_> = cena.vivos().filter(|e| !e.geo.travado).collect();
+    let com = |tipo: &str, traco: &str, fundo: &str| {
+        novos
+            .iter()
+            .filter(|e| {
+                e.bruto["type"] == tipo
+                    && e.bruto["strokeColor"] == traco
+                    && e.bruto["backgroundColor"] == fundo
+            })
+            .count()
+    };
+    for fundo in ["#ffc9c9", "#ffec99", "#eebefa", "#d0bfff"] {
+        assert_eq!(com("ellipse", "#c2255c", fundo), 1, "o gomo {fundo}");
+    }
+    assert_eq!(com("rectangle", "#c2255c", "#ffec99"), 1, "o cesto");
+    assert_eq!(com("diamond", "#c2255c", "#ffec99"), 1, "a chama");
+    assert_eq!(
+        com("freedraw", "#c2255c", "transparent"),
+        5,
+        "cordas, guirlanda, trama e o balão menor"
+    );
+    assert_eq!(
+        com("freedraw", "#1e1e1e", "transparent"),
+        6,
+        "pássaros e assinatura"
+    );
+    assert_eq!(novos.len(), 17, "nada além do que se desenhou");
+
+    // A obra pronta, parada, no dobro da resolução e centrada.
+    let pronta = filme.session.active_text();
+    let mut session = abrir_para_filmar(&[(ARQUIVO, pronta.as_str())], Palette::Teal, false, 2.0);
+    session.app_mut().show_left = false;
+    abrir_o_desenho(&mut session, ARQUIVO);
+    session.click_label("Ajustar");
+    session.harness.remove_cursor();
+    session.settle();
+    // Duas renderizações: a primeira põe no atlas as letras que acabaram de aparecer.
+    let _ = session.harness.render();
+    session.settle();
+    session
+        .harness
+        .render()
+        .expect("renderização com wgpu")
+        .save(filme.dir.join("foto.png"))
+        .expect("gravar a foto da arte");
+    filme.fim_ate(MAXIMO_DA_ARTE);
+}
+
 /// Abre o `.excalidraw.md` e espera o desenho aparecer.
 fn abrir_o_desenho(session: &mut Session, arquivo: &str) {
     session.app_mut().open_note(Path::new(arquivo));

@@ -210,6 +210,9 @@ The same note (a travel plan) in each palette. Switch in **Settings → Appearan
   <tr>
     <td colspan="2"><img src="docs/images/readme/arte.png" width="100%" alt="The illustration Evening in the hills open in the drawing editor"><br><sub><b>Evening in the hills</b> (<i>Fim de tarde na serra</i>): the landscape from the video, finished, in an <code>.excalidraw.md</code>. Filled areas, opacity, pencil and shapes, with no imported image.</sub></td>
   </tr>
+  <tr>
+    <td colspan="2"><img src="docs/images/readme/video/arte2.gif" width="100%" alt="Hot air balloons being drawn in the editor, above a sea of clouds"><br><sub><b>Balloons above the clouds</b> (<i>Balões sobre as nuvens</i>): ellipses nested inside each other become the gores, the pencil pulls the ropes and the garland, and the lasso changes the stroke colour of everything at once. <a href="docs/images/readme/video/arte2.mp4">MP4</a></sub></td>
+  </tr>
 </table>
 
 ## Note history
