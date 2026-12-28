@@ -813,6 +813,8 @@ fn recusado_ao_sair_sem_salvar_antes_volta_ao_desenho_quantas_vezes_for() {
         session.app().tabs.len()
     );
     assert_eq!(no_disco(&session, ARQUIVO), AMOSTRA);
+    abrir(&mut session, ARQUIVO);
+    assert_eq!(campo_a_vista(&session).as_deref(), Some(PRESO), "ao voltar");
     session.key(egui::Modifiers::NONE, egui::Key::Escape);
     assert!(!pendente(&session), "o Esc não libera");
 }
