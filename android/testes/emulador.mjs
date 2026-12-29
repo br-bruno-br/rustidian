@@ -11,7 +11,8 @@ import { mkdirSync, writeFileSync, readFileSync, appendFileSync } from 'node:fs'
 const [grupo, SAIDA] = process.argv.slice(2);
 mkdirSync(SAIDA, { recursive: true });
 const PACOTE = 'dev.rustidian.app';
-const COFRE = `/data/media/0/Android/data/${PACOTE}/files/Cofre`;
+// O app diz onde ficou o cofre (rodapé da lista).
+let COFRE = null;
 
 const dorme = (ms) => new Promise((ok) => setTimeout(ok, ms));
 const adb = (...a) => execFileSync('adb', a, { maxBuffer: 1 << 28, timeout: 120000 });
@@ -148,7 +149,8 @@ const ler = (nome) => lerBytes(nome).toString('utf8');
 function colocar(local, destino) {
   adb('push', local, '/data/local/tmp/colocar');
   sh(`cp /data/local/tmp/colocar '${destino}'`);
-  sh(`chown $(stat -c %u:%g '${COFRE}') '${destino}' && chmod 660 '${destino}' && restorecon '${destino}'`);
+  // Mesmo dono e mesmo rótulo SELinux da pasta: senão o app não lê.
+  sh(`chown $(stat -c %u:%g '${COFRE}') '${destino}' && chmod 660 '${destino}' && chcon $(ls -Zd '${COFRE}' | cut -d' ' -f1) '${destino}'`);
 }
 
 // ---------- app ----------
@@ -564,6 +566,10 @@ async function imagem(arquivo, ext) {
 try {
   await abrirApp();
   dizer('app aberto; WebView em', JSON.stringify(webview), await js(`navigator.userAgent`));
+  const rodape = await ate('o rodapé com a pasta do cofre', () => js(`${q('.rodape-cofre')}?.textContent ?? null`));
+  COFRE = rodape.replace(/^Cofre:\s*/, '').trim().replace('/storage/emulated/0', '/data/media/0');
+  const reserva = await js(`${q('.aviso span')}?.textContent ?? ${q('.aviso')}?.textContent ?? ''`);
+  dizer('pasta do cofre no aparelho:', COFRE, reserva ? `(aviso na tela: ${reserva})` : '');
   dizer('cofre:', sh(`ls -la '${COFRE}' || true`));
   foto('inicio');
   await grupos[grupo]();
