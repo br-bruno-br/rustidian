@@ -556,6 +556,19 @@ fn temporario_de(destino: &Path) -> PathBuf {
 /// temporário ao lado, leva ao disco e só então renomeia por cima. Uma falha no meio deixa o
 /// banco como estava. Ao voltar, `atual` é o arquivo novo, também travado.
 fn sobrescrever(atual: &mut File, destino: &Path, origem: &Path) -> io::Result<()> {
+    sobrescrever_com(atual, destino, origem, cfg!(windows), |de, para| {
+        fs::rename(de, para)
+    })
+}
+
+/// `sobrescrever` com a troca de nome dada por quem chama (os testes a fazem falhar).
+fn sobrescrever_com(
+    atual: &mut File,
+    destino: &Path,
+    origem: &Path,
+    windows: bool,
+    mut trocar: impl FnMut(&Path, &Path) -> io::Result<()>,
+) -> io::Result<()> {
     let mut fonte = File::open(origem)?;
     let temporario = temporario_de(destino);
     let resultado = (|| -> io::Result<()> {
@@ -575,13 +588,18 @@ fn sobrescrever(atual: &mut File, destino: &Path, origem: &Path) -> io::Result<(
         novo.set_permissions(atual.metadata()?.permissions())?;
         novo.sync_all()?;
         let velho = std::mem::replace(atual, novo);
-        match fs::rename(&temporario, destino) {
+        match trocar(&temporario, destino) {
+            Ok(()) => Ok(()),
             // Um Windows que não troca um arquivo aberto: solta o velho só agora e repete.
-            Err(e) if cfg!(windows) && e.kind() == ErrorKind::PermissionDenied => {
+            Err(e) if windows && e.kind() == ErrorKind::PermissionDenied => {
                 drop(velho);
-                fs::rename(&temporario, destino)
+                trocar(&temporario, destino).inspect_err(|_| retravar(atual, destino))
             }
-            resultado => resultado,
+            // Nada mudou: o banco que segue travado é o original.
+            Err(e) => {
+                *atual = velho;
+                Err(e)
+            }
         }
     })();
     if resultado.is_err() {
@@ -594,6 +612,15 @@ fn sobrescrever(atual: &mut File, destino: &Path, origem: &Path) -> io::Result<(
         let _ = File::open(pasta).and_then(|d| d.sync_all());
     }
     resultado
+}
+
+/// Depois de a troca falhar com o banco original já solto: reabre e trava de novo.
+fn retravar(atual: &mut File, destino: &Path) {
+    if let Ok(original) = OpenOptions::new().read(true).write(true).open(destino)
+        && travar(&original, true).is_ok_and(|travado| travado)
+    {
+        *atual = original;
+    }
 }
 
 /// "1,2 MB", "340 KB", "12 B".
@@ -1022,6 +1049,36 @@ mod testes {
         drop((outro, atual));
         assert_eq!(fs::read_to_string(&banco).unwrap(), "cópia");
         assert!(!temporario_de(&banco).exists());
+    }
+
+    /// A5: a troca que falha (nos dois caminhos) deixa o banco original como estava e travado.
+    #[test]
+    fn troca_que_falha_deixa_o_banco_original_travado() {
+        for (windows, tentativas) in [(false, 1), (true, 2)] {
+            let pasta = tempfile::tempdir().unwrap();
+            let banco = pasta.path().join("sync.redb");
+            let copia = pasta.path().join("copia.redb");
+            fs::write(&banco, "atual").unwrap();
+            fs::write(&copia, "cópia").unwrap();
+            let mut atual = OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(&banco)
+                .unwrap();
+            assert!(travar(&atual, true).unwrap());
+            let mut chamadas = 0;
+            let resultado = sobrescrever_com(&mut atual, &banco, &copia, windows, |_, _| {
+                chamadas += 1;
+                Err(io::Error::from(ErrorKind::PermissionDenied))
+            });
+            assert!(resultado.is_err());
+            assert_eq!(chamadas, tentativas);
+            let outro = File::open(&banco).unwrap();
+            assert!(!travar(&outro, true).unwrap(), "windows={windows}: solto");
+            drop((outro, atual));
+            assert_eq!(fs::read_to_string(&banco).unwrap(), "atual");
+            assert!(!temporario_de(&banco).exists());
+        }
     }
 
     #[test]
