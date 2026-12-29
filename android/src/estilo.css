@@ -50,7 +50,8 @@ button { font: inherit; color: inherit; background: none; border: 0; padding: 0;
 button:active { background: var(--pressionado); }
 
 .tela {
-  height: 100dvh;
+  /* `--sob-teclado` (barra.js) só vale onde o teclado cobre a tela em vez de encolhê-la. */
+  height: calc(100dvh - var(--sob-teclado, 0px));
   display: flex;
   flex-direction: column;
   background: var(--fundo);
@@ -257,6 +258,21 @@ button:active { background: var(--pressionado); }
   -webkit-touch-callout: none;
 }
 .barra-area [hidden] { display: none !important; }
+/* Aviso solto (texto.js): fica mesmo que a tela mude. */
+.aviso-solto {
+  position: fixed;
+  left: 12px;
+  right: 12px;
+  top: 64px;
+  z-index: 40;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: var(--texto);
+  color: var(--superficie);
+  font-size: 14px;
+  line-height: 1.4;
+  box-shadow: 0 6px 20px rgb(0 0 0 / 25%);
+}
 .barra { display: flex; align-items: center; padding: 2px 4px; }
 .faixa {
   flex: 1;

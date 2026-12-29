@@ -1,7 +1,7 @@
 //! Tela Nota: o editor de uma nota. Título = nome do arquivo (tocar para renomear),
 //! salvamento automático e indicador "Salvo / Salvando…".
 //!
-//! Abaixo do campo fica a barra de formatação (`ui/barra.rs`).
+//! O campo de texto é o `ui/campo.rs`; abaixo dele fica a barra de formatação (`ui/barra.rs`).
 //!
 //! O botão "Ler" no topo troca esta tela pela `Leitura` da mesma nota (a nota formatada, em
 //! `ui/leitura.rs`); antes de trocar o texto digitado é gravado.
@@ -16,6 +16,7 @@ use crate::rota::{Navegacao, Rota};
 use crate::servicos::Servicos;
 
 use super::barra::Barra;
+use super::campo::Campo;
 use super::dialogo::{DialogoConfirmar, DialogoTexto};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -34,6 +35,8 @@ pub fn Nota(caminho: String) -> Element {
 
     // Lê a nota uma vez, ao abrir. O texto digitado vive no `Edicao`; o <textarea> não é
     // reescrito a cada tecla.
+    // Sobe quando o texto é relido do disco: o campo é refeito (pela `key`).
+    let mut versao = use_signal(|| 0u32);
     let primeira = use_hook({
         let cofre = servicos.cofre.clone();
         let caminho = caminho.clone();
@@ -52,7 +55,7 @@ pub fn Nota(caminho: String) -> Element {
     });
 
     // A sincronização trouxe uma versão nova desta nota e o dono não tinha digitado nada:
-    // relê (o campo de texto é refeito, pela `key`). Com texto digitado e não gravado nada
+    // relê (o campo de texto é refeito). Com texto digitado e não gravado nada
     // muda aqui: o conflito é resolvido na hora de gravar (ver `Cofre::salvar_nota_conferindo`).
     let mut recarga_vista = use_signal(|| nav.recarga_guardada());
     use_effect({
@@ -64,7 +67,8 @@ pub fn Nota(caminho: String) -> Element {
                 return;
             }
             recarga_vista.set(r);
-            if edicao.desviou() {
+            // Digitou entre o ciclo e agora: fica o texto dele (o conflito sai ao gravar).
+            if edicao.desviou() || edicao.pendente() {
                 return;
             }
             match cofre.ler_nota(&caminho) {
@@ -74,6 +78,8 @@ pub fn Nota(caminho: String) -> Element {
                 }
                 Err(e) => aberta.set(Err(explicar(&e))),
             }
+            let proxima = *versao.peek() + 1;
+            versao.set(proxima);
         }
     });
 
@@ -230,7 +236,7 @@ pub fn Nota(caminho: String) -> Element {
                     }
                 }
             }
-            {editor(aberta.read().clone(), servicos.cofre.clone(), edicao, nav.recarga())}
+            {editor(aberta.read().clone(), versao(), aviso)}
             // A barra fica fora do `editor`: o campo pode ser refeito (recarga) sem desligá-la.
             if aberta.read().is_ok() {
                 Barra { on_aviso: move |msg| aviso.set(Some(msg)) }
@@ -243,33 +249,16 @@ pub fn Nota(caminho: String) -> Element {
 /// O corpo da tela: o campo de texto e o indicador de salvamento.
 fn editor(
     aberta: Result<String, String>,
-    cofre: crate::logica::cofre::Cofre,
-    edicao: Edicao,
-    recarga: u32,
+    versao: u32,
+    mut aviso: Signal<Option<String>>,
 ) -> Element {
     match aberta {
         Err(msg) => rsx! { p { class: "vazio erro", "{msg}" } },
-        Ok(texto) => {
-            let vazia = texto.is_empty();
-            rsx! {
-                // O texto inicial entra uma vez como conteúdo do campo. Nada reescreve o valor
-                // depois: o Gboard e o cursor ficam com a WebView, como numa página comum.
-                // A `key` muda quando a sincronização trouxe um texto novo: o campo é refeito.
-                textarea {
-                    key: "{recarga}",
-                    class: "editor",
-                    placeholder: "Escreva aqui…",
-                    spellcheck: true,
-                    autocomplete: "on",
-                    autocapitalize: "sentences",
-                    autofocus: vazia,
-                    oninput: move |e| edicao.digitou(e.value()),
-                    onblur: move |_| edicao.salvar(&cofre),
-                    "{texto}"
-                }
-                Indicador {}
-            }
-        }
+        Ok(texto) => rsx! {
+            // A `key` muda quando a sincronização trouxe um texto novo: o campo é refeito.
+            Campo { key: "{versao}", texto, on_aviso: move |msg| aviso.set(Some(msg)) }
+            Indicador {}
+        },
     }
 }
 
