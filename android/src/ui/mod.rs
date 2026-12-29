@@ -63,6 +63,7 @@ pub fn Raiz(servicos: Servicos, inicial: Option<Rota>) -> Element {
                     Some(ponte::Evento::Oculto) => {
                         edicao.salvar(&cofre);
                         sync.observar_gravacoes();
+                        sync.ocultou();
                     }
                     Some(ponte::Evento::Visivel) => sync.voltou(),
                     Some(ponte::Evento::Tique) => {

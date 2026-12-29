@@ -13,6 +13,14 @@ use nota_sync::remoto::{EnvioChave, ErroRemoto, Remoto};
 /// Uma chave nova precisa de uma frase que valha o Argon2id que a protege.
 pub const MIN_FRASE_NOVA: usize = 8;
 
+/// O que a tela diz quando o `cofre.chave` ou o estado local são de uma versão mais nova.
+pub const AVISO_VERSAO_NOVA: &str =
+    "Este cofre foi gravado por uma versão mais nova do Rustidian. Atualize o app.";
+
+/// Versão do `cofre.chave` (primeiro byte) que esta compilação abre. O `nota-cripto` não a
+/// exporta; um teste confere que é a mesma que ele grava.
+const VERSAO_CHAVE_CONHECIDA: u8 = 1;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Resultado {
     /// O servidor não tinha `cofre.chave`: este aparelho criou a chave.
@@ -33,8 +41,10 @@ pub enum ErroConexao {
     NaoAutorizado,
     /// Não deu para falar com o servidor, ou ele respondeu algo que o app não entende.
     Servidor(String),
-    /// O `cofre.chave` do servidor está danificado ou é de uma versão mais nova.
+    /// O `cofre.chave` do servidor está danificado.
     ChaveDanificada(String),
+    /// O `cofre.chave` do servidor é de uma versão mais nova que a deste app.
+    VersaoNova,
     /// Falha ao guardar as configurações neste aparelho.
     Local(String),
 }
@@ -59,6 +69,7 @@ impl fmt::Display for ErroConexao {
                 "Não consegui falar com o servidor ({m}). Confira o endereço e se a Tailscale \
                  está ligada neste celular."
             ),
+            ErroConexao::VersaoNova => f.write_str(AVISO_VERSAO_NOVA),
             ErroConexao::ChaveDanificada(m) => write!(
                 f,
                 "O arquivo da chave do cofre no servidor não pode ser usado: {m}"
@@ -79,6 +90,7 @@ fn erro_do_servidor(e: ErroRemoto) -> ErroConexao {
 fn abrir_chave(embrulhada: &[u8], frase: &str) -> Result<ChaveCofre, ErroConexao> {
     ChaveCofre::desembrulhar(embrulhada, frase).map_err(|e| match e {
         ErroCripto::FraseErrada => ErroConexao::FraseErrada,
+        ErroCripto::FormatoDesconhecido(v) if v > VERSAO_CHAVE_CONHECIDA => ErroConexao::VersaoNova,
         outro => ErroConexao::ChaveDanificada(outro.to_string()),
     })
 }
@@ -143,6 +155,35 @@ mod testes {
         assert_eq!(erro, ErroConexao::FraseErrada);
         assert!(erro.to_string().starts_with("Frase-senha incorreta"));
         assert_eq!(segundo.baixar_chave().unwrap(), antes);
+    }
+
+    #[test]
+    fn chave_de_versao_mais_nova_pede_para_atualizar_o_app() {
+        let atual = ChaveCofre::nova().embrulhar("uma frase bem longa").unwrap();
+        assert_eq!(atual[0], VERSAO_CHAVE_CONHECIDA);
+
+        let mut nova = atual.clone();
+        nova[0] = VERSAO_CHAVE_CONHECIDA + 1;
+        let mut remoto = RemotoMemoria::novo();
+        remoto.enviar_chave(&nova).unwrap();
+        let erro = estabelecer_chave(&mut remoto, "uma frase bem longa").unwrap_err();
+        assert_eq!(erro, ErroConexao::VersaoNova);
+        assert_eq!(
+            erro.to_string(),
+            "Este cofre foi gravado por uma versão mais nova do Rustidian. Atualize o app."
+        );
+        // O servidor continua com a chave dele.
+        assert_eq!(remoto.baixar_chave().unwrap(), Some(nova));
+
+        // Versão 0 não é "mais nova": é arquivo danificado.
+        let mut zerada = atual;
+        zerada[0] = 0;
+        let mut remoto = RemotoMemoria::novo();
+        remoto.enviar_chave(&zerada).unwrap();
+        assert!(matches!(
+            estabelecer_chave(&mut remoto, "uma frase bem longa"),
+            Err(ErroConexao::ChaveDanificada(_))
+        ));
     }
 
     #[test]

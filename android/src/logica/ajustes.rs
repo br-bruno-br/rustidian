@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Ajustes {
-    /// `http://100.x.y.z:8443`
+    /// `http://100.x.y.z:8765`
     pub servidor: String,
     /// Nome deste aparelho (aparece nas cópias de conflito).
     pub aparelho: String,
@@ -120,7 +120,7 @@ mod testes {
         let t = tempfile::tempdir().unwrap();
         let a = Arquivos::em(t.path().join("sync"));
         let aj = Ajustes {
-            servidor: "http://100.1.2.3:8443".into(),
+            servidor: "http://100.1.2.3:8765".into(),
             aparelho: "Pixel".into(),
             token: "nst_abc".into(),
             conectado: true,

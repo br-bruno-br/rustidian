@@ -227,7 +227,7 @@ pub fn Sincronizar() -> Element {
                             class: "campo",
                             r#type: "text",
                             inputmode: "url",
-                            placeholder: "http://100.x.y.z:8443",
+                            placeholder: "http://100.x.y.z:8765",
                             value: "{inicial.0}",
                             autocomplete: "off",
                             autocapitalize: "off",
