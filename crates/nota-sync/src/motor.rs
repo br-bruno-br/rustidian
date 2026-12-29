@@ -23,6 +23,9 @@
 //!
 //! Dois caminhos que só diferem na caixa não cabem no Windows nem no Android: o segundo
 //! (em ordem de caminho) vira conflito com nome novo, nunca sobrescreve o primeiro.
+//!
+//! Renomear só a caixa (`a.md` para `A.md`) chega como lápide de um e arquivo novo do outro:
+//! quem vai para a lixeira não ocupa o nome, e a lixeira (ou a lápide, no envio) vem primeiro.
 
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
@@ -161,6 +164,15 @@ pub fn reconciliar(
     }
 
     // 4. Por id, em ordem fixa.
+    // Quem a lápide manda para a lixeira libera o nome antes de qualquer download.
+    ocupados.retain(|_, id| {
+        let apagado = remotos.get(*id).is_some_and(|r| r.apagado);
+        let base_hash = base.entradas.get(*id).and_then(|e| e.hash.as_ref());
+        !(apagado && locais.get(*id).is_some_and(|l| !mudou(&l.hash, base_hash)))
+    });
+    // Vão na frente do resto do plano.
+    let mut primeiro = Vec::new();
+
     let mut ids: BTreeSet<&str> = BTreeSet::new();
     ids.extend(locais.keys().copied());
     ids.extend(remotos.keys().copied());
@@ -188,7 +200,16 @@ pub fn reconciliar(
             }
             (None, None) => {
                 if b_hash.is_some() {
-                    acoes.push(Acao::EnviarLapide { id: id.to_string() });
+                    let lapide = Acao::EnviarLapide { id: id.to_string() };
+                    // O nome continua ocupado por outro id: só a caixa mudou.
+                    let so_caixa = b
+                        .and_then(|e| e.caminho.as_deref())
+                        .is_some_and(|c| ocupados.contains_key(&dobrar(c)));
+                    if so_caixa {
+                        primeiro.push(lapide);
+                    } else {
+                        acoes.push(lapide);
+                    }
                 }
             }
             // Lápide no servidor.
@@ -198,7 +219,7 @@ pub fn reconciliar(
                         caminho: l.caminho.clone(),
                     });
                 } else {
-                    acoes.push(Acao::ApagarLocal {
+                    primeiro.push(Acao::ApagarLocal {
                         caminho: l.caminho.clone(),
                     });
                 }
@@ -233,7 +254,8 @@ pub fn reconciliar(
             }
         }
     }
-    acoes
+    primeiro.append(&mut acoes);
+    primeiro
 }
 
 #[cfg(test)]
@@ -498,6 +520,43 @@ mod testes {
                 },
             ]
         );
+    }
+
+    #[test]
+    fn renomear_so_a_caixa_apaga_antes_de_baixar_e_nao_e_conflito() {
+        // quem recebe: lápide do nome velho e arquivo novo com a outra caixa
+        let a = reconciliar(
+            &[local("a.md", 1)],
+            &base(&[("a.md", 1, Some(1))]),
+            &[lapide("a.md", 2), remota("A.md", 1, 1)],
+        );
+        assert_eq!(
+            a,
+            vec![
+                Acao::ApagarLocal {
+                    caminho: "a.md".into()
+                },
+                Acao::Baixar { id: id("A.md") },
+            ]
+        );
+        // quem renomeou: a lápide sai antes do arquivo novo
+        let b = reconciliar(&[local("A.md", 1)], &base(&[("a.md", 1, Some(1))]), &[]);
+        assert_eq!(
+            b,
+            vec![
+                Acao::EnviarLapide { id: id("a.md") },
+                Acao::Enviar {
+                    caminho: "A.md".into()
+                },
+            ]
+        );
+        // editado aqui: a edição vence a lápide e o outro nome continua sendo conflito
+        let c = reconciliar(
+            &[local("a.md", 9)],
+            &base(&[("a.md", 1, Some(1))]),
+            &[lapide("a.md", 2), remota("A.md", 1, 1)],
+        );
+        assert!(matches!(c[0], Acao::BaixarComo { .. }), "{c:?}");
     }
 
     #[test]
