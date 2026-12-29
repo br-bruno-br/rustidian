@@ -144,7 +144,9 @@ impl Servico {
             estado,
             origem_do_token: token.origem,
             armazem,
-            gate: Arc::new(SaveGate::default()),
+            // A mesma trava que o MCP e o HTTP tomam para gravar (`cli::escrita`): com uma própria,
+            // a sync podia sobrescrever um `editar` feito no meio do ciclo.
+            gate: Arc::clone(crate::sync::gate::global()),
             timing,
             interno: Mutex::new(Interno::default()),
             transicao: Mutex::new(()),
@@ -586,6 +588,24 @@ mod testes {
         .err()
         .expect("deveria recusar");
         assert!(erro.contains("não é uma pasta"), "{erro}");
+    }
+
+    #[test]
+    fn a_sync_do_servico_usa_a_mesma_trava_das_escritas() {
+        let cofre = tempfile::tempdir().unwrap();
+        let pasta = tempfile::tempdir().unwrap();
+        let estado = Estado::em(pasta.path());
+        SyncConfig {
+            server: "http://127.0.0.1:1".into(),
+            device: "hp".into(),
+            connected: true,
+            enabled: true,
+        }
+        .save(&estado.sync.config)
+        .unwrap();
+        let token = TokenServico::novo("nst_x", OrigemToken::Arquivo).unwrap();
+        let servico = Servico::novo(cofre.path(), estado, Timing::default(), token).unwrap();
+        assert!(Arc::ptr_eq(&servico.gate, crate::sync::gate::global()));
     }
 
     #[test]

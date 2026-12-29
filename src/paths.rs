@@ -73,16 +73,47 @@ pub fn state_file(root: &Path, group: &str, extension: &str) -> Option<PathBuf> 
 }
 
 /// `state_file` over a state folder given by the caller (tests inject a temporary one).
+///
+/// The name is a fixed hash of the vault path, so it survives a new Rust toolchain. A file left
+/// under the name an earlier version gave it is moved to the new one the first time it is asked
+/// for (or used where it is when it cannot be moved).
 pub fn state_file_in(base: &Path, root: &Path, group: &str, extension: &str) -> PathBuf {
+    let folder = app_directory(base).join(group);
+    let file = folder.join(format!("{}.{extension}", vault_key(root)));
+    if !file.exists() {
+        let old = folder.join(format!("{}.{extension}", chave_antiga(root)));
+        if old.is_file() && std::fs::rename(&old, &file).is_err() && !file.exists() {
+            return old;
+        }
+    }
+    file
+}
+
+/// 16 hex digits of the SHA-256 of the path's components, so `a/b` and `a/b/` are one vault.
+fn vault_key(root: &Path) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hash = Sha256::new();
+    for component in root.components() {
+        hash.update(component.as_os_str().as_encoded_bytes());
+        hash.update([0]);
+    }
+    hash.finalize()
+        .iter()
+        .take(8)
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+/// The name used until 2026-12: `DefaultHasher`, whose algorithm a new Rust may change. Only to
+/// find and adopt what an earlier version wrote.
+pub(crate) fn chave_antiga(root: &Path) -> String {
     use std::{
         collections::hash_map::DefaultHasher,
         hash::{Hash, Hasher},
     };
     let mut hash = DefaultHasher::new();
     root.hash(&mut hash);
-    app_directory(base)
-        .join(group)
-        .join(format!("{:016x}.{extension}", hash.finish()))
+    format!("{:016x}", hash.finish())
 }
 
 /// Keep settings and recovery when upgrading, including windows still running.
@@ -307,8 +338,42 @@ pub fn markdown_destination(from: &Path, to: &Path) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{header_path, rename_selection, wiki_destination, windows_file_uri};
+    use super::{
+        chave_antiga, header_path, rename_selection, state_file_in, wiki_destination,
+        windows_file_uri,
+    };
     use std::path::Path;
+
+    #[test]
+    fn o_nome_do_arquivo_de_estado_e_fixo() {
+        let base = tempfile::tempdir().unwrap();
+        let nome = |cofre: &str| {
+            let caminho = state_file_in(base.path(), Path::new(cofre), "sync", "redb");
+            caminho.file_name().unwrap().to_string_lossy().into_owned()
+        };
+        // SHA-256 de "cofres\0notas\0": não muda com a versão do Rust.
+        assert_eq!(nome("cofres/notas"), "e0c983bc5d664ea5.redb");
+        assert_eq!(nome("cofres/notas/"), "e0c983bc5d664ea5.redb");
+        assert_ne!(nome("cofres/outras"), nome("cofres/notas"));
+    }
+
+    #[test]
+    fn o_arquivo_de_estado_com_o_nome_antigo_e_adotado() {
+        let base = tempfile::tempdir().unwrap();
+        let cofre = Path::new("cofres/notas");
+        let pasta = base.path().join("rustidian").join("sync");
+        std::fs::create_dir_all(&pasta).unwrap();
+        let antigo = pasta.join(format!("{}.json", chave_antiga(cofre)));
+        std::fs::write(&antigo, "conectado").unwrap();
+        let novo = state_file_in(base.path(), cofre, "sync", "json");
+        assert_eq!(novo, pasta.join("e0c983bc5d664ea5.json"));
+        assert_eq!(std::fs::read_to_string(&novo).unwrap(), "conectado");
+        assert!(!antigo.exists());
+        // Com o novo no lugar, um antigo que apareça depois não passa por cima.
+        std::fs::write(&antigo, "velho").unwrap();
+        state_file_in(base.path(), cofre, "sync", "json");
+        assert_eq!(std::fs::read_to_string(&novo).unwrap(), "conectado");
+    }
 
     #[test]
     fn a_name_that_would_read_as_something_else_keeps_its_md() {

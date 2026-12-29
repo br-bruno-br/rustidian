@@ -38,5 +38,12 @@ jobs:
         run: cargo +1.95.0 check --locked --bin rustidian
       - name: Compila o nota sem tela
         run: cargo +1.95.0 check --locked --no-default-features --lib --bins
+      - name: Testes do sync e da cripto, e os de cópias e caminhos do app
+        env:
+          # O teste de propriedade mexe muito em disco: menos casos no Windows.
+          PROPTEST_CASES: '64'
+        run: |
+          cargo +1.95.0 test --locked -p nota-sync -p nota-cripto --no-fail-fast
+          cargo +1.95.0 test --locked --no-default-features --lib --no-fail-fast -- copias:: paths:: temporario_tests
       - name: Testes do nota (CLI, HTTP e MCP)
         run: cargo +1.95.0 test --locked --no-default-features --test nota_cli --test nota_http --test nota_mcp --no-fail-fast
