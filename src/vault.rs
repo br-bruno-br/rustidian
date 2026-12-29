@@ -1557,16 +1557,58 @@ impl Vault {
         targets
     }
 
-    pub fn backlinks(&self, path: &Path) -> Vec<&Note> {
-        let incoming = self.incoming.get_or_init(|| {
-            let mut incoming: HashMap<PathBuf, Vec<usize>> = HashMap::new();
-            for (index, note) in self.notes.iter().enumerate() {
-                for target in self.link_targets(&note.path, &note.text) {
-                    incoming.entry(target).or_default().push(index);
+    /// Para cada nota, as notas (por índice, em ordem) que têm link para ela. Num cofre grande a
+    /// extração é repartida entre várias linhas: é o que a primeira consulta espera.
+    fn incoming_links(&self) -> HashMap<PathBuf, Vec<usize>> {
+        use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+        /// Notas que uma linha pega por vez.
+        const SHARE: usize = 32;
+        let threads = if self.notes.len() < PARALLEL_READS {
+            1
+        } else {
+            std::thread::available_parallelism().map_or(1, |count| count.get().min(8))
+        };
+        let next = AtomicUsize::new(0);
+        let work = || {
+            let mut found: Vec<(PathBuf, usize)> = Vec::new();
+            loop {
+                let start = next.fetch_add(SHARE, Relaxed);
+                if start >= self.notes.len() {
+                    return found;
+                }
+                let end = self.notes.len().min(start + SHARE);
+                for (index, note) in (start..end).zip(&self.notes[start..end]) {
+                    for target in self.link_targets(&note.path, &note.text) {
+                        found.push((target, index));
+                    }
                 }
             }
-            incoming
+        };
+        let found = std::thread::scope(|scope| {
+            let helpers: Vec<_> = (1..threads).map(|_| scope.spawn(work)).collect();
+            let mut found = work();
+            for helper in helpers {
+                match helper.join() {
+                    Ok(more) => found.extend(more),
+                    Err(panic) => std::panic::resume_unwind(panic),
+                }
+            }
+            found
         });
+        let mut incoming: HashMap<PathBuf, Vec<usize>> = HashMap::new();
+        for (target, index) in found {
+            incoming.entry(target).or_default().push(index);
+        }
+        if threads > 1 {
+            for sources in incoming.values_mut() {
+                sources.sort_unstable();
+            }
+        }
+        incoming
+    }
+
+    pub fn backlinks(&self, path: &Path) -> Vec<&Note> {
+        let incoming = self.incoming.get_or_init(|| self.incoming_links());
         incoming
             .get(path)
             .into_iter()
@@ -1971,7 +2013,7 @@ pub(crate) fn may_hold_markdown_links(text: &str) -> bool {
 /// the ranges of the `[label]: destination` definitions that Markdown links by label use.
 fn reference_parse(text: &str) -> (Vec<Reference>, Vec<std::ops::Range<usize>>) {
     use pulldown_cmark::{Event, Options, Parser, Tag};
-    let maths = crate::math::spans(text);
+    let maths = math_spans(text);
     let mut links: Vec<Reference> = wiki_spans_outside(text, &maths)
         .into_iter()
         .map(|(range, target)| Reference {
@@ -2041,7 +2083,16 @@ fn is_external_target(target: &str) -> bool {
 }
 
 pub fn wiki_spans(text: &str) -> Vec<(std::ops::Range<usize>, String)> {
-    wiki_spans_outside(text, &crate::math::spans(text))
+    wiki_spans_outside(text, &math_spans(text))
+}
+
+/// `math::spans` sem o parse quando não pode haver fórmula: toda fórmula se escreve com `$`.
+fn math_spans(text: &str) -> Vec<crate::math::Span> {
+    if text.contains('$') {
+        crate::math::spans(text)
+    } else {
+        Vec::new()
+    }
 }
 
 /// `wiki_spans` for a caller that already parsed `text`'s math.
@@ -2378,5 +2429,84 @@ mod temporario_tests {
             "{nome}"
         );
         assert!(nota_sync::caminhos::eh_ignorado(nome), "{nome}");
+    }
+}
+
+#[cfg(test)]
+mod backlink_tests {
+    use super::*;
+
+    /// Equivalência do atalho: texto sem `$` não tem fórmula.
+    #[test]
+    fn sem_cifrao_nao_ha_formula() {
+        const PIECES: [&str; 20] = [
+            "\\(", "\\)", "\\[", "\\]", "&dollar;", "&#36;", "`", "```", "\n", "\n\n", " ", "x",
+            "^", "_", "{", "}", "<math>", "\\", "[[", "]]",
+        ];
+        let mut rng = fastrand::Rng::with_seed(36);
+        for _ in 0..50_000 {
+            let text: String = (0..rng.usize(..12))
+                .map(|_| PIECES[rng.usize(..PIECES.len())])
+                .collect();
+            assert!(!text.contains('$'));
+            assert!(crate::math::spans(&text).is_empty(), "{text:?}");
+        }
+    }
+
+    /// Equivalência: num cofre grande (várias linhas), os backlinks são os da conta de antes,
+    /// uma nota por vez, na ordem das notas.
+    #[test]
+    fn backlinks_repartidos_sao_os_mesmos_que_um_a_um() {
+        let folder = tempfile::tempdir().unwrap();
+        let count = PARALLEL_READS * 3;
+        fs::create_dir(folder.path().join("p")).unwrap();
+        let mut rng = fastrand::Rng::with_seed(4);
+        let name = |i: usize| {
+            if i % 3 == 0 {
+                format!("p/Nota {i:04}")
+            } else {
+                format!("Nota {i:04}")
+            }
+        };
+        for i in 0..count {
+            let mut text = String::from("# t\n\n");
+            for _ in 0..rng.usize(..10) {
+                let other = name(rng.usize(..count));
+                let encoded = other.replace(' ', "%20");
+                text.push_str(&match rng.usize(..8) {
+                    0 => format!("[[{other}]] "),
+                    1 => format!("[[{other}|x]] e [x]({encoded}.md)\n"),
+                    2 => format!("`[[{other}]]` "),
+                    3 => format!("$[[{other}]]$ "),
+                    4 => format!("R$ 5 [[{other}]] "),
+                    5 => format!("![i]({encoded}.md)\n"),
+                    6 => format!("\n[r]: {encoded}.md\n\n[a][r]\n"),
+                    _ => format!("\n```\n[[{other}]]\n```\n"),
+                });
+            }
+            fs::write(folder.path().join(format!("{}.md", name(i))), text).unwrap();
+        }
+        let vault = Vault::open_with_photo(folder.path(), IndexPhoto::Off).unwrap();
+        assert_eq!(vault.notes.len(), count);
+        let mut expected: HashMap<PathBuf, Vec<PathBuf>> = HashMap::new();
+        for note in &vault.notes {
+            for target in vault.link_targets(&note.path, &note.text) {
+                expected.entry(target).or_default().push(note.path.clone());
+            }
+        }
+        assert!(expected.len() > count / 2);
+        for note in &vault.notes {
+            let found: Vec<PathBuf> = vault
+                .backlinks(&note.path)
+                .into_iter()
+                .map(|source| source.path.clone())
+                .collect();
+            assert_eq!(
+                found,
+                expected.remove(&note.path).unwrap_or_default(),
+                "{}",
+                note.path.display()
+            );
+        }
     }
 }
