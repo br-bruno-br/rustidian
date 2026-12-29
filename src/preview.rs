@@ -4,6 +4,7 @@ use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 use std::{
     cell::RefCell,
     sync::{Arc, Weak},
+    time::Instant,
 };
 
 #[derive(Clone, Default)]
@@ -954,18 +955,38 @@ pub fn show_embedded(
     follow
 }
 
-fn render(
-    ui: &mut egui::Ui,
-    cache: &mut CommonMarkCache,
-    tab: &mut rustidian::tab::Tab,
-    anchor: Option<&str>,
+/// O que a Leitura monta do texto antes de analisar (sem as propriedades, com os links e as
+/// imagens resolvidos), e de que foi montado.
+struct Prepared {
+    key: PreparedKey,
+    text: String,
+    at: Instant,
+    markdown: String,
+    links: Vec<(String, String)>,
+}
+
+#[derive(PartialEq)]
+struct PreparedKey {
+    from: std::path::PathBuf,
+    revision: Option<u64>,
+    remote: u64,
+    strict_breaks: bool,
+    embedded: bool,
+}
+
+#[cfg(test)]
+thread_local! {
+    static PREPARATIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn prepare_reading(
     vault: Option<&rustidian::vault::Vault>,
-    document_id: egui::Id,
-    embedding: Option<&mut crate::note_embed_ui::Context<'_>>,
-) -> Option<String> {
-    let embedded = embedding.is_some();
-    let text = &tab.document.text;
-    let from = &tab.document.path;
+    from: &std::path::Path,
+    text: &str,
+    embedded: bool,
+) -> (String, Vec<(String, String)>) {
+    #[cfg(test)]
+    PREPARATIONS.set(PREPARATIONS.get() + 1);
     let body = rustidian::metadata::frontmatter(text)
         .ok()
         .flatten()
@@ -993,17 +1014,78 @@ fn render(
                 .then(|| format!("rust-note-embed:{destination}"))
             })
     });
+    (markdown, links)
+}
+
+/// `prepare_reading` uma vez por estado: de novo quando muda o texto, o índice do cofre, a
+/// escolha das imagens da internet ou a das quebras de linha; e passado o prazo dos anexos.
+fn prepared_reading(
+    ctx: &egui::Context,
+    id: egui::Id,
+    vault: Option<&rustidian::vault::Vault>,
+    from: &std::path::Path,
+    text: &str,
+    strict_breaks: bool,
+    embedded: bool,
+) -> Arc<Prepared> {
+    let key = PreparedKey {
+        from: from.to_owned(),
+        revision: vault.map(rustidian::vault::Vault::revision),
+        remote: rustidian::assets::remote_images_generation(),
+        strict_breaks,
+        embedded,
+    };
+    if let Some(previous) = ctx.data(|data| data.get_temp::<Arc<Prepared>>(id))
+        && previous.key == key
+        && previous.text == text
+        && previous.at.elapsed() < rustidian::assets::ATTACHMENT_TTL
+    {
+        return previous;
+    }
+    let (markdown, links) = prepare_reading(vault, from, text, embedded);
+    let prepared = Arc::new(Prepared {
+        key,
+        text: text.to_owned(),
+        at: Instant::now(),
+        markdown,
+        links,
+    });
+    ctx.data_mut(|data| data.insert_temp(id, prepared.clone()));
+    prepared
+}
+
+fn render(
+    ui: &mut egui::Ui,
+    cache: &mut CommonMarkCache,
+    tab: &mut rustidian::tab::Tab,
+    anchor: Option<&str>,
+    vault: Option<&rustidian::vault::Vault>,
+    document_id: egui::Id,
+    embedding: Option<&mut crate::note_embed_ui::Context<'_>>,
+) -> Option<String> {
+    let embedded = embedding.is_some();
+    let from = &tab.document.path;
     let id = ui.scope_id().with("reading-blocks");
     let strict_breaks = strict_line_breaks(ui.ctx());
+    let prepared = prepared_reading(
+        ui.ctx(),
+        id.with("prepared"),
+        vault,
+        from,
+        &tab.document.text,
+        strict_breaks,
+        embedded,
+    );
+    let (markdown, links) = (&prepared.markdown, &prepared.links);
     let parsed = ui.ctx().data_mut(|data| {
         let previous = data.get_temp::<Arc<Parsed>>(id);
         if let Some(previous) = previous
-            && previous.source == markdown
+            && previous.source == *markdown
             && previous.strict_breaks == strict_breaks
         {
             return previous;
         }
-        let parsed = Arc::new(Parsed::with_breaks(&markdown, strict_breaks));
+        let parsed = Arc::new(Parsed::with_breaks(markdown, strict_breaks));
         data.insert_temp(id, parsed.clone());
         parsed
     });
@@ -1090,18 +1172,14 @@ fn render(
         return follow;
     }
     cache.link_hooks_clear();
-    for (destination, _) in &links {
+    for (destination, _) in links {
         cache.add_link_hook(destination);
     }
     CommonMarkViewer::new()
         .max_image_width(Some(ui.available_width() as usize))
-        .show(ui, cache, &markdown);
-    links.into_iter().find_map(|(destination, target)| {
-        if cache.get_link_hook(&destination) == Some(true) {
-            Some(target)
-        } else {
-            None
-        }
+        .show(ui, cache, markdown);
+    links.iter().find_map(|(destination, target)| {
+        (cache.get_link_hook(destination) == Some(true)).then(|| target.clone())
     })
 }
 
@@ -2808,6 +2886,65 @@ mod tests {
             follow.as_deref(),
             Some("https://www.youtube.com/watch?v=dQw4w9WgXcQ")
         );
+    }
+
+    #[test]
+    fn a_leitura_so_prepara_o_texto_de_novo_quando_algo_muda() {
+        let ctx = egui::Context::default();
+        crate::theme::install_fonts(&ctx);
+        let id = egui::Id::unique("prepared");
+        let from = std::path::Path::new("nota.md");
+        let counted = || super::PREPARATIONS.get();
+        let prepared = |text: &str, strict: bool| {
+            super::prepared_reading(&ctx, id, None, from, text, strict, false)
+        };
+        let texts = [
+            "",
+            "ação 🎉 [[Outra|apelido]] ![[a.png]]\n",
+            "---\ntitulo: é\n---\ncorpo [[x]] ==marca==\r\n![i](http://exemplo.invalido/i.png)\r\n",
+            "\u{feff}---\na: 1\n---\n$[[não]]$ [[sim]]",
+        ];
+        for text in texts {
+            let (markdown, links) = super::prepare_reading(None, from, text, false);
+            let cached = prepared(text, false);
+            assert_eq!(
+                (&cached.markdown, &cached.links),
+                (&markdown, &links),
+                "{text:?}"
+            );
+        }
+        let text = texts[1];
+        prepared(text, false);
+        let before = counted();
+        for _ in 0..3 {
+            prepared(text, false);
+        }
+        assert_eq!(counted(), before, "Nada mudou");
+        prepared("outro texto", false);
+        prepared("outro texto", true);
+        assert_eq!(counted(), before + 2, "Texto e quebras de linha invalidam");
+        rustidian::assets::allow_remote_image("http://leitura.invalido/nova.png");
+        prepared("outro texto", true);
+        assert_eq!(counted(), before + 3, "Uma imagem liberada invalida");
+
+        // Dois quadros iguais da Leitura preparam uma vez; editar prepara de novo.
+        let mut document = rustidian::vault::Document::new("nota.md".into());
+        document.text = "um [[link]]".into();
+        let mut tab = rustidian::tab::Tab::new(document);
+        let mut cache = egui_commonmark::CommonMarkCache::default();
+        let mut frame = |tab: &mut rustidian::tab::Tab| {
+            ctx.run_ui(egui::RawInput::default(), |ui| {
+                super::show(ui, &mut cache, tab, None, None);
+            })
+            .drop_without_applying_deltas();
+        };
+        let before = counted();
+        frame(&mut tab);
+        frame(&mut tab);
+        assert_eq!(counted(), before + 1);
+        tab.document.text.push_str(" mais");
+        frame(&mut tab);
+        assert_eq!(counted(), before + 2);
     }
 
     #[test]
