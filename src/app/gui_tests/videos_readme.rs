@@ -1401,66 +1401,36 @@ impl Filme {
         self.esperar(1);
     }
 
-    /// Leva a opacidade da forma selecionada a `valor` (de 10 em 10) pelo controle da coluna:
-    /// um clique no trilho; se ele não pegar, um arrasto; por fim, as setas com o controle focado.
+    /// Leva a opacidade da forma selecionada a `valor` (de 10 em 10) com um clique no trilho do
+    /// controle da coluna.
     fn opacidade(&mut self, valor: f32) {
-        let atual = |filme: &Filme| {
-            let cena = filme.cena_gravada();
-            let ultimo = cena.vivos().last();
-            ultimo
-                .and_then(|e| e.bruto["opacity"].as_f64())
-                .expect("a opacidade da forma") as f32
-        };
-        // O nome, o trilho e o número respondem por "Opacidade": o trilho é o mais baixo e largo.
-        let mut nos: Vec<egui::Rect> = self
+        // O nome "Opacidade" responde no rótulo e na caixa do número; o trilho fica à esquerda
+        // da caixa, a um espaço (4) dela, na mesma linha.
+        let nos: Vec<egui::Rect> = self
             .session
             .harness
             .query_all_by_label("Opacidade")
             .map(|no| no.rect())
             .collect();
-        nos.sort_by(|a, b| {
-            (b.center().y, b.width())
-                .partial_cmp(&(a.center().y, a.width()))
-                .expect("medidas finitas")
-        });
-        let ponto = |controle: egui::Rect, valor: f32| {
-            let raio = controle.height() / 2.5;
-            let x = controle.left() + raio + (TRILHO_DA_OPACIDADE - 2.0 * raio) * valor / 100.0;
-            egui::pos2(x, controle.center().y)
-        };
-        for &controle in &nos {
-            self.mover(ponto(controle, valor), 1);
-            self.clicar();
-            self.esperar(1);
-            if atual(self) == valor {
-                return;
-            }
-            let de = atual(self);
-            self.mover(ponto(controle, de), 1);
-            self.arrastar(ponto(controle, valor), 2);
-            self.esperar(1);
-            if atual(self) == valor {
-                eprintln!("opacidade {valor}: pegou no arrasto, {nos:?}");
-                return;
-            }
-            for _ in 0..10 {
-                let de = atual(self);
-                if de == valor {
-                    eprintln!("opacidade {valor}: pegou nas setas, {nos:?}");
-                    return;
-                }
-                let seta = if de > valor {
-                    egui::Key::ArrowLeft
-                } else {
-                    egui::Key::ArrowRight
-                };
-                self.tecla(NENHUM, seta);
-                self.esperar(1);
-            }
-        }
-        panic!(
-            "a opacidade ficou em {}, era para ser {valor}; controles: {nos:?}",
-            atual(self)
+        let numero = nos
+            .iter()
+            .max_by(|a, b| a.left().total_cmp(&b.left()))
+            .expect("o controle da opacidade");
+        let raio = numero.height() / 2.5;
+        let comeco = numero.left() - 4.0 - TRILHO_DA_OPACIDADE;
+        let x = comeco + raio + (TRILHO_DA_OPACIDADE - 2.0 * raio) * valor / 100.0;
+        self.mover(egui::pos2(x, numero.center().y), 1);
+        self.clicar();
+        self.esperar(1);
+        let ficou = self
+            .cena_gravada()
+            .vivos()
+            .last()
+            .and_then(|e| e.bruto["opacity"].as_f64());
+        assert_eq!(
+            ficou,
+            Some(f64::from(valor)),
+            "a opacidade não pegou; controles: {nos:?}"
         );
     }
 
