@@ -304,6 +304,9 @@ pub struct NotesApp {
     autosave: rustidian::autosave::Writer,
     vault_manager: crate::vault_manager::Manager,
     open_picker: rustidian::native_picker::Picker,
+    /// "Inserir imagem": o seletor de arquivo e o pedido do editor, enquanto a pessoa escolhe.
+    image_picker: rustidian::native_picker::Picker,
+    image_request: Option<crate::editor_ui::ImageRequest>,
     reveal_result: Option<Receiver<Result<(), String>>>,
     pub(crate) note_aids: rustidian::note_aids::Config,
     pub(crate) calendar: crate::calendar_ui::Calendar,
@@ -464,6 +467,8 @@ impl NotesApp {
             autosave: Default::default(),
             vault_manager: Default::default(),
             open_picker: Default::default(),
+            image_picker: Default::default(),
+            image_request: None,
             reveal_result: None,
             note_aids: Default::default(),
             calendar: Default::default(),
@@ -3116,6 +3121,8 @@ impl NotesApp {
         let source = crate::window::take_close_source(ctx);
         self.settle_rename();
         self.open_picker.cancel();
+        self.image_picker.cancel();
+        self.image_request = None;
         self.encerrar_desenhos(true);
         let dirty = self.dirty();
         if !dirty {
@@ -3135,6 +3142,7 @@ impl NotesApp {
         }
         if self.loading_root.is_some()
             || self.open_picker.active()
+            || self.image_request.is_some()
             || self.vault_manager.open
             || self.workspace_manager.open
             || self.tarefas.open
@@ -3405,6 +3413,89 @@ impl NotesApp {
             }
             Err(error) => self.error = Some(error),
         }
+    }
+
+    /// Abre o seletor de arquivo para "Inserir imagem". A nota só muda depois da escolha.
+    fn begin_image_pick(&mut self, request: crate::editor_ui::ImageRequest) {
+        if self.image_request.is_some() {
+            return;
+        }
+        // Nos testes não se abre janela nenhuma: eles respondem por `finish_image_pick`.
+        #[cfg(not(test))]
+        if let Err(error) = self.image_picker.start_image(
+            self.vault.as_ref().map(|vault| vault.root.as_path()),
+            rustidian::i18n::t("Insert image"),
+        ) {
+            self.error = Some(error);
+            return;
+        }
+        self.image_request = Some(request);
+        self.dialog = None;
+        self.page_preview.close();
+        self.editor.focus = false;
+    }
+
+    /// A resposta do seletor: cancelar deixa a nota como estava; o arquivo escolhido entra no
+    /// cofre e o `![[ ]]` vai onde foi pedido, se a nota ainda é a mesma.
+    pub(crate) fn finish_image_pick(&mut self, chosen: Result<Option<PathBuf>, String>) {
+        let Some(request) = self.image_request.take() else {
+            return;
+        };
+        let path = match chosen {
+            Ok(Some(path)) => path,
+            Ok(None) => return self.focus_editor(),
+            Err(error) => {
+                self.error = Some(error);
+                return self.focus_editor();
+            }
+        };
+        let same = self.tabs.get(self.active).is_some_and(|tab| {
+            tab.id() == request.tab
+                && tab.document.path == request.path
+                && tab.document.text == request.source
+        });
+        if !same {
+            self.error = Some(
+                rustidian::i18n::t(
+                    "The note changed while the image was being chosen. Nothing was inserted.",
+                )
+                .into(),
+            );
+            return self.focus_editor();
+        }
+        match self.import_image_file(&path) {
+            Ok(link) => self
+                .editor
+                .place_image(&self.tabs[self.active], request.target, link),
+            Err(error) => {
+                self.error = Some(error);
+                self.focus_editor();
+            }
+        }
+    }
+
+    /// O destino do link para a imagem `path`: ela mesma, se já é um anexo do cofre; senão, uma
+    /// cópia feita por `import_attachment`, que nunca sobrescreve.
+    fn import_image_file(&mut self, path: &Path) -> Result<String, String> {
+        if !rustidian::assets::is_image(path) {
+            return Err("Escolha um arquivo de imagem compatível.".into());
+        }
+        let vault = self.vault.as_mut().ok_or("Abra um cofre primeiro.")?;
+        let inside = path.canonicalize().ok().and_then(|absolute| {
+            let root = vault.root.canonicalize().ok()?;
+            absolute.strip_prefix(root).ok().map(Path::to_path_buf)
+        });
+        let attached = match inside.filter(|relative| vault.attachments.contains(relative)) {
+            Some(relative) => relative,
+            None => {
+                let bytes = std::fs::read(path)
+                    .map_err(|error| format!("Não foi possível ler a imagem: {error}"))?;
+                let name = path.file_name().ok_or("Nome de imagem inválido.")?;
+                vault.import_attachment(Path::new(name), &bytes)?
+            }
+        };
+        self.refresh_file_views();
+        Ok(rustidian::paths::wiki_destination(&attached))
     }
 
     /// The vault root and file a launch or the picker names.
@@ -5186,6 +5277,7 @@ impl NotesApp {
         self.conflict_visible()
             || self.dialog.is_some()
             || self.open_picker.active()
+            || self.image_request.is_some()
             || self.pending.is_some()
             || self.loading_root.is_some()
             || self.vault_manager.open
@@ -5592,7 +5684,7 @@ impl NotesApp {
             .frame(egui::Frame::NONE.fill(background))
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
-                if self.open_picker.active() {
+                if self.open_picker.active() || self.image_request.is_some() {
                     ui.disable();
                 }
                 if self.loading_root.is_some() {
@@ -7013,6 +7105,33 @@ impl NotesApp {
         // O modo "só recentes" dura só enquanto o seletor de notas está aberto.
         if self.dialog != Some(Dialog::QuickOpen) {
             self.recent_only = false;
+        }
+        if self.image_request.is_some() {
+            if let Some(result) = self.image_picker.poll() {
+                self.finish_image_pick(result);
+                ctx.request_repaint();
+            } else {
+                let mut cancel = false;
+                let response = egui::Modal::new(egui::Id::unique("image-picker"))
+                    .frame(theme::dialog_frame(ctx))
+                    .show(ctx, |ui| {
+                        theme::dialog_style(ui);
+                        ui.set_width(400.0);
+                        ui.heading(rustidian::i18n::t("Insert image"));
+                        ui.label(rustidian::i18n::t("Choose an image in the file browser."));
+                        ui.add_space(theme::space::L);
+                        let button = ui.button("Cancelar");
+                        crate::ui_probe::record(ctx, "image-picker-cancel", button.rect);
+                        cancel = button.clicked();
+                    });
+                if cancel || response.should_close() {
+                    self.image_picker.cancel();
+                    self.finish_image_pick(Ok(None));
+                } else {
+                    ctx.request_repaint_after(Duration::from_millis(100));
+                }
+            }
+            return;
         }
         if self.open_picker.active() {
             let kind = self.open_picker.kind();
@@ -10280,6 +10399,7 @@ impl NotesApp {
             || self.pending.is_some()
             || self.loading_root.is_some()
             || self.open_picker.active()
+            || self.image_request.is_some()
             || self.vault_manager.open
             || self.workspace_manager.open
             || self.tarefas.open
@@ -10607,6 +10727,9 @@ impl NotesApp {
         self.sidebar(ui);
         self.details(ui);
         self.content(ui);
+        if let Some(request) = self.editor.image_request.take() {
+            self.begin_image_pick(request);
+        }
         if let Some(comando) = self.editor.history_request.take() {
             self.command(comando, &ctx);
         }

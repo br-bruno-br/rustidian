@@ -76,9 +76,7 @@ fn section(source: &str, fragment: &str) -> Option<Range<usize>> {
             .map(|block| block.range);
     }
     let headings = rustidian::structure::outline(source);
-    let index = headings
-        .iter()
-        .position(|heading| heading.title.to_lowercase() == fragment.trim().to_lowercase())?;
+    let index = rustidian::structure::find_heading(source, &headings, fragment)?;
     let heading = &headings[index];
     let byte = |character| {
         source

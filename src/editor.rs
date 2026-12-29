@@ -2162,14 +2162,40 @@ pub enum SlashItem {
     Table,
     Rule,
     Callout,
+    /// `$$` em bloco.
+    Equation,
+    /// Um bloco Mermaid com um modelo pequeno que já desenha.
+    Mermaid,
+    /// `![[ ]]` para uma imagem; o app escolhe o arquivo e põe o nome dentro.
+    Image,
+    /// `![[ ]]` para outra nota; o completar de notas do editor assume daí.
+    NoteEmbed,
+    /// Sumário: uma lista de `[[#Título]]` tirada da nota na hora.
+    Contents,
+}
+
+/// Uma ação de edição, a mesma para o menu `/`, a barra, o botão direito e a paleta.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EditTool {
+    /// Envolve a seleção com as duas marcas (repetir desfaz).
+    Wrap(&'static str, &'static str),
+    /// `<u>…</u>`, uma marca por linha.
+    Underline,
+    ExternalLink,
+    ClearFormatting,
+    /// Transforma as linhas da seleção (ou a linha vazia do cursor).
+    Turn(BlockKind),
+    /// Insere um bloco novo no cursor.
+    Insert(SlashItem),
 }
 
 impl SlashItem {
     /// Todos os itens, na ordem em que o menu os mostra.
-    pub const ALL: [SlashItem; 11] = [
+    pub const ALL: [SlashItem; 17] = [
         SlashItem::Heading(1),
         SlashItem::Heading(2),
         SlashItem::Heading(3),
+        SlashItem::Heading(4),
         SlashItem::Bullet,
         SlashItem::Numbered,
         SlashItem::Task,
@@ -2178,6 +2204,11 @@ impl SlashItem {
         SlashItem::Table,
         SlashItem::Rule,
         SlashItem::Callout,
+        SlashItem::Equation,
+        SlashItem::Mermaid,
+        SlashItem::Image,
+        SlashItem::NoteEmbed,
+        SlashItem::Contents,
     ];
 
     /// O nome em inglês: a chave do `i18n::t` e a identidade do item nos testes de tela.
@@ -2185,7 +2216,8 @@ impl SlashItem {
         match self {
             Self::Heading(1) => "Heading 1",
             Self::Heading(2) => "Heading 2",
-            Self::Heading(_) => "Heading 3",
+            Self::Heading(3) => "Heading 3",
+            Self::Heading(_) => "Heading 4",
             Self::Bullet => "Bulleted list",
             Self::Numbered => "Numbered list",
             Self::Task => "Task",
@@ -2194,6 +2226,11 @@ impl SlashItem {
             Self::Table => "Table",
             Self::Rule => "Divider",
             Self::Callout => "Callout",
+            Self::Equation => "Equation block",
+            Self::Mermaid => "Mermaid diagram",
+            Self::Image => "Image",
+            Self::NoteEmbed => "Embedded note",
+            Self::Contents => "Table of contents",
         }
     }
 
@@ -2207,7 +2244,8 @@ impl SlashItem {
         match self {
             Self::Heading(1) => "#",
             Self::Heading(2) => "##",
-            Self::Heading(_) => "###",
+            Self::Heading(3) => "###",
+            Self::Heading(_) => "####",
             Self::Bullet => "-",
             Self::Numbered => "1.",
             Self::Task => "- [ ]",
@@ -2216,6 +2254,10 @@ impl SlashItem {
             Self::Table => "| |",
             Self::Rule => "---",
             Self::Callout => "> [!note]",
+            Self::Equation => "$$",
+            Self::Mermaid => "```mermaid",
+            Self::Image | Self::NoteEmbed => "![[ ]]",
+            Self::Contents => "[[#]]",
         }
     }
 }
@@ -2362,8 +2404,363 @@ pub fn apply_slash(text: &mut String, query: &SlashQuery, item: SlashItem) -> Op
             text.replace_range(line_start..end, &block);
             line_start + block.len()
         }
+        SlashItem::Equation => {
+            let (before, after) = breathing(text, line_start, end, newline);
+            let block = format!("{before}{indent}$${newline}{indent}{newline}{indent}$${after}");
+            text.replace_range(line_start..end, &block);
+            line_start + before.len() + 2 * indent.len() + 2 + newline.len()
+        }
+        SlashItem::Mermaid => {
+            let head = format!(
+                "```mermaid{newline}{indent}flowchart LR{newline}{indent}    A[Início] --> B[Fim]"
+            );
+            text.replace_range(start..end, &format!("{head}{newline}{indent}```"));
+            start + head.len()
+        }
+        SlashItem::Image | SlashItem::NoteEmbed => {
+            text.replace_range(start..end, "![[]]");
+            start + "![[".len()
+        }
+        SlashItem::Contents => {
+            let list = table_of_contents(&original)?.replace('\n', newline);
+            let (before, after) = breathing(text, line_start, end, newline);
+            text.replace_range(line_start..end, &format!("{before}{list}{after}"));
+            line_start + before.len() + list.len()
+        }
     };
     Some(text[..caret].chars().count())
+}
+
+/// A linha que começa em `line_start` tem texto na linha de cima.
+fn text_above(text: &str, line_start: usize) -> bool {
+    line_start.checked_sub(1).is_some_and(|at| {
+        !text[..at]
+            .rsplit('\n')
+            .next()
+            .unwrap_or("")
+            .trim()
+            .is_empty()
+    })
+}
+
+/// A linha depois da que contém `byte` existe e tem texto.
+fn text_below(text: &str, byte: usize) -> bool {
+    text[byte..]
+        .split_once('\n')
+        .is_some_and(|(_, rest)| !rest.split('\n').next().unwrap_or("").trim().is_empty())
+}
+
+/// As linhas em branco que separam do texto vizinho um bloco que toma a linha toda.
+fn breathing(
+    text: &str,
+    line_start: usize,
+    end: usize,
+    newline: &'static str,
+) -> (&'static str, &'static str) {
+    let pad = |needed| if needed { newline } else { "" };
+    (
+        pad(text_above(text, line_start)),
+        pad(text_below(text, end)),
+    )
+}
+
+/// O sumário da nota: uma lista de links para os títulos, recuada por nível. `None` sem título.
+/// Os `#` de dentro de código e o front matter não contam.
+pub fn table_of_contents(text: &str) -> Option<String> {
+    let mut parents: Vec<usize> = Vec::new();
+    let mut lines = Vec::new();
+    for heading in crate::structure::outline(text) {
+        let label = crate::structure::heading_link(text, &heading);
+        if label.is_empty() {
+            continue;
+        }
+        while parents.last().is_some_and(|&level| level >= heading.level) {
+            parents.pop();
+        }
+        // O recuo conta os títulos acima, não os `#`: um salto de nível não vira código.
+        lines.push(format!("{}- [[#{label}]]", "  ".repeat(parents.len())));
+        parents.push(heading.level);
+    }
+    (!lines.is_empty()).then(|| lines.join("\n"))
+}
+
+/// Põe o bloco `item` numa linha própria no cursor: na própria linha, se ela está em branco, ou
+/// depois dela. Nunca apaga a seleção e nunca cai dentro de código, tabela, equação ou front
+/// matter. Devolve o cursor novo (em caracteres); `None` deixa o texto como estava.
+pub fn insert_block(text: &mut String, selection: Range<usize>, item: SlashItem) -> Option<usize> {
+    let (start, end) = (
+        char_byte(text, selection.start)?,
+        char_byte(text, selection.end)?,
+    );
+    if start > end {
+        return None;
+    }
+    // Uma seleção que termina no começo da linha seguinte fica na linha de cima.
+    let at = if end > start && text.as_bytes()[end - 1] == b'\n' {
+        end - 1
+    } else {
+        end
+    };
+    let front = front_matter_end(text);
+    let in_front = at < front;
+    let mut at = at.max(front);
+    let line_of = |text: &str, at: usize| {
+        let first = text[..at].rfind('\n').map_or(0, |index| index + 1);
+        let last = text[at..].find('\n').map_or(text.len(), |index| at + index);
+        (first, last)
+    };
+    let parsed = Markdown::parse(text);
+    let (first, last) = line_of(text, at);
+    let enclosing = code_blocks(text, front)
+        .into_iter()
+        .map(|(open, close)| open..close)
+        .chain(parsed.tables.iter().map(|table| table.range.clone()))
+        .chain(
+            parsed
+                .maths
+                .iter()
+                .filter(|math| text[math.range.clone()].starts_with("$$"))
+                .map(|math| math.range.clone()),
+        )
+        .map(|block| block.start..block.start + text[block.clone()].trim_end().len())
+        .filter(|block| block.start <= last && first < block.end)
+        .map(|block| block.end)
+        .max();
+    if let Some(end) = enclosing {
+        at = end;
+    }
+    let (line_start, line_end) = line_of(text, at);
+    let content_end = line_end - usize::from(text[line_start..line_end].ends_with('\r'));
+    let blank = enclosing.is_none() && !in_front && text[line_start..content_end].trim().is_empty();
+    let newline = newline_at(text, at);
+    let pad = |needed| if needed { newline } else { "" };
+    let after = pad(text_below(text, at));
+    let original = text.clone();
+    // O bloco nasce pelo mesmo caminho do menu "/": uma barra numa linha própria e `apply_slash`.
+    let slash = if blank {
+        let before = pad(text_above(text, line_start));
+        let indent = text[line_start..content_end].to_owned();
+        text.replace_range(
+            line_start..content_end,
+            &format!("{before}{indent}/{after}"),
+        );
+        line_start + before.len() + indent.len()
+    } else {
+        text.insert_str(content_end, &format!("{newline}{newline}/{after}"));
+        content_end + 2 * newline.len()
+    };
+    let position = text[..slash].chars().count();
+    let query = SlashQuery {
+        range: position..position + 1,
+        filter: String::new(),
+    };
+    let caret = apply_slash(text, &query, item);
+    if caret.is_none() {
+        *text = original;
+    }
+    caret
+}
+
+/// Depois de `insert_block` ou `apply_slash` com [`SlashItem::Image`]: põe `link` dentro do
+/// `![[ ]]` e devolve o cursor depois dele.
+pub fn fill_embed(text: &mut String, caret: usize, link: &str) -> Option<usize> {
+    let byte = char_byte(text, caret)?;
+    if !text[..byte].ends_with("![[") || !text[byte..].starts_with("]]") {
+        return None;
+    }
+    text.insert_str(byte, link);
+    Some(caret + link.chars().count() + 2)
+}
+
+/// "Transformar em" da barra, do botão direito e da paleta: `set_block_kind`, e numa linha vazia
+/// (onde não há o que transformar) a marca do bloco, como no menu "/".
+pub fn turn_into(
+    text: &mut String,
+    selection: Range<usize>,
+    kind: BlockKind,
+) -> Option<Range<usize>> {
+    if selection.start == selection.end
+        && let Some(caret) = mark_empty_line(text, selection.start, kind)
+    {
+        return Some(caret..caret);
+    }
+    set_block_kind(text, selection, kind)
+}
+
+fn mark_empty_line(text: &mut String, cursor: usize, kind: BlockKind) -> Option<usize> {
+    let item = match kind {
+        BlockKind::Heading(level) => SlashItem::Heading(level),
+        BlockKind::Bullet => SlashItem::Bullet,
+        BlockKind::Numbered => SlashItem::Numbered,
+        BlockKind::Task => SlashItem::Task,
+        BlockKind::Quote => SlashItem::Quote,
+        BlockKind::Paragraph | BlockKind::CodeBlock => return None,
+    };
+    let byte = char_byte(text, cursor)?;
+    let line_start = text[..byte].rfind('\n').map_or(0, |index| index + 1);
+    let line_end = text[byte..]
+        .find('\n')
+        .map_or(text.len(), |index| byte + index);
+    let content_end = line_end - usize::from(text[line_start..line_end].ends_with('\r'));
+    let line = &text[line_start..content_end];
+    if !line.trim().is_empty() {
+        return None;
+    }
+    let indent = line.len();
+    let original = text.clone();
+    text.insert(content_end, '/');
+    let position = text[..line_start + indent].chars().count();
+    // `slash_query` recusa front matter e código cercado, onde a marca seria só texto.
+    let caret = slash_query(text, position + 1).and_then(|query| apply_slash(text, &query, item));
+    if caret.is_none() {
+        *text = original;
+    }
+    caret
+}
+
+/// Sublinhado: `<u>…</u>` em cada linha tocada, depois da marca do bloco (lista, título, citação).
+/// Se todas já estão sublinhadas, tira. `None` (texto intacto) em código, no front matter ou sem
+/// texto para marcar. Seleções em caracteres, como no editor.
+pub fn toggle_underline(text: &mut String, selection: Range<usize>) -> Option<Range<usize>> {
+    const OPEN: &str = "<u>";
+    const CLOSE: &str = "</u>";
+    let (start, end) = (
+        char_byte(text, selection.start)?,
+        char_byte(text, selection.end)?,
+    );
+    let front = front_matter_end(text);
+    if start > end || start < front {
+        return None;
+    }
+    let (first, last) = touched_lines(text, start, end);
+    let fenced = code_blocks(text, front);
+    if fenced
+        .iter()
+        .any(|&(open, close)| open <= last && first < close)
+    {
+        return None;
+    }
+    let in_code = crate::vault::code_ranges(text).iter().any(|code| {
+        [start, end]
+            .iter()
+            .any(|&at| code.start < at && at < code.end)
+    });
+    if in_code {
+        return None;
+    }
+    if start == end {
+        if text[..start].ends_with(OPEN) && text[start..].starts_with(CLOSE) {
+            text.replace_range(start..start + CLOSE.len(), "");
+            text.replace_range(start - OPEN.len()..start, "");
+            let caret = selection.start - OPEN.len();
+            return Some(caret..caret);
+        }
+        text.insert_str(start, "<u></u>");
+        let caret = selection.start + OPEN.len();
+        return Some(caret..caret);
+    }
+    // O trecho a marcar em cada linha e se ele já está entre as marcas.
+    let mut pieces: Vec<(Range<usize>, bool)> = Vec::new();
+    let mut line_start = first;
+    for line in text[first..last].split('\n') {
+        let next = line_start + line.len() + 1;
+        let line = line.strip_suffix('\r').unwrap_or(line);
+        let parts = line_parts(line);
+        let mut content = line_start + line.len() - parts.content.len();
+        // O `[!tipo]` de um callout não é texto: a marca antes dele acabaria com o callout.
+        if parts.content.starts_with("[!")
+            && let Some(close) = parts.content.find(']')
+        {
+            let fold = parts.content[close + 1..].starts_with(['+', '-']);
+            content += close + 1 + usize::from(fold);
+        }
+        let (mut from, mut to) = (start.max(content), end.min(line_start + line.len()));
+        line_start = next;
+        if from >= to {
+            continue;
+        }
+        let part = &text[from..to];
+        from += part.len() - part.trim_start().len();
+        to -= part.len() - part.trim_end().len();
+        let part = &text[from..to];
+        // Marcas que a seleção pegou junto ficam de fora do trecho.
+        if part.len() >= OPEN.len() + CLOSE.len()
+            && part.starts_with(OPEN)
+            && part.ends_with(CLOSE)
+            && balanced_underline(&part[OPEN.len()..part.len() - CLOSE.len()])
+        {
+            from += OPEN.len();
+            to -= CLOSE.len();
+        } else if part.ends_with(CLOSE) && text[..from].ends_with(OPEN) {
+            to -= CLOSE.len();
+        } else if part.starts_with(OPEN) && text[to..].starts_with(CLOSE) {
+            from += OPEN.len();
+        }
+        if from >= to {
+            continue;
+        }
+        let marked = text[..from].ends_with(OPEN) && text[to..].starts_with(CLOSE);
+        pieces.push((from..to, marked));
+    }
+    if pieces.is_empty() {
+        return None;
+    }
+    let removing = pieces.iter().all(|(_, marked)| *marked);
+    let mut result = String::with_capacity(text.len() + pieces.len() * 7);
+    let (mut copied, mut selected) = (0, None::<Range<usize>>);
+    for (piece, marked) in &pieces {
+        let inner = &text[piece.clone()];
+        let from;
+        if removing {
+            result.push_str(&text[copied..piece.start - OPEN.len()]);
+            from = result.len();
+            result.push_str(inner);
+            copied = piece.end + CLOSE.len();
+        } else if *marked {
+            result.push_str(&text[copied..piece.start]);
+            from = result.len();
+            result.push_str(inner);
+            copied = piece.end;
+        } else {
+            result.push_str(&text[copied..piece.start]);
+            result.push_str(OPEN);
+            from = result.len();
+            // Pares menores dentro do trecho se juntam num só.
+            if balanced_underline(inner) {
+                result.push_str(&inner.replace(OPEN, "").replace(CLOSE, ""));
+            } else {
+                result.push_str(inner);
+            }
+            copied = piece.end;
+        }
+        let to = result.len();
+        if !removing && !*marked {
+            result.push_str(CLOSE);
+        }
+        selected = Some(selected.map_or(from, |range| range.start)..to);
+    }
+    result.push_str(&text[copied..]);
+    let selected = selected?;
+    let kept = result[..selected.start].chars().count();
+    let length = result[selected].chars().count();
+    *text = result;
+    Some(kept..kept + length)
+}
+
+/// Cada `</u>` de `part` fecha um `<u>` de dentro dele e nenhum fica aberto.
+fn balanced_underline(part: &str) -> bool {
+    let mut depth = 0i32;
+    for (at, _) in part.match_indices('<') {
+        if part[at..].starts_with("<u>") {
+            depth += 1;
+        } else if part[at..].starts_with("</u>") {
+            depth -= 1;
+            if depth < 0 {
+                return false;
+            }
+        }
+    }
+    depth == 0
 }
 
 /// Fim do front matter YAML (depois da linha `---` de fechamento), ou `0` sem front matter.
@@ -2592,12 +2989,21 @@ fn mark_tag_len(rest: &str) -> Option<usize> {
     (plain && !attributes.contains('<')).then_some("<mark".len() + close + 1)
 }
 
+/// Tamanho de um `<u>` ou `</u>` no começo de `rest`.
+fn underline_tag_len(rest: &str) -> Option<usize> {
+    ["<u>", "</u>"]
+        .into_iter()
+        .find(|tag| rest.starts_with(tag))
+        .map(str::len)
+}
+
 /// As marcas inline que o Markdown reconhece em `text`: negrito, itálico, riscado, código,
 /// destaque, fórmula e `<mark>`. Um `$` de preço, um `*` de conta ou de lista, `***` e marcas
 /// com `\` na frente são texto e não entram.
 fn inline_delimiters(text: &str) -> Vec<Delimiters> {
     let mut pairs = Vec::new();
     let mut tags: Vec<Range<usize>> = Vec::new();
+    let mut underlines: Vec<Range<usize>> = Vec::new();
     let around = |range: &Range<usize>, size: usize| {
         (range.start..range.start + size, range.end - size..range.end)
     };
@@ -2632,23 +3038,28 @@ fn inline_delimiters(text: &str) -> Vec<Delimiters> {
                     let at = range.start + at;
                     if let Some(length) = mark_tag_len(&text[at..]) {
                         tags.push(at..at + length);
+                    } else if let Some(length) = underline_tag_len(&text[at..]) {
+                        underlines.push(at..at + length);
                     }
                 }
             }
             _ => {}
         }
     }
-    let mut open: Vec<Range<usize>> = Vec::new();
-    for tag in tags {
-        if !text[tag.clone()].starts_with("</") {
-            open.push(tag);
-        } else if let Some(opening) = open.pop() {
-            pairs.push((opening, tag));
-        } else {
-            pairs.push((tag.clone(), tag.end..tag.end));
+    // `<mark>` e `<u>` se casam cada um com os da própria espécie.
+    for tags in [tags, underlines] {
+        let mut open: Vec<Range<usize>> = Vec::new();
+        for tag in tags {
+            if !text[tag.clone()].starts_with("</") {
+                open.push(tag);
+            } else if let Some(opening) = open.pop() {
+                pairs.push((opening, tag));
+            } else {
+                pairs.push((tag.clone(), tag.end..tag.end));
+            }
         }
+        pairs.extend(open.into_iter().map(|tag| (tag.clone(), tag.end..tag.end)));
     }
-    pairs.extend(open.into_iter().map(|tag| (tag.clone(), tag.end..tag.end)));
     let parsed = Markdown::parse(text);
     for range in &parsed.highlights {
         let color = crate::highlight::NativeColor::prefix(&text[range.start + 2..range.end - 2])

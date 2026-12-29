@@ -108,6 +108,25 @@ pub fn t(english: &str) -> &str {
         "Heading 1" => "Título 1",
         "Heading 2" => "Título 2",
         "Heading 3" => "Título 3",
+        "Heading 4" => "Título 4",
+        "Underline" => "Sublinhado",
+        "Equation block" => "Equação em bloco",
+        "Mermaid diagram" => "Diagrama Mermaid",
+        "Embedded note" => "Nota incorporada",
+        "Table of contents" => "Sumário",
+        "Format" => "Formatar",
+        "Insert" => "Inserir",
+        "This note has no headings, so there is no table of contents to insert." => {
+            "Esta nota não tem títulos, então não há sumário para inserir."
+        }
+        "Underline does not work inside code or properties." => {
+            "Não dá para sublinhar dentro de código ou das propriedades."
+        }
+        "The note changed while the image was being chosen. Nothing was inserted." => {
+            "A nota mudou enquanto a imagem era escolhida. Nada foi inserido."
+        }
+        "Insert image" => "Inserir imagem",
+        "Choose an image in the file browser." => "Escolha uma imagem no navegador de arquivos.",
         "Search for selection" => "Buscar a seleção",
         "Default" => "Padrão",
         "System" => "Sistema",

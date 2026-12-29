@@ -4,7 +4,10 @@ use eframe::egui::{
     widgets::text_edit::TextEditState,
 };
 use rustidian::{
-    editor::{Markdown, complete_link, find_matches, link_at, link_completion_with, wrap},
+    editor::{
+        BlockKind, EditTool, Markdown, SlashItem, complete_link, find_matches, link_at,
+        link_completion_with, wrap,
+    },
     highlight::Color,
     search::FileMatcher,
     tab::Tab,
@@ -221,6 +224,7 @@ pub struct Editor {
     pub focus: bool,
     pub error: Option<String>,
     pending_edit: Option<PendingEdit>,
+    pub image_request: Option<ImageRequest>,
     selection: Option<(u64, CCursorRange)>,
     source: String,
     /// Bumped whenever `source` is replaced, so a cached layout can name its text.
@@ -615,7 +619,36 @@ enum Edit {
     ExternalLink,
     /// A barra de formatação: tira a formatação inline da seleção.
     ClearFormatting,
+    /// `<u>…</u>` nas linhas da seleção (ou tira).
+    Underline,
+    /// Um bloco novo no cursor (botão direito e paleta).
+    InsertBlock(SlashItem),
+    /// A imagem escolhida: `![[link]]` onde o pedido foi feito.
+    PlaceImage {
+        target: ImageTarget,
+        link: String,
+    },
 }
+
+/// O editor quer uma imagem: o app escolhe o arquivo e devolve o link por `place_image`. Guarda a
+/// nota como estava, para nada entrar no lugar errado.
+pub struct ImageRequest {
+    pub tab: u64,
+    pub path: std::path::PathBuf,
+    pub source: String,
+    pub target: ImageTarget,
+}
+
+/// Onde o `![[ ]]` da imagem vai.
+#[derive(Clone)]
+pub enum ImageTarget {
+    /// No lugar da barra do menu "/".
+    Slash(rustidian::editor::SlashQuery),
+    /// No cursor (botão direito e paleta).
+    Cursor(Option<CCursorRange>),
+}
+
+const NO_HEADINGS: &str = "This note has no headings, so there is no table of contents to insert.";
 
 /// What the palette's table commands do to the note.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1844,6 +1877,71 @@ impl Editor {
         }
     }
 
+    /// A entrada única das ações de edição: barra, botão direito e paleta.
+    pub fn run_tool(&mut self, tab: &Tab, tool: EditTool) {
+        match tool {
+            EditTool::Wrap(opening, closing) => self.edit(tab, Edit::Wrap(opening, closing)),
+            EditTool::Underline => self.edit(tab, Edit::Underline),
+            EditTool::ExternalLink => self.edit(tab, Edit::ExternalLink),
+            EditTool::ClearFormatting => self.edit(tab, Edit::ClearFormatting),
+            EditTool::Turn(kind) => self.edit(tab, Edit::Block(kind)),
+            EditTool::Insert(SlashItem::Image) => {
+                let selection = self
+                    .selection
+                    .filter(|(id, _)| *id == tab.id())
+                    .map(|(_, range)| range);
+                self.request_image(tab, ImageTarget::Cursor(selection));
+            }
+            EditTool::Insert(item) => self.edit(tab, Edit::InsertBlock(item)),
+        }
+    }
+
+    fn request_image(&mut self, tab: &Tab, target: ImageTarget) {
+        self.image_request = Some(ImageRequest {
+            tab: tab.id(),
+            path: tab.document.path.clone(),
+            source: tab.document.text.clone(),
+            target,
+        });
+    }
+
+    /// Põe `![[link]]` onde a imagem foi pedida, num passo só do desfazer.
+    pub fn place_image(&mut self, tab: &Tab, target: ImageTarget, link: String) {
+        let selection = match &target {
+            ImageTarget::Cursor(range) => *range,
+            ImageTarget::Slash(query) => Some(CCursorRange::one(CCursor::new(query.range.end))),
+        };
+        self.edit(tab, Edit::PlaceImage { target, link });
+        if let Some(pending) = self.pending_edit.as_mut() {
+            pending.selection = selection.or(pending.selection);
+        }
+    }
+
+    /// Item do menu "/" escolhido. Imagem pede o arquivo antes de mexer na nota, e o sumário de
+    /// uma nota sem títulos só avisa.
+    fn choose_slash(
+        &mut self,
+        ctx: &egui::Context,
+        tab: &mut Tab,
+        id: egui::Id,
+        query: &rustidian::editor::SlashQuery,
+        item: SlashItem,
+    ) {
+        match item {
+            SlashItem::Image => {
+                self.slash.dismiss();
+                self.request_image(tab, ImageTarget::Slash(query.clone()));
+            }
+            SlashItem::Contents
+                if rustidian::editor::table_of_contents(&tab.document.text).is_none() =>
+            {
+                self.slash.dismiss();
+                self.error = Some(rustidian::i18n::t(NO_HEADINGS).into());
+            }
+            _ => apply_slash_item(ctx, tab, id, query, item),
+        }
+    }
+
     /// Troca os caracteres `range` por `text` pelo mesmo caminho do menu da nota
     /// (desfazer, `tab.edited()` e autosave).
     fn replace_chars_with(&mut self, tab: &Tab, range: Range<usize>, text: String) {
@@ -2640,7 +2738,7 @@ impl Editor {
                         }
                         if consume_action(ui, egui::Modifiers::NONE, &[Key::Tab, Key::Enter]) {
                             let item = self.slash.selected(&open);
-                            apply_slash_item(ui.ctx(), tab, id, &open.query, item);
+                            self.choose_slash(ui.ctx(), tab, id, &open.query, item);
                             action_handled = true;
                         }
                     }
@@ -2874,36 +2972,22 @@ impl Editor {
             let markers = match operation {
                 Some(Edit::Highlight(color)) => Some(color.markers()),
                 Some(Edit::Wrap(opening, closing)) => Some((*opening, *closing)),
-                Some(
-                    Edit::Insert { .. }
-                    | Edit::NativeHighlight(_)
-                    | Edit::Heading(_)
-                    | Edit::Table(_)
-                    | Edit::Block(_)
-                    | Edit::ExternalLink
-                    | Edit::ClearFormatting,
-                ) => None,
+                Some(_) => None,
                 None => shortcut,
             };
-            if markers.is_some()
-                || matches!(
-                    operation,
-                    Some(
-                        Edit::Insert { .. }
-                            | Edit::NativeHighlight(_)
-                            | Edit::Heading(_)
-                            | Edit::Table(_)
-                            | Edit::Block(_)
-                            | Edit::ExternalLink
-                            | Edit::ClearFormatting
-                    )
-                )
-            {
+            if markers.is_some() || operation.is_some() {
                 let mut state = TextEditState::load(ui.ctx(), id).unwrap_or_default();
+                // Um bloco novo sem cursor nenhum vai para o fim da nota.
+                let at_end = matches!(
+                    operation,
+                    Some(Edit::InsertBlock(_) | Edit::PlaceImage { .. })
+                )
+                .then(|| CCursorRange::one(CCursor::new(tab.document.text.chars().count())));
                 if let Some(selection) = pending
                     .as_ref()
                     .and_then(|edit| edit.selection)
                     .or_else(|| state.cursor.char_range())
+                    .or(at_end)
                 {
                     let mut undoer = state.undoer();
                     undoer.add_undo(&(selection, tab.document.text.clone()));
@@ -2925,7 +3009,7 @@ impl Editor {
                         toggle_heading(&mut tab.document.text, characters, *level)
                     } else if let Some(Edit::Block(kind)) = operation {
                         // Nada a mudar (já é esse tipo, front matter...): a nota não fica editada.
-                        rustidian::editor::set_block_kind(
+                        rustidian::editor::turn_into(
                             &mut tab.document.text,
                             characters.clone(),
                             *kind,
@@ -2934,6 +3018,56 @@ impl Editor {
                             refused = true;
                             characters
                         })
+                    } else if let Some(Edit::Underline) = operation {
+                        rustidian::editor::toggle_underline(
+                            &mut tab.document.text,
+                            characters.clone(),
+                        )
+                        .unwrap_or_else(|| {
+                            refused = true;
+                            self.error = Some(
+                                rustidian::i18n::t(
+                                    "Underline does not work inside code or properties.",
+                                )
+                                .into(),
+                            );
+                            characters
+                        })
+                    } else if let Some(Edit::InsertBlock(item)) = operation {
+                        let text = &mut tab.document.text;
+                        if *item == SlashItem::Contents
+                            && rustidian::editor::table_of_contents(text).is_none()
+                        {
+                            self.error = Some(rustidian::i18n::t(NO_HEADINGS).into());
+                        }
+                        match rustidian::editor::insert_block(text, characters.clone(), *item) {
+                            Some(caret) => caret..caret,
+                            None => {
+                                refused = true;
+                                characters
+                            }
+                        }
+                    } else if let Some(Edit::PlaceImage { target, link }) = operation {
+                        let original = tab.document.text.clone();
+                        let text = &mut tab.document.text;
+                        let empty = match target {
+                            ImageTarget::Slash(query) => {
+                                rustidian::editor::apply_slash(text, query, SlashItem::Image)
+                            }
+                            ImageTarget::Cursor(_) => rustidian::editor::insert_block(
+                                text,
+                                characters.clone(),
+                                SlashItem::Image,
+                            ),
+                        };
+                        match empty.and_then(|at| rustidian::editor::fill_embed(text, at, link)) {
+                            Some(caret) => caret..caret,
+                            None => {
+                                *text = original;
+                                refused = true;
+                                characters
+                            }
+                        }
                     } else if let Some(Edit::ExternalLink) = operation {
                         rustidian::editor::external_link(&mut tab.document.text, characters)
                     } else if let Some(Edit::ClearFormatting) = operation {
@@ -4066,7 +4200,7 @@ impl Editor {
             let (chosen, rect) = self.slash.show(ui, id, &open, anchor);
             self.completion_popup = Some((id, rect));
             if let Some(item) = chosen {
-                apply_slash_item(ui.ctx(), tab, id, &open.query, item);
+                self.choose_slash(ui.ctx(), tab, id, &open.query, item);
             }
         }
         cp.at(2705);

@@ -235,13 +235,66 @@ pub fn find_anchor(text: &str, fragment: &str) -> Option<usize> {
             .find(|(id, _)| id == block)
             .map(|(_, character)| character)
     } else {
-        let target = fragment.trim().to_lowercase();
-        outline(text)
-            .into_iter()
-            .find(|heading| {
-                heading.title.to_lowercase() == target || heading_slug(&heading.title) == target
-            })
-            .map(|heading| heading.character)
+        let headings = outline(text);
+        find_heading(text, &headings, fragment).map(|index| headings[index].character)
+    }
+}
+
+/// O título de `headings` (o `outline` de `text`) que `fragment` nomeia: pelo nome, pela âncora do
+/// Markdown e, por último, como um link `[[#…]]` o escreve.
+pub fn find_heading(text: &str, headings: &[Heading], fragment: &str) -> Option<usize> {
+    let target = fragment.trim().to_lowercase();
+    if let Some(index) = headings.iter().position(|heading| {
+        heading.title.to_lowercase() == target || heading_slug(&heading.title) == target
+    }) {
+        return Some(index);
+    }
+    let wanted = link_heading(fragment).to_lowercase();
+    if wanted.is_empty() {
+        return None;
+    }
+    headings.iter().position(|heading| {
+        link_heading(&heading.title).to_lowercase() == wanted
+            || link_heading(heading_source(text, heading)).to_lowercase() == wanted
+    })
+}
+
+/// Um título como vai dentro de `[[#…]]`: `: # | ^ \ [ ] %%` quebram o link (ou o que o Obsidian
+/// acha com ele) e viram espaço.
+pub fn link_heading(title: &str) -> String {
+    title
+        .replace("%%", " ")
+        .replace([':', '#', '|', '^', '\\', '[', ']'], " ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// O texto do link para `heading`. Com link ou HTML no título vale o que está escrito na linha
+/// (é o que o Obsidian compara); senão, o título sem as marcas.
+pub fn heading_link(text: &str, heading: &Heading) -> String {
+    let source = heading_source(text, heading);
+    if source.contains("](") || source.contains('<') {
+        link_heading(source)
+    } else {
+        link_heading(&heading.title)
+    }
+}
+
+/// A linha do título como está escrita, sem os `#` e sem o identificador de bloco.
+fn heading_source<'a>(text: &'a str, heading: &Heading) -> &'a str {
+    let start = crate::editor::char_byte(text, heading.character).unwrap_or(text.len());
+    let line = text[start..].lines().next().unwrap_or("").trim();
+    let mut line = line.trim_start_matches('#').trim();
+    let closing = line.trim_end_matches('#');
+    if closing.ends_with(' ') {
+        line = closing.trim_end();
+    }
+    match line.rsplit_once(" ^") {
+        Some((title, id)) if id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') => {
+            title.trim_end()
+        }
+        _ => line,
     }
 }
 
