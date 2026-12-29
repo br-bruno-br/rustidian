@@ -1,6 +1,7 @@
 //! Revisão de 28/12, fatia F5c: cada cache mostra o mesmo que o cálculo direto, e só recalcula
 //! quando algo que ele lê mudou.
 
+use super::canvas::{double_click, rect_of, state};
 use super::*;
 
 /// Passa quadros por mais que a espera de 120 ms do grafo e até ele assentar.
@@ -170,4 +171,34 @@ fn c9_arvore_e_busca_so_sao_remontadas_quando_caminhos_ou_apelidos_mudam() {
     let direto = rustidian::search::FileMatcher::from_vault(&vault).rank("Apelido", 10);
     assert_eq!(app.files.rank("Apelido", 10), direto);
     assert!(app.tree.is_current(&vault) && app.files.is_current(&vault));
+}
+
+const COM_NOTA: &str = r#"{"nodes":[
+	{"id":"nota","type":"file","x":0,"y":0,"width":420,"height":320,"file":"Cartao.md"}
+],"edges":[]}"#;
+
+#[test]
+fn c10_cartao_em_edicao_parado_nao_repinta_sem_parar() {
+    let mut session = Session::open_with(&[
+        ("Cartao.md", b"corpo\n" as &[u8]),
+        ("Notas.canvas", COM_NOTA.as_bytes()),
+    ]);
+    session.app_mut().open_note(Path::new("Notas.canvas"));
+    session.settle();
+    let corpo = rect_of(&session, "nota").center();
+    double_click(&mut session, corpo);
+    assert!(state(&session).is_editing());
+    let pedidos = state(&session).edit_repaints;
+    assert!(pedidos > 0, "o primeiro quadro da edição pede outro");
+    for _ in 0..10 {
+        session.harness.step();
+    }
+    assert!(state(&session).is_editing(), "o campo continua aberto");
+    assert_eq!(state(&session).edit_repaints, pedidos, "parado não pede");
+
+    session.type_text("XYZ");
+    assert!(state(&session).edit_repaints > pedidos, "digitar pede");
+    // O salvamento automático do cartão continua saindo sozinho.
+    let nota = session.path("Cartao.md");
+    session.wait_for(|_| std::fs::read_to_string(&nota).is_ok_and(|text| text.contains("XYZ")));
 }

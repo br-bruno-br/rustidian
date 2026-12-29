@@ -213,6 +213,9 @@ pub struct CanvasState {
     /// O que o último desenho escolheu mostrar em cada cartão (só para os testes de GUI).
     #[cfg(test)]
     shown: RefCell<HashMap<String, String>>,
+    /// Quantos quadros a edição de um cartão de nota pediu.
+    #[cfg(test)]
+    pub edit_repaints: usize,
 }
 
 impl CanvasState {
@@ -251,6 +254,8 @@ impl CanvasState {
             notice: None,
             #[cfg(test)]
             shown: RefCell::default(),
+            #[cfg(test)]
+            edit_repaints: 0,
         }
     }
 
@@ -2214,7 +2219,15 @@ fn show_note_editor(
     });
     // Sair: Esc, clicar fora (o foco vai embora) ou o texto perder o foco depois de tê-lo.
     let finished = ended || escape || (had_focus_before && !response.has_focus());
-    ui.ctx().request_repaint();
+    // Um quadro a mais quando o campo abre, quando o texto muda (o salvamento automático é marcado
+    // no quadro seguinte) e quando fecha; parado, só o cursor que pisca repinta.
+    if !had_focus_before || changed || finished {
+        #[cfg(test)]
+        {
+            state.edit_repaints += 1;
+        }
+        ui.ctx().request_repaint();
+    }
     if !finished {
         state.editing = Some(editing);
         return false;
