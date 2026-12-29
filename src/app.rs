@@ -3104,12 +3104,15 @@ impl NotesApp {
                 crate::window::QuitQuestion::UnsavedChanges => Pending::Quit,
             });
         }
-        if ctx
-            .input_mut(|i| i.consume_key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, Key::T))
-        {
-            self.undo_close_tab();
-        } else if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::T)) {
-            self.new_tab();
+        // Com um diálogo aberto, abrir ou fechar abas faria o que ele confirmar cair em outra nota.
+        if self.dialog.is_none() {
+            if ctx.input_mut(|i| {
+                i.consume_key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, Key::T)
+            }) {
+                self.undo_close_tab();
+            } else if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::T)) {
+                self.new_tab();
+            }
         }
         if self.dialog.is_none()
             && ctx.input_mut(|i| {
@@ -3132,10 +3135,13 @@ impl NotesApp {
             self.create_note();
         }
         self.dialog_shortcut(ctx, Key::P, Dialog::Commands);
-        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::E)) {
+        if self.dialog.is_none()
+            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::E))
+        {
             self.toggle_reading();
         }
-        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::W))
+        if self.dialog.is_none()
+            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::W))
             && !self.tabs.is_empty()
         {
             self.request_close_tab_in_pane(self.panes.focus(), self.active);
