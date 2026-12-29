@@ -2669,8 +2669,13 @@ impl NotesApp {
         let Some(perdida) = perdidas.last() else {
             return false;
         };
+        let onde = self.guardar_nao_gravado(
+            perdidas
+                .iter()
+                .map(|perdida| (perdida.caminho.as_path(), perdida.texto.as_str())),
+        );
         self.error = Some(format!(
-            "{}: {} — «{}»",
+            "{}: {} — «{}»{onde}",
             rustidian::i18n::t("The board changed and the edit was not saved"),
             perdida.caminho.display(),
             perdidas
@@ -2680,6 +2685,46 @@ impl NotesApp {
                 .join("» «")
         ));
         true
+    }
+
+    /// O texto que não pôde ser gravado vai também para um arquivo no estado do app: o aviso some
+    /// com o próximo erro ou salvamento, o arquivo fica. Devolve o trecho do aviso que diz onde
+    /// (vazio se nem isso deu para gravar).
+    fn guardar_nao_gravado<'a>(
+        &self,
+        textos: impl IntoIterator<Item = (&'a Path, &'a str)>,
+    ) -> String {
+        let Some(arquivo) = self.vault.as_ref().and_then(|vault| {
+            rustidian::paths::state_file(&vault.root, "texto-nao-gravado", "txt")
+        }) else {
+            return String::new();
+        };
+        let agora = chrono::Local::now().format("%Y-%m-%d %H:%M:%S");
+        let blocos: String = textos
+            .into_iter()
+            .map(|(caminho, texto)| {
+                format!("==== {agora} · {} ====\n{texto}\n\n", caminho.display())
+            })
+            .collect();
+        // Sempre ao fim: um texto guardado antes nunca é apagado.
+        let gravou = arquivo
+            .parent()
+            .map_or(Ok(()), std::fs::create_dir_all)
+            .and_then(|()| {
+                std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(&arquivo)
+            })
+            .and_then(|mut file| std::io::Write::write_all(&mut file, blocos.as_bytes()));
+        match gravou {
+            Ok(()) => format!(
+                " — {} {}",
+                rustidian::i18n::t("The text was also saved in"),
+                arquivo.display()
+            ),
+            Err(_) => String::new(),
+        }
     }
 
     /// Um campo de texto pendente nunca fica fora de vista: se a gravação o recusou e a aba
@@ -2737,7 +2782,9 @@ impl NotesApp {
             .position(|tab| tab.document.path == sobra.caminho)
         {
             if self.tabs[index].document.text != sobra.antes {
-                self.error = Some(perdido());
+                let onde =
+                    self.guardar_nao_gravado([(sobra.caminho.as_path(), sobra.depois.as_str())]);
+                self.error = Some(format!("{}{onde}", perdido()));
                 return;
             }
             self.tabs[index].document.text = sobra.depois;
@@ -2758,7 +2805,8 @@ impl NotesApp {
                 vault.save(&mut documento)
             });
         if let Err(erro) = gravado {
-            self.error = Some(erro);
+            let onde = self.guardar_nao_gravado([(sobra.caminho.as_path(), sobra.depois.as_str())]);
+            self.error = Some(format!("{erro}{onde}"));
         }
     }
 

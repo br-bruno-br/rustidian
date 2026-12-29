@@ -342,3 +342,40 @@ fn a11_mover_grava_os_links_em_segundo_plano() {
     assert!(status.ends_with("1 arquivos atualizados"), "{status}");
     assert!(session.app().error.is_none(), "{:?}", session.app().error);
 }
+
+#[test]
+fn texto_de_quadro_que_nao_gravou_fica_num_arquivo_mesmo_depois_do_aviso() {
+    let mut session = Session::open_with(&[("Vazio.canvas", b"{}" as &[u8])]);
+    session.app_mut().open_note(Path::new("Vazio.canvas"));
+    session.settle();
+    let vazio = state(&session).screen_of((0.0, 0.0));
+    double_click(&mut session, vazio);
+    assert!(state(&session).is_editing(), "o cartão novo está em edição");
+    session.type_text("texto que não pode sumir");
+    // Um conflito de sincronização deixou o quadro ilegível no disco.
+    std::fs::write(session.path("Vazio.canvas"), "<<<<<<< este\n").unwrap();
+    let app = session.app_mut();
+    let documento = app
+        .vault
+        .as_ref()
+        .unwrap()
+        .open_document(Path::new("Vazio.canvas"))
+        .unwrap();
+    let ativa = app.active;
+    app.tabs[ativa].replace(documento);
+    session.settle();
+    session.key(CTRL, egui::Key::W);
+    session.settle();
+
+    let app = session.app_mut();
+    let arquivo = rustidian::paths::state_file(
+        &app.vault.as_ref().unwrap().root,
+        "texto-nao-gravado",
+        "txt",
+    )
+    .unwrap();
+    let aviso = app.error.take().unwrap_or_default();
+    assert!(aviso.contains(&arquivo.display().to_string()), "{aviso}");
+    let guardado = std::fs::read_to_string(&arquivo).unwrap();
+    assert!(guardado.contains("texto que não pode sumir"), "{guardado}");
+}
