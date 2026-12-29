@@ -60,6 +60,16 @@ jobs:
         run: cargo +1.95.0 test --locked
       - name: Compila com o renderer mobile
         run: cargo +1.95.0 check --locked --features mobile
+      - name: HTML das telas (para conferir o visual fora do celular)
+        env:
+          RUSTIDIAN_PRINTS: ${{ runner.temp }}/telas
+        run: cargo +1.95.0 test --locked gravar_html_das_telas -- --ignored
+      - name: Publica o HTML das telas
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: rustidian-android-telas
+          path: ${{ runner.temp }}/telas
+          if-no-files-found: error
 
   apk:
     needs: testes
