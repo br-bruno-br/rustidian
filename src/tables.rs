@@ -250,6 +250,12 @@ impl Table {
         {
             let start = range.start;
             source.replace_range(range.clone(), &encoded);
+            // Numa tabela sem espaços, uma `\` sobrando no fim da célula escaparia a barra colada
+            // e juntaria as células: um espaço as separa.
+            let end = start + encoded.len();
+            if escaped(source, end) && source[end..].starts_with('|') {
+                source.insert(end, ' ');
+            }
             start
         } else {
             // GFM permits short rows. Materialize only this row's missing cells.
@@ -427,15 +433,22 @@ impl Table {
                         (row, key.to_lowercase(), number)
                     })
                     .collect();
-                let numeric = entries.iter().all(|(_, _, number)| number.is_some());
-                entries.sort_by(|a, b| {
-                    let order = if numeric {
-                        a.2.unwrap().total_cmp(&b.2.unwrap())
-                    } else {
-                        a.1.cmp(&b.1)
-                    };
-                    if descending { order.reverse() } else { order }
-                });
+                // Célula vazia não decide o tipo da coluna e fica no fim, nas duas direções.
+                let numeric = entries
+                    .iter()
+                    .all(|(_, key, number)| number.is_some() || key.trim().is_empty());
+                entries.sort_by(
+                    |a, b| match (a.1.trim().is_empty(), b.1.trim().is_empty()) {
+                        (false, false) => {
+                            let order = match (a.2, b.2) {
+                                (Some(left), Some(right)) if numeric => left.total_cmp(&right),
+                                _ => a.1.cmp(&b.1),
+                            };
+                            if descending { order.reverse() } else { order }
+                        }
+                        (left, right) => left.cmp(&right),
+                    },
+                );
                 rows.extend(entries.into_iter().map(|(row, _, _)| row));
             }
             _ => {
@@ -892,7 +905,7 @@ fn format_where(source: &str, wanted: impl Fn(&Range<usize>) -> bool) -> Option<
 pub fn block_padding(source: &str, start: usize, end: usize) -> (&'static str, &'static str) {
     let head = &source[..start];
     let tail = &source[end..];
-    let before = if head.is_empty() || head.ends_with("\n\n") {
+    let before = if head.is_empty() || head.ends_with("\n\n") || head.ends_with("\n\r\n") {
         ""
     } else if head.ends_with('\n') {
         "\n"
@@ -901,9 +914,9 @@ pub fn block_padding(source: &str, start: usize, end: usize) -> (&'static str, &
     };
     let after = if tail.is_empty() {
         "\n"
-    } else if tail.starts_with("\n\n") {
+    } else if tail.starts_with("\n\n") || tail.starts_with("\r\n\r\n") {
         ""
-    } else if tail.starts_with('\n') {
+    } else if tail.starts_with('\n') || tail.starts_with("\r\n") {
         "\n"
     } else {
         "\n\n"
@@ -1440,6 +1453,54 @@ mod tests {
             let mut source = base.to_owned();
             assert!(model.apply(&mut source, action).is_err());
             assert_eq!(source, base);
+        }
+    }
+}
+
+#[cfg(test)]
+mod revisao_b {
+    use super::*;
+
+    fn table(source: &str) -> Table {
+        crate::editor::Markdown::parse(source).tables.remove(0)
+    }
+
+    #[test]
+    fn b7_celula_que_termina_em_barra_invertida_nao_funde_as_celulas() {
+        let mut source = String::from("|a|b|\n|-|-|\n|1|2|\n");
+        table(&source)
+            .edit_cell(&mut source, 1, 0, "c\\".into(), None)
+            .unwrap();
+        assert_eq!(source, "|a|b|\n|-|-|\n|c\\ |2|\n");
+        let again = table(&source);
+        assert_eq!(again.cell(&source, 1, 0), "c\\");
+        assert_eq!(again.cell(&source, 1, 1), "2");
+        // Duas barras são uma barra escrita: não precisam de espaço.
+        again
+            .edit_cell(&mut source, 1, 0, "d\\\\".into(), None)
+            .unwrap();
+        assert_eq!(table(&source).cell(&source, 1, 1), "2");
+    }
+
+    #[test]
+    fn b9_celula_vazia_nao_impede_a_ordem_numerica_e_fica_no_fim() {
+        for (descending, expected) in [
+            (false, ["9", "10", "100", ""]),
+            (true, ["100", "10", "9", ""]),
+        ] {
+            let mut source = String::from("| n |\n| --- |\n| 10 |\n|  |\n| 9 |\n| 100 |\n");
+            table(&source)
+                .apply(
+                    &mut source,
+                    Action::Sort {
+                        column: 0,
+                        descending,
+                    },
+                )
+                .unwrap();
+            let sorted = table(&source);
+            let got: Vec<&str> = (1..5).map(|row| sorted.cell(&source, row, 0)).collect();
+            assert_eq!(got, expected);
         }
     }
 }

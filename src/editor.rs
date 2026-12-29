@@ -1014,6 +1014,10 @@ pub fn markdown_enter(text: &mut String, selection: Range<usize>) -> Option<Rang
     if start > end || text[start..end].contains('\n') {
         return None;
     }
+    // Entre o `\r` e o `\n` de um fim de linha CRLF não há onde escrever: vale o antes do `\r`.
+    let (start_cr, end_cr) = (between_crlf(text, start), between_crlf(text, end));
+    let (start, end) = (start - usize::from(start_cr), end - usize::from(end_cr));
+    let selection = selection.start - usize::from(start_cr)..selection.end - usize::from(end_cr);
     let line_start = text[..start].rfind('\n').map_or(0, |byte| byte + 1);
     let line_end = text[end..].find('\n').map_or(text.len(), |byte| end + byte);
     if Markdown::parse(text)
@@ -1076,7 +1080,7 @@ pub fn markdown_enter(text: &mut String, selection: Range<usize>) -> Option<Rang
         text.replace_range(line_start..line_end, &remaining);
         return Some(cursor..cursor);
     }
-    let mut continuation = format!("\n{indent}{quote}");
+    let mut continuation = format!("{}{indent}{quote}", newline_at(text, end));
     let mut renumber = None;
     if let Some(number) = captures.get(4) {
         let number: u64 = number.as_str().parse().ok()?;
@@ -1193,6 +1197,21 @@ pub fn opens_with_title(text: &str, title: &str) -> bool {
             .to_lowercase()
     };
     !title.trim().is_empty() && normalize(heading.trim_end_matches('#')) == normalize(title)
+}
+
+/// Se o byte `byte` cai entre o `\r` e o `\n` de um fim de linha CRLF.
+pub fn between_crlf(text: &str, byte: usize) -> bool {
+    let bytes = text.as_bytes();
+    byte > 0 && bytes.get(byte - 1) == Some(&b'\r') && bytes.get(byte) == Some(&b'\n')
+}
+
+/// O fim de linha da linha que contém o byte `byte`; a última, sem quebra, usa o da nota.
+fn newline_at(text: &str, byte: usize) -> &'static str {
+    let crlf = match text[byte..].find('\n') {
+        Some(at) => text[..byte + at].ends_with('\r'),
+        None => text.contains("\r\n"),
+    };
+    if crlf { "\r\n" } else { "\n" }
 }
 
 /// O byte de cada índice de caractere (o fim do texto conta).
@@ -1947,17 +1966,19 @@ pub fn set_block_kind(
     if start > end {
         return None;
     }
-    let (first, last) = touched_lines(text, start, end);
+    let (first, line_end) = touched_lines(text, start, end);
     let front = front_matter_end(text);
     if first < front {
         return None;
     }
+    // O `\r` do fim de linha CRLF fica onde está: só o conteúdo muda.
+    let last = line_end - usize::from(text[first..line_end].ends_with('\r'));
     let blocks = code_blocks(text, front);
     let in_code = blocks
         .iter()
         .any(|&(open, close)| open <= last && close > first);
     if kind == BlockKind::CodeBlock {
-        if let Some((open, close)) = fence_around(text, first, last, &blocks) {
+        if let Some((open, close)) = fence_around(text, first, line_end, &blocks) {
             let block = text[first..last].to_owned();
             let kept = text[..open].chars().count();
             let length = block.chars().count();
@@ -1968,10 +1989,11 @@ pub fn set_block_kind(
             return None;
         }
         let block = text[first..last].to_owned();
-        // "```\n" tem quatro caracteres: o conteúdo começa depois dele.
-        let kept = text[..first].chars().count() + 4;
+        let newline = newline_at(text, first);
+        // O conteúdo começa depois dos três acentos e da quebra.
+        let kept = text[..first].chars().count() + 3 + newline.len();
         let length = block.chars().count();
-        text.replace_range(first..last, &format!("```\n{block}\n```"));
+        text.replace_range(first..last, &format!("```{newline}{block}{newline}```"));
         return Some(kept..kept + length);
     }
     if in_code {
@@ -1980,7 +2002,12 @@ pub fn set_block_kind(
     let mut number = 0;
     let rendered = text[first..last]
         .split('\n')
-        .map(|line| render_line(line, kind, &mut number))
+        .map(|line| {
+            let (content, cr) = line
+                .strip_suffix('\r')
+                .map_or((line, ""), |content| (content, "\r"));
+            format!("{}{cr}", render_line(content, kind, &mut number))
+        })
         .collect::<Vec<_>>()
         .join("\n");
     if rendered == text[first..last] {
@@ -2018,8 +2045,8 @@ pub fn external_link(text: &mut String, selection: Range<usize>) -> Range<usize>
     caret..caret
 }
 
-/// Tira a formatação inline dentro da seleção e a que a envolve logo por fora. Devolve a seleção
-/// do mesmo texto, já sem marcas.
+/// Tira a formatação inline dentro da seleção e a que a envolve logo por fora. Só saem as marcas
+/// que o Markdown reconhece (`inline_delimiters`). Devolve a seleção do mesmo texto, já sem elas.
 pub fn clear_inline_formatting(text: &mut String, selection: Range<usize>) -> Range<usize> {
     let (Some(mut start), Some(mut end)) = (
         char_byte(text, selection.start),
@@ -2030,16 +2057,40 @@ pub fn clear_inline_formatting(text: &mut String, selection: Range<usize>) -> Ra
     if start > end {
         return selection;
     }
-    while let Some((opening, closing)) = outer_pair(text.as_str(), start, end) {
-        text.replace_range(end..end + closing, "");
-        text.replace_range(start - opening..start, "");
-        start -= opening;
-        end -= opening;
+    let pairs = inline_delimiters(text);
+    while let Some((opening, closing)) = pairs.iter().find(|(opening, closing)| {
+        opening.end == start && closing.start == end && !closing.is_empty()
+    }) {
+        start = opening.start;
+        end = closing.end;
     }
-    let cleaned = strip_inner(text.as_str(), start, end);
-    let kept = text[..start].chars().count();
-    let length = cleaned.chars().count();
-    text.replace_range(start..end, &cleaned);
+    let touched = |mark: &Range<usize>| mark.start < end && mark.end > start;
+    let mut cut: Vec<Range<usize>> = pairs
+        .iter()
+        .filter(|(opening, closing)| touched(opening) || touched(closing))
+        .flat_map(|(opening, closing)| [opening.clone(), closing.clone()])
+        .filter(|mark| !mark.is_empty())
+        .collect();
+    cut.sort_by_key(|mark| mark.start);
+    let mut merged: Vec<Range<usize>> = Vec::new();
+    for mark in cut {
+        match merged.last_mut() {
+            Some(last) if mark.start < last.end => last.end = last.end.max(mark.end),
+            _ => merged.push(mark),
+        }
+    }
+    let removed_before = |byte: usize| -> usize {
+        merged
+            .iter()
+            .map(|mark| mark.end.min(byte).saturating_sub(mark.start))
+            .sum()
+    };
+    let (new_start, new_end) = (start - removed_before(start), end - removed_before(end));
+    for mark in merged.iter().rev() {
+        text.replace_range(mark.clone(), "");
+    }
+    let kept = text[..new_start].chars().count();
+    let length = text[new_start..new_end].chars().count();
     kept..kept + length
 }
 
@@ -2198,6 +2249,8 @@ pub fn apply_slash(text: &mut String, query: &SlashQuery, item: SlashItem) -> Op
         .map_or("", |at| text[..at].rsplit('\n').next().unwrap_or(""));
     let previous_has_text = !previous.trim().is_empty();
     let previous_is_quote = previous.trim_start().starts_with('>');
+    // As linhas novas do bloco seguem o fim de linha da nota.
+    let newline = newline_at(text, end);
     let original = text.clone();
     let caret = match item {
         SlashItem::Heading(_)
@@ -2225,12 +2278,16 @@ pub fn apply_slash(text: &mut String, query: &SlashQuery, item: SlashItem) -> Op
             return Some(range.end - 1);
         }
         SlashItem::CodeBlock => {
-            text.replace_range(start..end, &format!("```\n{indent}\n{indent}```"));
-            start + 4 + indent.len()
+            text.replace_range(
+                start..end,
+                &format!("```{newline}{indent}{newline}{indent}```"),
+            );
+            start + 3 + newline.len() + indent.len()
         }
         SlashItem::Table => {
-            let table = crate::tables::blank_table(2, 2)?;
+            let table = crate::tables::blank_table(2, 2)?.replace('\n', newline);
             let (before, after) = crate::tables::block_padding(text, line_start, end);
+            let (before, after) = (before.replace('\n', newline), after.replace('\n', newline));
             text.replace_range(line_start..end, &format!("{before}{table}{after}"));
             // O cursor entra na primeira célula do cabeçalho.
             line_start + before.len() + 2
@@ -2238,14 +2295,14 @@ pub fn apply_slash(text: &mut String, query: &SlashQuery, item: SlashItem) -> Op
         SlashItem::Rule => {
             // `---` na primeira linha abriria um front matter.
             let marker = if line_start == 0 { "***" } else { "---" };
-            let before = if previous_has_text { "\n" } else { "" };
-            let block = format!("{before}{marker}\n");
+            let before = if previous_has_text { newline } else { "" };
+            let block = format!("{before}{marker}{newline}");
             text.replace_range(line_start..end, &block);
             line_start + block.len()
         }
         SlashItem::Callout => {
-            let before = if previous_is_quote { "\n" } else { "" };
-            let block = format!("{before}{indent}> [!note]\n{indent}> ");
+            let before = if previous_is_quote { newline } else { "" };
+            let block = format!("{before}{indent}> [!note]{newline}{indent}> ");
             text.replace_range(line_start..end, &block);
             line_start + block.len()
         }
@@ -2255,9 +2312,11 @@ pub fn apply_slash(text: &mut String, query: &SlashQuery, item: SlashItem) -> Op
 
 /// Fim do front matter YAML (depois da linha `---` de fechamento), ou `0` sem front matter.
 fn front_matter_end(text: &str) -> usize {
-    let Some(body) = text
+    // O BOM de alguns editores do Windows vem antes da primeira linha `---`.
+    let unmarked = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let Some(body) = unmarked
         .strip_prefix("---\n")
-        .or_else(|| text.strip_prefix("---\r\n"))
+        .or_else(|| unmarked.strip_prefix("---\r\n"))
     else {
         return 0;
     };
@@ -2278,10 +2337,12 @@ fn code_blocks(text: &str, from: usize) -> Vec<(usize, usize)> {
     let mut open = None;
     let mut line_start = from;
     for line in text[from..].split_inclusive('\n') {
-        let trimmed = line.trim();
+        let content = line.trim_end_matches(['\r', '\n']).trim_start();
         match open {
-            None if trimmed.starts_with("```") => open = Some(line_start),
-            Some(opening) if trimmed.len() >= 3 && trimmed.bytes().all(|b| b == b'`') => {
+            None => {
+                open = fence_open(content).map(|(mark, length)| (line_start, mark, length));
+            }
+            Some((opening, mark, length)) if fence_close(content, mark, length) => {
                 blocks.push((
                     opening,
                     line_start + line.trim_end_matches(['\r', '\n']).len(),
@@ -2292,7 +2353,7 @@ fn code_blocks(text: &str, from: usize) -> Vec<(usize, usize)> {
         }
         line_start += line.len();
     }
-    if let Some(opening) = open {
+    if let Some((opening, _, _)) = open {
         blocks.push((opening, text.len()));
     }
     blocks
@@ -2313,9 +2374,10 @@ fn fence_around(
     let after = text[last + 1..]
         .find('\n')
         .map_or(text.len(), |index| last + 1 + index);
-    let opens = text[before..first - 1].trim_start().starts_with("```");
-    let closes = text[last + 1..after].trim_end() == "```";
-    (opens && closes && blocks.contains(&(before, after))).then_some((before, after))
+    let after = after - usize::from(text[..after].ends_with('\r'));
+    let (mark, length) = fence_open(text[before..first - 1].trim_start())?;
+    let closes = fence_close(text[last + 1..after].trim_start(), mark, length);
+    (closes && blocks.contains(&(before, after))).then_some((before, after))
 }
 
 /// Partes de uma linha: recuo, prefixo mais externo (o tipo), se há marcador de tarefa e o texto.
@@ -2337,6 +2399,18 @@ fn line_parts(line: &str) -> LineParts<'_> {
         }
         task |= is_task;
         rest = after;
+        // Só a citação envolve outro bloco. Depois do marcador de lista, apenas um título ainda é
+        // prefixo; o que vem depois (`2024.`, `1.` de um título numerado) é texto.
+        match found {
+            BlockKind::Quote => {}
+            BlockKind::Heading(_) => break,
+            _ => {
+                if let Some((_, after)) = heading_prefix(rest) {
+                    rest = after;
+                }
+                break;
+            }
+        }
     }
     LineParts {
         indent: &line[..indent_len],
@@ -2446,51 +2520,9 @@ fn render_line(line: &str, kind: BlockKind, number: &mut usize) -> String {
     }
 }
 
-/// O par que envolve `start..end` logo por fora (bytes): tamanho da abertura antes e do
-/// fechamento depois. A ordem diz qual vence quando mais de um serve.
-fn outer_pair(text: &str, start: usize, end: usize) -> Option<(usize, usize)> {
-    let before = &text[..start];
-    let after = &text[end..];
-    if let Some(at) = mark_open_start(before)
-        && after.starts_with("</mark>")
-    {
-        return Some((start - at, "</mark>".len()));
-    }
-    for color in crate::highlight::NativeColor::ALL {
-        let opening = color.opening();
-        if before.ends_with(opening) && after.starts_with("==") {
-            return Some((opening.len(), 2));
-        }
-    }
-    for pair in ["==", "**", "__", "~~", "`", "$", "*", "_"] {
-        if !(before.ends_with(pair) && after.starts_with(pair)) {
-            continue;
-        }
-        // `_` só delimita fora de palavra: não estraga `nome_de_arquivo`.
-        let inside_word = pair.starts_with('_')
-            && (before[..before.len() - pair.len()]
-                .chars()
-                .next_back()
-                .is_some_and(char::is_alphanumeric)
-                || after[pair.len()..]
-                    .chars()
-                    .next()
-                    .is_some_and(char::is_alphanumeric));
-        if !inside_word {
-            return Some((pair.len(), pair.len()));
-        }
-    }
-    None
-}
-
-/// Onde começa o `<mark ...>` que termina `before` (com atributos ou sem).
-fn mark_open_start(before: &str) -> Option<usize> {
-    let body = before.strip_suffix('>')?;
-    let at = body.rfind("<mark")?;
-    let attributes = &body[at + "<mark".len()..];
-    let plain = attributes.is_empty() || attributes.starts_with(char::is_whitespace);
-    (plain && !attributes.contains(['<', '>'])).then_some(at)
-}
+/// Um par de marcas inline em bytes: a abertura e o fechamento. A tag `<mark>` sem par vem com o
+/// fechamento vazio.
+type Delimiters = (Range<usize>, Range<usize>);
 
 /// Tamanho de uma tag `<mark ...>` ou `</mark>` no começo de `rest`.
 fn mark_tag_len(rest: &str) -> Option<usize> {
@@ -2504,53 +2536,83 @@ fn mark_tag_len(rest: &str) -> Option<usize> {
     (plain && !attributes.contains('<')).then_some("<mark".len() + close + 1)
 }
 
-/// `true` se o caractere no byte `index` tem letra ou dígito dos dois lados.
-fn word_around(text: &str, index: usize) -> bool {
-    text[..index]
-        .chars()
-        .next_back()
-        .is_some_and(char::is_alphanumeric)
-        && text[index + 1..]
-            .chars()
-            .next()
-            .is_some_and(char::is_alphanumeric)
-}
-
-/// O miolo de `start..end` sem as marcas: `**`, `__`, `~~`, `==` (com a cor logo depois), crases,
-/// `$`, `*`, tags `<mark>`, e `_` só fora de palavra.
-fn strip_inner(text: &str, start: usize, end: usize) -> String {
-    let inner = &text[start..end];
-    let mut out = String::with_capacity(inner.len());
-    let mut at = 0;
-    while let Some(character) = inner[at..].chars().next() {
-        let rest = &inner[at..];
-        let skip = if let Some(color) = crate::highlight::NativeColor::ALL
-            .into_iter()
-            .find(|color| rest.starts_with(color.opening()))
-        {
-            color.opening().len()
-        } else if let Some(len) = mark_tag_len(rest) {
-            len
-        } else if ["**", "__", "~~", "=="]
-            .iter()
-            .any(|pair| rest.starts_with(*pair))
-        {
-            2
-        } else if rest.starts_with(['`', '$', '*'])
-            || (character == '_' && !word_around(text, start + at))
-        {
-            1
-        } else {
-            0
+/// As marcas inline que o Markdown reconhece em `text`: negrito, itálico, riscado, código,
+/// destaque, fórmula e `<mark>`. Um `$` de preço, um `*` de conta ou de lista, `***` e marcas
+/// com `\` na frente são texto e não entram.
+fn inline_delimiters(text: &str) -> Vec<Delimiters> {
+    let mut pairs = Vec::new();
+    let mut tags: Vec<Range<usize>> = Vec::new();
+    let around = |range: &Range<usize>, size: usize| {
+        (range.start..range.start + size, range.end - size..range.end)
+    };
+    for (event, range) in Parser::new_ext(
+        text,
+        Options::ENABLE_STRIKETHROUGH
+            | Options::ENABLE_TABLES
+            | Options::ENABLE_TASKLISTS
+            | Options::ENABLE_MATH,
+    )
+    .into_offset_iter()
+    {
+        let run = |mark: u8| {
+            text[range.clone()]
+                .bytes()
+                .take_while(|byte| *byte == mark)
+                .count()
         };
-        if skip == 0 {
-            out.push(character);
-            at += character.len_utf8();
-        } else {
-            at += skip;
+        match event {
+            Event::Start(Tag::Strong) => pairs.push(around(&range, 2)),
+            Event::Start(Tag::Emphasis) => pairs.push(around(&range, 1)),
+            Event::Start(Tag::Strikethrough) => {
+                let size = run(b'~');
+                pairs.push(around(&range, size));
+            }
+            Event::Code(_) => {
+                let size = run(b'`');
+                pairs.push(around(&range, size));
+            }
+            Event::InlineHtml(_) | Event::Html(_) => {
+                for (at, _) in text[range.clone()].match_indices('<') {
+                    let at = range.start + at;
+                    if let Some(length) = mark_tag_len(&text[at..]) {
+                        tags.push(at..at + length);
+                    }
+                }
+            }
+            _ => {}
         }
     }
-    out
+    let mut open: Vec<Range<usize>> = Vec::new();
+    for tag in tags {
+        if !text[tag.clone()].starts_with("</") {
+            open.push(tag);
+        } else if let Some(opening) = open.pop() {
+            pairs.push((opening, tag));
+        } else {
+            pairs.push((tag.clone(), tag.end..tag.end));
+        }
+    }
+    pairs.extend(open.into_iter().map(|tag| (tag.clone(), tag.end..tag.end)));
+    let parsed = Markdown::parse(text);
+    for range in &parsed.highlights {
+        let color = crate::highlight::NativeColor::prefix(&text[range.start + 2..range.end - 2])
+            .map_or(0, |(_, size)| size);
+        pairs.push((
+            range.start..range.start + 2 + color,
+            range.end - 2..range.end,
+        ));
+    }
+    for math in &parsed.maths {
+        let size = if text[math.range.clone()].starts_with("$$") {
+            2
+        } else {
+            1
+        };
+        pairs.push(around(&math.range, size));
+    }
+    let front = front_matter_end(text);
+    pairs.retain(|(opening, _)| opening.start >= front);
+    pairs
 }
 
 /// `true` se a seleção está envolvida por `opening`/`closing` do mesmo jeito que `wrap` usa para
@@ -3746,5 +3808,130 @@ mod paleta_de_estilos {
             }
         }
         assert_eq!(refeito, esperado);
+    }
+}
+
+#[cfg(test)]
+mod revisao_b {
+    use super::*;
+
+    fn slash(source: &str, cursor: usize, item: SlashItem) -> (String, usize) {
+        let mut text = source.to_owned();
+        let query = slash_query(&text, cursor).expect("há barra");
+        let caret = apply_slash(&mut text, &query, item).expect("o bloco aplica");
+        (text, caret)
+    }
+
+    fn set(source: &str, selection: Range<usize>, kind: BlockKind) -> String {
+        let mut text = source.to_owned();
+        set_block_kind(&mut text, selection, kind);
+        text
+    }
+
+    fn clear(source: &str) -> String {
+        let mut text = source.to_owned();
+        clear_inline_formatting(&mut text, 0..source.chars().count());
+        text
+    }
+
+    #[test]
+    fn b3_barra_em_nota_crlf_nao_deixa_o_x_nem_come_o_r() {
+        for (item, expected, caret) in [
+            (SlashItem::Heading(1), "# \r\nresto\r\n", 2),
+            (SlashItem::Bullet, "- \r\nresto\r\n", 2),
+            (SlashItem::Task, "- [ ] \r\nresto\r\n", 6),
+            (SlashItem::Quote, "> \r\nresto\r\n", 2),
+            (SlashItem::CodeBlock, "```\r\n\r\n```\r\nresto\r\n", 5),
+            (SlashItem::Callout, "> [!note]\r\n> \r\nresto\r\n", 13),
+        ] {
+            assert_eq!(
+                slash("/\r\nresto\r\n", 1, item),
+                (expected.to_owned(), caret),
+                "{item:?}"
+            );
+        }
+        let (table, _) = slash("/\r\n", 1, SlashItem::Table);
+        assert_eq!(table.matches('\n').count(), table.matches("\r\n").count());
+    }
+
+    #[test]
+    fn b3_transformar_em_nota_crlf_guarda_os_fins_de_linha() {
+        assert_eq!(
+            set("a\r\nb\r\nc", 0..4, BlockKind::Bullet),
+            "- a\r\n- b\r\nc"
+        );
+        let fenced = set("x\r\ny\r\nz", 3..3, BlockKind::CodeBlock);
+        assert_eq!(fenced, "x\r\n```\r\ny\r\n```\r\nz");
+        assert_eq!(set(&fenced, 8..8, BlockKind::CodeBlock), "x\r\ny\r\nz");
+    }
+
+    #[test]
+    fn b4_limpar_formatacao_so_tira_marcas_que_o_markdown_reconhece() {
+        for text in [
+            "Custa R$ 50",
+            "Custa R$ 50 e R$ 60",
+            "2 * 3 = 6 e 4 * 5",
+            "* item\n* outro",
+            "a\n\n***\n\nb",
+            "\\*a\\* e \\`b\\`",
+            "um ` só",
+            "```\n**x** $y$\n```",
+        ] {
+            assert_eq!(clear(text), text);
+        }
+        assert_eq!(clear("**a** $x$"), "a x");
+        assert_eq!(clear("R$ 50 e **b**"), "R$ 50 e b");
+        assert_eq!(clear("* *item* com `c` e $$d$$"), "* item com c e d");
+    }
+
+    #[test]
+    fn b5_transformar_em_nao_come_numero_do_texto() {
+        assert_eq!(
+            set("## 1. Introdução", 0..0, BlockKind::Heading(3)),
+            "### 1. Introdução"
+        );
+        assert_eq!(
+            set("- 2024. Um bom ano", 0..0, BlockKind::Task),
+            "- [ ] 2024. Um bom ano"
+        );
+        assert_eq!(set("> - x", 0..0, BlockKind::Paragraph), "x");
+        assert_eq!(set("- ## x", 0..0, BlockKind::Paragraph), "x");
+    }
+
+    #[test]
+    fn b6_cerca_de_til_e_de_quatro_crases_protege_o_codigo() {
+        for source in ["~~~\n# a\n~~~", "````\n```\n````", "~~~~\n~~~\n# a\n~~~~"] {
+            let at = source.find('\n').unwrap() + 1;
+            assert_eq!(block_kind_at(source, at), BlockKind::CodeBlock, "{source}");
+            assert_eq!(set(source, at..at, BlockKind::Bullet), source);
+        }
+        assert_eq!(slash_query("~~~\n/\n~~~", 5), None);
+        assert_eq!(set("~~~\na\n~~~", 4..5, BlockKind::CodeBlock), "a");
+    }
+
+    #[test]
+    fn b8_front_matter_depois_do_bom() {
+        let note = "\u{feff}---\ntitle: x\n---\n# a";
+        assert_eq!(block_kind_at(note, 6), BlockKind::Paragraph);
+        assert_eq!(set(note, 6..6, BlockKind::Bullet), note);
+    }
+
+    #[test]
+    fn b10_enter_em_lista_crlf_usa_crlf() {
+        for (source, at, expected, cursor) in [
+            ("- a\r\n- b", 3, "- a\r\n- \r\n- b", 7),
+            // Com o cursor entre o `\r` e o `\n`, vale o antes do `\r`.
+            ("- a\r\n- b", 4, "- a\r\n- \r\n- b", 7),
+            ("1. a\r\n2. b", 4, "1. a\r\n2. \r\n3. b", 9),
+            ("x\r\n- a", 6, "x\r\n- a\r\n- ", 10),
+        ] {
+            let mut text = source.to_owned();
+            assert_eq!(
+                markdown_enter(&mut text, at..at),
+                Some(cursor..cursor),
+                "{source:?}"
+            );
+            assert_eq!(text, expected);
+        }
     }
 }
