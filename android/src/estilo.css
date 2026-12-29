@@ -266,6 +266,10 @@ button:active { background: var(--pressionado); }
   overscroll-behavior-x: contain;
   scrollbar-width: none;
   touch-action: pan-x;
+  /* O botão que não coube some aos poucos (mostra que a faixa rola), sem parecer cortado. */
+  padding-right: 28px;
+  -webkit-mask-image: linear-gradient(90deg, #000 calc(100% - 32px), transparent);
+  mask-image: linear-gradient(90deg, #000 calc(100% - 32px), transparent);
 }
 .faixa::-webkit-scrollbar { display: none; }
 .barra button {
@@ -288,7 +292,8 @@ button:active { background: var(--pressionado); }
 .letras.mono { font-family: ui-monospace, "Roboto Mono", monospace; font-size: 14px; letter-spacing: -0.5px; }
 .letras .marcado { padding: 1px 5px; border-radius: 4px; background: var(--marca-fundo); }
 .painel {
-  height: min(46dvh, 380px);
+  /* Alto o bastante para os sete pares do "+" aparecerem de uma vez num celular comum. */
+  height: min(56dvh, 448px);
   overflow-y: auto;
   overscroll-behavior: contain;
   padding: 4px 10px 12px;
@@ -461,7 +466,7 @@ button:active { background: var(--pressionado); }
   --cor: #2b66d9;
   margin: 0.8em 0;
   border-left: 4px solid var(--cor);
-  border-radius: 10px;
+  border-radius: 0 10px 10px 0;
   background: color-mix(in srgb, var(--cor) 11%, var(--superficie));
   overflow: hidden;
 }
