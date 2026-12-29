@@ -535,6 +535,7 @@ impl<R: Remoto> Sincronizador<R> {
                             .filter(|m| m.apagado)
                             .map(|m| m.versao),
                         esperado: l.hash,
+                        sem_copia: false,
                     });
                 }
                 Acao::GravarConflito {
@@ -702,22 +703,26 @@ impl<R: Remoto> Sincronizador<R> {
                 g(n, &intencao);
             }
             let resultado = match &intencao {
-                Intencao::ApagarLocal { caminho, .. } if sem_copia.contains(caminho) => {
-                    Err(ErroSync::Io(format!(
-                        "{caminho}: sem a cópia de conflito, não vai para a lixeira"
-                    )))
-                }
+                Intencao::ApagarLocal {
+                    caminho,
+                    sem_copia: marcada,
+                    ..
+                } if *marcada || sem_copia.contains(caminho) => Err(ErroSync::Io(format!(
+                    "{caminho}: sem a cópia de conflito, não vai para a lixeira"
+                ))),
                 _ => self.executar(chave, &intencao),
             };
             match resultado {
                 Ok(()) => {}
                 Err(ErroSync::Io(m)) => {
-                    if let Intencao::GravarConflito { caminho, .. } = &intencao {
-                        sem_copia.insert(caminho.clone());
-                    }
                     // Falha de disco: não trava os outros nem repete para sempre.
                     self.recusar(format!("falha de disco: {m}"));
-                    self.estado.concluir(chave, None, None)?;
+                    if let Intencao::GravarConflito { caminho, .. } = &intencao {
+                        sem_copia.insert(caminho.clone());
+                        self.estado.concluir_sem_copia(chave, caminho)?;
+                    } else {
+                        self.estado.concluir(chave, None, None)?;
+                    }
                 }
                 Err(e) => return Err(e),
             }
@@ -766,6 +771,7 @@ impl<R: Remoto> Sincronizador<R> {
                 caminho,
                 rv,
                 esperado,
+                sem_copia: _,
             } => self.exec_apagar(chave, id, caminho, rv, esperado),
             Intencao::GravarConflito {
                 caminho,

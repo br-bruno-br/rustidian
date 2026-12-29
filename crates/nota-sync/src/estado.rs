@@ -89,6 +89,10 @@ pub enum Intencao {
         /// Versão remota que a lápide incorpora (`None`: não veio do servidor).
         rv: Option<u64>,
         esperado: Hash,
+        /// A cópia de conflito deste arquivo não foi gravada: ele não vai para a lixeira.
+        /// (Só é escrito quando vale; uma versão antiga ignora o campo.)
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        sem_copia: bool,
     },
     GravarConflito {
         caminho: String,
@@ -354,6 +358,35 @@ impl Estado {
             d.remove(chave).map_err(est)?;
         }
         Self::aplicar(&w, base, remoto)?;
+        w.commit().map_err(est)
+    }
+
+    /// Termina uma `GravarConflito` que falhou e, na mesma transação, marca no diário as
+    /// `ApagarLocal` pendentes do mesmo caminho: nem depois de uma queda o arquivo sai do lugar.
+    pub fn concluir_sem_copia(&self, chave: u64, caminho: &str) -> Result<(), ErroSync> {
+        let w = self.db.begin_write().map_err(est)?;
+        {
+            let mut d = w.open_table(DIARIO).map_err(est)?;
+            d.remove(chave).map_err(est)?;
+            let mut marcadas = Vec::new();
+            for linha in d.iter().map_err(est)? {
+                let (k, v) = linha.map_err(est)?;
+                let mut intencao: Intencao = ler_json(v.value())?;
+                if let Intencao::ApagarLocal {
+                    caminho: c,
+                    sem_copia,
+                    ..
+                } = &mut intencao
+                    && c == caminho
+                {
+                    *sem_copia = true;
+                    marcadas.push((k.value(), intencao));
+                }
+            }
+            for (k, intencao) in marcadas {
+                d.insert(k, json(&intencao)?.as_slice()).map_err(est)?;
+            }
+        }
         w.commit().map_err(est)
     }
 

@@ -894,3 +894,59 @@ fn blob_recusado_de_vez_nao_e_baixado_de_novo() {
     assert_eq!(*baixados.lock().unwrap(), 3);
     assert_eq!(b.ler("x.md").as_deref(), Some("agora sim"));
 }
+
+/// A1: a cópia de conflito falha e o processo cai antes de recusar a ida para a lixeira: ao
+/// voltar, o arquivo continua no lugar (o diário lembra que não há cópia).
+#[test]
+fn queda_depois_da_copia_que_falhou_nao_leva_o_arquivo_para_a_lixeira() {
+    let m = Mundo::novo();
+    let cofre_b = tempfile::tempdir().unwrap();
+    let estado = tempfile::tempdir().unwrap();
+    std::fs::write(cofre_b.path().join("a.md"), "unico").unwrap();
+    // Um arquivo no lugar da pasta da cópia: gravá-la falha.
+    std::fs::write(cofre_b.path().join("b.md"), "outro").unwrap();
+    let banco = estado.path().join("sync.redb");
+    nota_sync::estado::Estado::abrir(&banco)
+        .unwrap()
+        .gravar_plano(&[
+            Intencao::GravarConflito {
+                caminho: "a.md".into(),
+                nome: "b.md/a (conflito pc 2026-11-15 0800).md".into(),
+                esperado: cofre::hash_de(b"unico"),
+            },
+            Intencao::ApagarLocal {
+                id: m.chave.id_de("a.md").unwrap().0,
+                caminho: "a.md".into(),
+                rv: None,
+                esperado: cofre::hash_de(b"unico"),
+                sem_copia: false,
+            },
+        ])
+        .unwrap();
+    let abrir = || {
+        Sincronizador::novo(
+            Opcoes {
+                cofre: cofre_b.path().to_path_buf(),
+                estado: banco.clone(),
+                aparelho: "celular".into(),
+            },
+            clone_chave(&m.chave),
+            m.central.outro_aparelho(),
+        )
+        .unwrap()
+    };
+    let mut sinc = abrir();
+    sinc.injetar_queda(0, true);
+    assert!(matches!(sinc.ciclo(), Err(ErroSync::Interrompido)));
+    drop(sinc);
+    let r = abrir().ciclo().unwrap();
+    assert!(
+        r.recusados.iter().any(|x| x.contains("sem a cópia")),
+        "{r:?}"
+    );
+    assert_eq!(r.apagados_local, 0);
+    assert_eq!(
+        std::fs::read_to_string(cofre_b.path().join("a.md")).unwrap(),
+        "unico"
+    );
+}
