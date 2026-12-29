@@ -2153,9 +2153,10 @@ impl NotesApp {
             return false;
         }
         if let (Some(vault), Some(tab)) = (&mut self.vault, self.tabs.get_mut(index)) {
+            let before = vault.revision();
             match vault.save(&mut tab.document) {
                 Ok(()) => {
-                    self.saved(index);
+                    self.saved(index, Some(before));
                     return true;
                 }
                 Err(error) => {
@@ -2223,8 +2224,9 @@ impl NotesApp {
                 }) {
                     match (done.result, &mut self.vault) {
                         (Ok(()), Some(vault)) => {
+                            let before = vault.revision();
                             vault.commit_save(&mut self.card_tabs[index].document, done.save.text);
-                            self.card_saved(index);
+                            self.card_saved(index, Some(before));
                         }
                         (Ok(()), None) => {}
                         (Err(error), _) => {
@@ -2237,8 +2239,9 @@ impl NotesApp {
             };
             match (done.result, &mut self.vault) {
                 (Ok(()), Some(vault)) => {
+                    let before = vault.revision();
                     vault.commit_save(&mut self.tabs[index].document, done.save.text);
-                    self.saved(index);
+                    self.saved(index, Some(before));
                 }
                 (Ok(()), None) => {}
                 (Err(error), _) => {
@@ -2251,8 +2254,9 @@ impl NotesApp {
         }
     }
 
-    /// What follows a note's bytes reaching the disk.
-    fn saved(&mut self, index: usize) {
+    /// What follows a note's bytes reaching the disk. `before` é a revisão do cofre antes de
+    /// indexar o gravado; `None` quando mais coisas podem ter mudado junto.
+    fn saved(&mut self, index: usize, before: Option<u64>) {
         let tab = &mut self.tabs[index];
         self.status = format!(
             "{} salvo",
@@ -2263,8 +2267,9 @@ impl NotesApp {
             tab.edited_at = None;
         }
         tab.autosave_failed = false;
+        let path = tab.document.path.clone();
         self.refresh_clean_copies(index);
-        self.after_note_saved();
+        self.after_note_saved_in(before.map(|before| (path.as_path(), before)));
     }
 
     /// Depois de gravar, as outras abas LIMPAS da mesma nota passam a mostrar o que foi gravado.
@@ -2310,8 +2315,14 @@ impl NotesApp {
         self.dialog.is_some() || self.pending.is_some() || self.recovery_manager.active()
     }
 
-    /// What follows any note's bytes reaching the disk (a tab's or a canvas card's).
+    /// What follows bytes reaching the disk when more than one known note may have changed.
     fn after_note_saved(&mut self) {
+        self.after_note_saved_in(None);
+    }
+
+    /// What follows any note's bytes reaching the disk (a tab's or a canvas card's). `note` é a
+    /// nota gravada e a revisão do cofre antes dela.
+    fn after_note_saved_in(&mut self, note: Option<(&Path, u64)>) {
         // Um diálogo aberto (o do histórico, o aviso de restaurar, os de nome e de pasta) mostra o
         // erro da própria ação: o salvamento de outra nota não pode apagá-lo.
         // O aviso de um texto de desenho que não gravou também fica (o Ctrl+S salva logo depois).
@@ -2323,7 +2334,10 @@ impl NotesApp {
             self.files = rustidian::search::FileMatcher::from_vault(vault);
         }
         self.search_cache.invalidate();
-        self.graph.invalidate();
+        match (&self.vault, note) {
+            (Some(vault), Some((path, before))) => self.graph.note_saved(vault, path, before),
+            _ => self.graph.invalidate(),
+        }
         self.sync.notify_saved();
     }
 
@@ -2352,7 +2366,7 @@ impl NotesApp {
     }
 
     /// What follows a canvas card's note reaching the disk.
-    fn card_saved(&mut self, index: usize) {
+    fn card_saved(&mut self, index: usize, before: Option<u64>) {
         let tab = &mut self.card_tabs[index];
         self.status = format!(
             "{} salvo",
@@ -2362,7 +2376,8 @@ impl NotesApp {
             tab.edited_at = None;
         }
         tab.autosave_failed = false;
-        self.after_note_saved();
+        let path = tab.document.path.clone();
+        self.after_note_saved_in(before.map(|before| (path.as_path(), before)));
     }
 
     /// Saves every note a canvas card edited and nobody saved yet, now.
@@ -2371,12 +2386,13 @@ impl NotesApp {
             if !self.card_tabs[index].document.dirty() {
                 continue;
             }
+            let before = self.vault.as_ref().map(Vault::revision);
             let saved = match (&mut self.vault, self.card_tabs.get_mut(index)) {
                 (Some(vault), Some(tab)) => vault.save(&mut tab.document),
                 _ => continue,
             };
             match saved {
-                Ok(()) => self.card_saved(index),
+                Ok(()) => self.card_saved(index, before),
                 Err(error) => {
                     self.card_tabs[index].autosave_failed = true;
                     self.error = Some(error);

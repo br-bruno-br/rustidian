@@ -92,6 +92,23 @@ pub struct View {
     pub orphans: Vec<usize>,
 }
 
+/// O que o grafo lê do texto de uma nota: com o mesmo valor antes e depois de uma gravação, nós,
+/// ligações e filtros não mudam (o caminho e os anexos ficam por conta de quem compara).
+#[derive(Debug, PartialEq, Eq)]
+pub struct NoteShape {
+    links: Vec<String>,
+    tags: Vec<String>,
+    facets: NoteFacets,
+}
+
+pub fn note_shape(note: &Note) -> NoteShape {
+    NoteShape {
+        links: links(&note.text),
+        tags: note.tags.clone(),
+        facets: graph_filters::read(&note.path, &note.text),
+    }
+}
+
 // The tag namespace cannot collide with a real file that has the same path text.
 type Key = (bool, PathBuf);
 

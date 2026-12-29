@@ -240,7 +240,7 @@ impl NotesApp {
                     return;
                 }
                 self.tabs[index].replace(document);
-                self.saved(index);
+                self.saved(index, None);
                 texto::STATUS_MINHA.to_owned()
             }
             Choice::KeepBoth => {
