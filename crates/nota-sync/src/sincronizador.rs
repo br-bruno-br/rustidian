@@ -93,6 +93,9 @@ pub struct Relatorio {
     pub lapides: usize,
     /// O que foi recusado ou deixado para depois, e por quê (sem conteúdo de nota).
     pub recusados: Vec<String>,
+    /// Caminhos (relativos ao cofre, com `/`, como estão no disco) que o ciclo gravou, copiou
+    /// ou levou para a lixeira.
+    pub alterados: Vec<String>,
 }
 
 /// Função chamada logo antes de cada efeito (número da execução, intenção). Só para testes.
@@ -919,6 +922,7 @@ impl<R: Remoto> Sincronizador<R> {
         }
         let alvo = self.real(&caminho);
         cofre::escrever_atomico(&self.opcoes.cofre, &alvo, &bytes).map_err(io)?;
+        self.rel.alterados.push(alvo);
         self.rel.baixados += 1;
         self.concluir(chave, Some(&entrada), None)
     }
@@ -941,7 +945,8 @@ impl<R: Remoto> Sincronizador<R> {
                 return self.concluir(chave, None, None);
             }
         };
-        cofre::gravar_unico(&self.opcoes.cofre, &nome, &bytes).map_err(io)?;
+        let gravado = cofre::gravar_unico(&self.opcoes.cofre, &nome, &bytes).map_err(io)?;
+        self.rel.alterados.push(gravado);
         self.rel.conflitos += 1;
         // O id fica registrado sem conteúdo sob este caminho: o arquivo, com outro nome,
         // entra no próximo ciclo como arquivo novo e vai para o servidor com id próprio.
@@ -980,6 +985,7 @@ impl<R: Remoto> Sincronizador<R> {
         let real = self.real(&caminho);
         cofre::mover_para_lixeira(&self.opcoes.cofre, &real, &self.carimbo_lixeira())
             .map_err(io)?;
+        self.rel.alterados.push(real);
         self.rel.apagados_local += 1;
         self.concluir(chave, entrada.as_ref(), None)
     }
@@ -995,11 +1001,12 @@ impl<R: Remoto> Sincronizador<R> {
 
     /// Grava `bytes`, o que está em `caminho`, como a cópia de conflito `nome`.
     fn gravar_conflito(&mut self, caminho: &str, nome: &str, bytes: &[u8]) -> Result<(), ErroSync> {
-        cofre::gravar_unico(&self.opcoes.cofre, nome, bytes).map_err(|e| {
+        let gravado = cofre::gravar_unico(&self.opcoes.cofre, nome, bytes).map_err(|e| {
             ErroSync::Io(format!(
                 "{caminho}: a cópia de conflito não foi gravada, o arquivo fica como está ({e})"
             ))
         })?;
+        self.rel.alterados.push(gravado);
         self.rel.conflitos += 1;
         Ok(())
     }

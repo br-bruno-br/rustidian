@@ -791,3 +791,32 @@ fn edicao_que_a_memoria_nao_viu_vira_conflito_quando_o_servidor_manda_outra() {
         b.vivos()
     );
 }
+
+/// A12: o relatório lista o que o ciclo gravou, copiou ou tirou do lugar, e só isso.
+#[test]
+fn relatorio_lista_os_caminhos_que_o_ciclo_mexeu() {
+    let m = Mundo::novo();
+    let mut a = m.aparelho("pc");
+    let mut b = m.aparelho("celular");
+    a.escrever("p/fica.md", "fica");
+    a.escrever("p/muda.md", "um");
+    a.escrever("sai.md", "sai");
+    estabilizar(&mut [&mut a, &mut b]);
+    a.escrever("p/muda.md", "dois");
+    a.escrever("novo.md", "novo");
+    a.apagar("sai.md");
+    // Quem envia não mexe no próprio disco.
+    assert!(a.ciclo().unwrap().alterados.is_empty());
+    b.escrever("p/muda.md", "do celular");
+    let mut alterados = b.ciclo().unwrap().alterados;
+    alterados.sort();
+    let copia = b.conflitos().remove(0);
+    let mut esperado = vec![
+        "novo.md".to_owned(),
+        copia,
+        "p/muda.md".to_owned(),
+        "sai.md".to_owned(),
+    ];
+    esperado.sort();
+    assert_eq!(alterados, esperado);
+}

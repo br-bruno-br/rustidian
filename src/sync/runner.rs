@@ -6,14 +6,13 @@
 //! While a cycle runs, the editor's writes wait on the `SaveGate` only during the cycle's disk
 //! work (see `gate`).
 
-use std::collections::hash_map::DefaultHasher;
-use std::hash::{Hash, Hasher};
+use std::collections::{BTreeSet, HashMap};
 use std::panic::AssertUnwindSafe;
 use std::path::Path;
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use nota_cripto::ChaveCofre;
 use nota_sync::remoto::{ErroRemoto, Remoto};
@@ -53,9 +52,16 @@ enum Command {
     Stop,
 }
 
+/// Above this many paths not yet taken by the window, it re-reads the whole vault instead.
+const MOST_PATHS: usize = 256;
+
+/// The paths cycles changed that the window has not taken yet; `None`: too many to list.
+type Changes = Option<BTreeSet<String>>;
+
 struct Shared {
     status: Mutex<SyncStatus>,
     changed: Condvar,
+    paths: Mutex<Changes>,
 }
 
 impl Shared {
@@ -67,6 +73,20 @@ impl Shared {
         change(&mut self.lock());
         self.changed.notify_all();
         wake();
+    }
+
+    fn paths(&self) -> MutexGuard<'_, Changes> {
+        self.paths.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn add_paths(&self, more: BTreeSet<String>) {
+        let mut paths = self.paths();
+        if let Some(set) = paths.as_mut() {
+            set.extend(more);
+            if set.len() > MOST_PATHS {
+                *paths = None;
+            }
+        }
     }
 }
 
@@ -93,6 +113,7 @@ impl SyncRunner {
         let shared = Arc::new(Shared {
             status: Mutex::new(SyncStatus::default()),
             changed: Condvar::new(),
+            paths: Mutex::new(Some(BTreeSet::new())),
         });
         let worker_shared = Arc::clone(&shared);
         let thread = std::thread::Builder::new()
@@ -128,6 +149,13 @@ impl SyncRunner {
 
     pub fn status(&self) -> SyncStatus {
         self.shared.lock().clone()
+    }
+
+    /// The vault paths (relative, `/`) that changed during cycles since the last call, to be
+    /// re-read; `None` when there were too many and the whole vault has to be.
+    pub fn take_changes(&self) -> Option<Vec<String>> {
+        let taken = self.shared.paths().replace(BTreeSet::new());
+        taken.map(|set| set.into_iter().collect())
     }
 
     /// Runs a cycle now (the "Sync now" button).
@@ -210,9 +238,13 @@ fn run<R: Remoto>(
     loop {
         let due = debounce.map_or(next_periodic, |(at, _)| at.min(next_periodic));
         let mut allow_mass = false;
+        let mut sync_now = false;
         let run_now = match commands.recv_timeout(due.saturating_duration_since(Instant::now())) {
             Ok(Command::Stop) | Err(RecvTimeoutError::Disconnected) => return,
-            Ok(Command::SyncNow) => true,
+            Ok(Command::SyncNow) => {
+                sync_now = true;
+                true
+            }
             Ok(Command::AllowMassDeletionOnce) => {
                 allow_mass = true;
                 true
@@ -229,6 +261,10 @@ fn run<R: Remoto>(
         };
         if !run_now {
             continue;
+        }
+        // "Sync now" also re-reads every file.
+        if sync_now {
+            sync.conferir_tudo();
         }
         let crashed = cycle(&mut sync, &vault, shared, wake, allow_mass);
         next_periodic = Instant::now() + timing.interval;
@@ -255,7 +291,21 @@ fn cycle<R: Remoto>(
     sync.remoto().leave();
     sync.permitir_exclusao_em_massa(false);
     let after = scan_vault(vault);
-    let vault_changed = after.fingerprint != before.fingerprint;
+    // What differs on disk (also after a cycle that failed half way) plus what the engine
+    // says it wrote (a change that keeps size and time).
+    let mut changed = changed_paths(&before.files, &after.files);
+    if let Ok(Ok(report)) = &result {
+        changed.extend(
+            report
+                .alterados
+                .iter()
+                .filter(|path| !is_hidden(path))
+                .cloned(),
+        );
+    }
+    let vault_changed = !changed.is_empty();
+    // Before the status says so: who sees the new number finds the paths.
+    shared.add_paths(changed);
     let now = chrono::Local::now().naive_local();
     let crashed = result.is_err();
     shared.update(wake, |s| {
@@ -306,17 +356,38 @@ fn cycle<R: Remoto>(
     crashed
 }
 
-/// What a cheap walk of the vault finds: the conflict copies and a fingerprint of the files
-/// (names, sizes, modification times; nothing is read), to tell whether a cycle changed them.
+/// Size and modification time of each file (nothing is read).
+type Files = HashMap<String, (u64, Option<SystemTime>)>;
+
+/// What a cheap walk of the vault finds: the conflict copies and the files, to tell which of
+/// them a cycle changed.
 struct Scan {
     conflicts: Vec<String>,
-    fingerprint: u64,
+    files: Files,
+}
+
+/// The paths that are not the same file in both walks: new, gone or changed.
+fn changed_paths(before: &Files, after: &Files) -> BTreeSet<String> {
+    let differs = |a: &Files, b: &Files| {
+        a.iter()
+            .filter(|(path, stamp)| b.get(*path) != Some(*stamp))
+            .map(|(path, _)| path.clone())
+            .collect::<Vec<_>>()
+    };
+    let mut changed: BTreeSet<String> = differs(before, after).into_iter().collect();
+    changed.extend(differs(after, before));
+    changed
+}
+
+/// Inside a dot folder, or a dot file: the walk does not see it.
+fn is_hidden(path: &str) -> bool {
+    path.split('/').any(|part| part.starts_with('.'))
 }
 
 fn scan_vault(root: &Path) -> Scan {
     let mut scan = Scan {
         conflicts: Vec::new(),
-        fingerprint: 0,
+        files: Files::new(),
     };
     walk(root, "", &mut scan);
     scan.conflicts.sort();
@@ -354,13 +425,10 @@ fn walk(root: &Path, relative: &str, scan: &mut Scan) {
             if is_conflict_copy(&name) {
                 scan.conflicts.push(path.clone());
             }
-            let mut hasher = DefaultHasher::new();
-            path.hash(&mut hasher);
-            if let Ok(metadata) = entry.metadata() {
-                metadata.len().hash(&mut hasher);
-                metadata.modified().ok().hash(&mut hasher);
-            }
-            scan.fingerprint = scan.fingerprint.wrapping_add(hasher.finish());
+            let stamp = entry
+                .metadata()
+                .map_or((0, None), |m| (m.len(), m.modified().ok()));
+            scan.files.insert(path, stamp);
         }
     }
 }
@@ -448,7 +516,34 @@ mod tests {
         std::fs::write(dir.path().join("plain.md"), "1").unwrap();
         let first = scan_vault(dir.path());
         assert_eq!(first.conflicts, ["a/b/x (conflito pc 2026-11-15 0905).md"]);
+        assert!(changed_paths(&first.files, &scan_vault(dir.path()).files).is_empty());
         std::fs::write(dir.path().join("plain.md"), "12").unwrap();
-        assert_ne!(scan_vault(dir.path()).fingerprint, first.fingerprint);
+        std::fs::write(dir.path().join("a/new.md"), "1").unwrap();
+        std::fs::remove_file(dir.path().join("a/b/x (conflito pc 2026-11-15 0905).md")).unwrap();
+        let changed = changed_paths(&first.files, &scan_vault(dir.path()).files);
+        assert_eq!(
+            changed.into_iter().collect::<Vec<_>>(),
+            [
+                "a/b/x (conflito pc 2026-11-15 0905).md",
+                "a/new.md",
+                "plain.md"
+            ]
+        );
+        assert!(is_hidden(".obsidian/app.json") && is_hidden("a/.b.md") && !is_hidden("a/b.md"));
+    }
+
+    #[test]
+    fn too_many_paths_become_a_full_reread() {
+        let shared = Shared {
+            status: Mutex::new(SyncStatus::default()),
+            changed: Condvar::new(),
+            paths: Mutex::new(Some(BTreeSet::new())),
+        };
+        shared.add_paths((0..MOST_PATHS).map(|i| format!("{i}.md")).collect());
+        assert!(shared.paths().is_some());
+        shared.add_paths(["one more.md".to_owned()].into());
+        assert!(shared.paths().is_none());
+        shared.add_paths(["later.md".to_owned()].into());
+        assert!(shared.paths().is_none());
     }
 }
