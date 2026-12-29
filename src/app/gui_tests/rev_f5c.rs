@@ -276,3 +276,44 @@ fn c12_renomear_so_rele_as_abas_que_mudaram() {
     assert_ne!(novo.0, home.0);
     assert!(lida(&session, "Terceira.md").1.contains("De volta"));
 }
+
+#[test]
+fn c14_a_barra_de_status_so_conta_quando_o_texto_ou_a_selecao_mudam() {
+    let mut session = Session::open();
+    session.open_note("Alpha");
+    session.command("Source editing");
+    session.settle();
+    let antes = session.app().memos.count_runs();
+    for _ in 0..10 {
+        session.harness.step();
+    }
+    assert_eq!(session.app().memos.count_runs(), antes, "parado não conta");
+    let contado = |text: &str| {
+        format!(
+            "{}   {}",
+            rustidian::i18n::contagem(
+                crate::word_goal::contar_palavras(text),
+                "palavra",
+                "palavras"
+            ),
+            rustidian::i18n::contagem(text.chars().count(), "caractere", "caracteres")
+        )
+    };
+    assert!(session.has_label(&contado(&session.active_text())));
+
+    session.app_mut().focus_editor();
+    session.settle();
+    session.key(CTRL, egui::Key::A);
+    let trecho = session.active_text();
+    assert!(session.has_label(&rustidian::i18n::selecionados(
+        crate::word_goal::contar_palavras(&trecho),
+        trecho.chars().count(),
+    )));
+    session.type_text("uma duas");
+    assert!(session.has_label(&contado("uma duas")));
+    let depois = session.app().memos.count_runs();
+    assert!(
+        depois[0] > antes[0] && depois[1] > antes[1],
+        "{antes:?} {depois:?}"
+    );
+}

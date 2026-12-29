@@ -10331,21 +10331,14 @@ impl NotesApp {
                             .filter(|tab| tab.is_drawing_tab())
                             .and_then(|tab| self.desenhos.textos(tab.id()));
                         let contado = textos.as_deref().unwrap_or(&document.text);
+                        // Marcas de Markdown sozinhas ("-", "#", "[ ]") não são palavras; a
+                        // regra mora em `word_goal`.
+                        let (palavras, caracteres) = self.memos.counts(contado);
                         ui.label(
                             RichText::new(format!(
                                 "{}   {}",
-                                rustidian::i18n::contagem(
-                                    // Marcas de Markdown sozinhas ("-", "#", "[ ]")
-                                    // não são palavras; a regra mora em `word_goal`.
-                                    crate::word_goal::contar_palavras(contado),
-                                    "palavra",
-                                    "palavras"
-                                ),
-                                rustidian::i18n::contagem(
-                                    contado.chars().count(),
-                                    "caractere",
-                                    "caracteres"
-                                )
+                                rustidian::i18n::contagem(palavras, "palavra", "palavras"),
+                                rustidian::i18n::contagem(caracteres, "caractere", "caracteres")
                             ))
                             .size(11.0)
                             .weak(),
@@ -10355,20 +10348,12 @@ impl NotesApp {
                             && matches!(tab.view, View::Live | View::Source | View::Split)
                             && let Some(faixa) = self.editor.selected_chars(tab)
                         {
-                            let trecho: String = tab
-                                .document
-                                .text
-                                .chars()
-                                .skip(faixa.start)
-                                .take(faixa.len())
-                                .collect();
+                            let (palavras, caracteres) =
+                                self.memos.selection(&tab.document.text, faixa);
                             ui.label(
-                                RichText::new(rustidian::i18n::selecionados(
-                                    crate::word_goal::contar_palavras(&trecho),
-                                    trecho.chars().count(),
-                                ))
-                                .size(11.0)
-                                .weak(),
+                                RichText::new(rustidian::i18n::selecionados(palavras, caracteres))
+                                    .size(11.0)
+                                    .weak(),
                             );
                         }
                         // Vários cursores (Alt+clique, Ctrl+D): a barra diz quantos há.

@@ -55,6 +55,17 @@ pub(super) struct Memos {
     outgoing: Memo<(PathBuf, u64, String), Vec<String>>,
     /// Caminho, revisão do cofre e o texto de cada aba.
     backlinks: Memo<(PathBuf, u64, OpenTexts), Vec<LinkedMention>>,
+    /// Palavras e caracteres do texto da barra de status.
+    counts: Memo<String, (usize, usize)>,
+    /// O mesmo para o trecho selecionado: o texto e a faixa em caracteres.
+    selection: Memo<(String, Range<usize>), (usize, usize)>,
+}
+
+fn count(text: &str) -> (usize, usize) {
+    (
+        crate::word_goal::contar_palavras(text),
+        text.chars().count(),
+    )
 }
 
 impl Memos {
@@ -111,6 +122,29 @@ impl Memos {
                 ((path.to_owned(), revision, open), found)
             },
         )
+    }
+
+    /// Palavras e caracteres de `text`.
+    pub(super) fn counts(&mut self, text: &str) -> (usize, usize) {
+        self.counts
+            .get(|last| last == text, || (text.to_owned(), count(text)))
+    }
+
+    /// Palavras e caracteres da faixa `range` (em caracteres) de `text`.
+    pub(super) fn selection(&mut self, text: &str, range: Range<usize>) -> (usize, usize) {
+        self.selection.get(
+            |(last, last_range)| *last_range == range && last == text,
+            || {
+                let part: String = text.chars().skip(range.start).take(range.len()).collect();
+                ((text.to_owned(), range.clone()), count(&part))
+            },
+        )
+    }
+
+    /// Quantas vezes a barra de status contou o texto e a seleção.
+    #[cfg(test)]
+    pub(super) fn count_runs(&self) -> [usize; 2] {
+        [self.counts.runs, self.selection.runs]
     }
 
     /// Quantas vezes sumário, links de saída e links de entrada foram calculados.
