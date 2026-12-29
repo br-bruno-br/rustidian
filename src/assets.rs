@@ -1,7 +1,10 @@
 //! Resolve indexed image attachments without granting access outside a vault.
 use crate::{paths, vault::Vault};
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 /// Whether images named by `http://` and `https://` addresses may be downloaded. Off by default:
 /// opening a note must not make a request to a server the note names (security review of
@@ -18,8 +21,18 @@ fn allowed_remote() -> &'static std::sync::Mutex<std::collections::HashSet<Strin
 /// URI scheme under which a blocked web image is drawn as a clickable marker.
 pub const BLOCKED_IMAGE_SCHEME: &str = "rust-blocked-image:";
 
+/// Goes up whenever what [`remote_image_allowed`] answers can have changed.
+static REMOTE_GENERATION: AtomicU64 = AtomicU64::new(0);
+
+/// A number that changes with the choice about web images, for caches of resolved addresses.
+pub fn remote_images_generation() -> u64 {
+    REMOTE_GENERATION.load(Ordering::Relaxed)
+}
+
 pub fn set_remote_images(allowed: bool) {
-    REMOTE_IMAGES.store(allowed, Ordering::Relaxed);
+    if REMOTE_IMAGES.swap(allowed, Ordering::Relaxed) != allowed {
+        REMOTE_GENERATION.fetch_add(1, Ordering::Relaxed);
+    }
 }
 
 pub fn is_remote(target: &str) -> bool {
@@ -28,10 +41,13 @@ pub fn is_remote(target: &str) -> bool {
 
 /// Let one web image load although the setting is off.
 pub fn allow_remote_image(url: &str) {
-    allowed_remote()
+    if allowed_remote()
         .lock()
         .unwrap_or_else(|error| error.into_inner())
-        .insert(url.to_owned());
+        .insert(url.to_owned())
+    {
+        REMOTE_GENERATION.fetch_add(1, Ordering::Relaxed);
+    }
 }
 
 /// Whether the web image at `url` may be requested now.
@@ -242,9 +258,63 @@ pub fn image_uri_with(
     if target.starts_with("data:") {
         return data_image_uri(target);
     }
-    vault?
+    cached_attachment_uri(vault?, from, target, Instant::now())
+}
+
+/// How long a resolved attachment is trusted before the disk is asked again: a change the vault
+/// index has not heard of yet (the watcher is still on its way) shows up within this time.
+pub const ATTACHMENT_TTL: Duration = Duration::from_secs(1);
+
+/// Addresses already resolved for one state of one vault index, by note and then by target.
+#[derive(Default)]
+struct Resolved {
+    revision: u64,
+    entries: usize,
+    by_note: HashMap<PathBuf, HashMap<String, (Instant, Option<String>)>>,
+}
+
+thread_local! {
+    static RESOLVED: RefCell<Resolved> = RefCell::default();
+    #[cfg(test)]
+    static RESOLUTIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn attachment_uri(vault: &Vault, from: &Path, target: &str) -> Option<String> {
+    #[cfg(test)]
+    RESOLUTIONS.set(RESOLUTIONS.get() + 1);
+    vault
         .resolve_attachment(from, target)
         .map(|path| format!("file://{}", path.display()))
+}
+
+/// `attachment_uri` without asking the disk again on every frame. Any change to the vault's
+/// index changes [`Vault::revision`], which forgets everything.
+fn cached_attachment_uri(vault: &Vault, from: &Path, target: &str, now: Instant) -> Option<String> {
+    RESOLVED.with_borrow_mut(|resolved| {
+        if resolved.revision != vault.revision() || resolved.entries >= 4096 {
+            *resolved = Resolved {
+                revision: vault.revision(),
+                ..Default::default()
+            };
+        }
+        if let Some((at, uri)) = resolved
+            .by_note
+            .get(from)
+            .and_then(|targets| targets.get(target))
+            && now.saturating_duration_since(*at) < ATTACHMENT_TTL
+        {
+            return uri.clone();
+        }
+        let uri = attachment_uri(vault, from, target);
+        let targets = resolved.by_note.entry(from.to_owned()).or_default();
+        if targets
+            .insert(target.to_owned(), (now, uri.clone()))
+            .is_none()
+        {
+            resolved.entries += 1;
+        }
+        uri
+    })
 }
 
 /// URI scheme under which decoded inline `data:` images are served.
@@ -385,6 +455,56 @@ mod tests {
     }
 
     #[test]
+    fn resolved_attachments_are_reused_until_the_index_or_the_time_changes() {
+        let root = std::env::temp_dir().join(format!(
+            "rustidian-attachment-cache-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        std::fs::create_dir_all(root.join("pasta é")).unwrap();
+        std::fs::write(root.join("a.png"), b"png").unwrap();
+        std::fs::write(root.join("pasta é/foto 🎉.png"), b"png").unwrap();
+        std::fs::write(root.join("Note.md"), "![[a.png]]").unwrap();
+        let mut vault = Vault::open(&root).unwrap();
+        let from = Path::new("Note.md");
+        let targets = [
+            "",
+            "a.png",
+            "foto 🎉.png",
+            "pasta%20%C3%A9/foto%20%F0%9F%8E%89.png",
+            "a.png|200",
+            "não.png",
+            "../fora.png",
+        ];
+        let now = Instant::now();
+        for target in targets {
+            assert_eq!(
+                cached_attachment_uri(&vault, from, target, now),
+                attachment_uri(&vault, from, target),
+                "{target:?}"
+            );
+        }
+        let before = RESOLUTIONS.get();
+        let later = now + ATTACHMENT_TTL / 2;
+        for target in targets {
+            cached_attachment_uri(&vault, from, target, later);
+        }
+        assert_eq!(RESOLUTIONS.get(), before, "Nothing changed: no new lookup");
+        assert!(cached_attachment_uri(&vault, from, "a.png", now).is_some());
+        // Gone from the disk before the index hears of it: asked again after a while.
+        std::fs::remove_file(root.join("a.png")).unwrap();
+        assert!(cached_attachment_uri(&vault, from, "a.png", now + ATTACHMENT_TTL * 2).is_none());
+        // A new index forgets everything at once.
+        std::fs::write(root.join("b.png"), b"png").unwrap();
+        assert!(cached_attachment_uri(&vault, from, "b.png", now).is_none());
+        let revision = vault.revision();
+        vault = Vault::open(&root).unwrap();
+        assert_ne!(vault.revision(), revision);
+        assert!(cached_attachment_uri(&vault, from, "b.png", now).is_some());
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
     fn web_images_are_not_requested_unless_allowed() {
         use std::cell::Cell;
         let note = "![logo](http://exemplo.invalido/x.png) e <img src=\"https://exemplo.invalido/y.png\" alt=\"y\">";
@@ -423,8 +543,10 @@ mod tests {
             .as_deref(),
             Some("https://exemplo.invalido/y.png")
         );
-        // One image can be allowed alone.
+        // One image can be allowed alone, and caches of addresses hear of it.
+        let generation = remote_images_generation();
         allow_remote_image("http://so-esta.invalido/z.png");
+        assert!(remote_images_generation() > generation);
         assert!(remote_image_allowed("http://so-esta.invalido/z.png"));
         assert!(!remote_image_allowed("http://outra.invalido/z.png"));
     }

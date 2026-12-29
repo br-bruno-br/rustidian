@@ -4,7 +4,7 @@ use eframe::egui::{
     widgets::text_edit::TextEditState,
 };
 use rustidian::{
-    editor::{Markdown, complete_link, find_matches, link_at, link_completion, wrap},
+    editor::{Markdown, complete_link, find_matches, link_at, link_completion_with, wrap},
     highlight::Color,
     search::FileMatcher,
     tab::Tab,
@@ -26,6 +26,34 @@ pub struct Find {
     restore: Option<Range<usize>>,
     /// When the closed bar began waiting for the editor to take focus.
     restore_since: Option<f64>,
+    found: Found,
+}
+
+/// A última busca: o texto e o que se procurava, e onde foi achado. A barra e o editor pedem a
+/// mesma no mesmo quadro, e um quadro sem edição não busca de novo.
+#[derive(Default)]
+struct Found {
+    text: String,
+    query: String,
+    matches: Arc<[Range<usize>]>,
+    #[cfg(test)]
+    searches: usize,
+}
+
+impl Find {
+    fn matches(&mut self, text: &str) -> Arc<[Range<usize>]> {
+        if self.found.query != self.query || self.found.text != text {
+            self.found.matches = find_matches(text, &self.query).into();
+            self.found.query.clone_from(&self.query);
+            self.found.text.clear();
+            self.found.text.push_str(text);
+            #[cfg(test)]
+            {
+                self.found.searches += 1;
+            }
+        }
+        self.found.matches.clone()
+    }
 }
 
 struct LinkCandidate {
@@ -1084,9 +1112,11 @@ fn live_images(
 
 pub fn find_bar(ui: &mut egui::Ui, find: &mut Find, tab: &mut Tab, id: egui::Id) {
     if !find.open {
+        // A busca guardada tem uma cópia do texto: não fica com a barra fechada.
+        find.found = Found::default();
         return;
     }
-    let matches = find_matches(&tab.document.text, &find.query);
+    let matches = find.matches(&tab.document.text);
     find.selected = find.selected.min(matches.len().saturating_sub(1));
     let mut select = false;
     crate::theme::control_row(ui, |ui| {
@@ -1179,7 +1209,7 @@ pub fn find_bar(ui: &mut egui::Ui, find: &mut Find, tab: &mut Tab, id: egui::Id)
         });
     }
     if select {
-        let matches = find_matches(&tab.document.text, &find.query);
+        let matches = find.matches(&tab.document.text);
         if let Some(range) = matches.get(find.selected.min(matches.len().saturating_sub(1))) {
             find.restore = Some(range.clone());
             find.restore_since = None;
@@ -1197,10 +1227,16 @@ pub fn find_bar(ui: &mut egui::Ui, find: &mut Find, tab: &mut Tab, id: egui::Id)
 /// Um passo no desfazer da nota para a troca da barra de busca, que muda o texto por fora do
 /// TextEdit. A seleção do ponto de depois é a que o editor vai ter ao receber o foco (a
 /// ocorrência que a barra devolve ao fechar), senão o primeiro Ctrl+Z só moveria o cursor.
-fn replace_undo_step(ctx: &egui::Context, id: egui::Id, find: &Find, before: String, after: &str) {
+fn replace_undo_step(
+    ctx: &egui::Context,
+    id: egui::Id,
+    find: &mut Find,
+    before: String,
+    after: &str,
+) {
     let mut state = TextEditState::load(ctx, id).unwrap_or_default();
     let current = state.cursor.char_range().unwrap_or_default();
-    let matches = find_matches(after, &find.query);
+    let matches = find.matches(after);
     let next = matches
         .get(find.selected.min(matches.len().saturating_sub(1)))
         .map_or(current, |range| {
@@ -1237,21 +1273,60 @@ fn snap_crlf(text: &str, range: CCursorRange) -> Option<CCursorRange> {
 
 /// Nota CRLF: antes do TextEdit, Backspace no começo da linha, Delete no fim dela e a seta para a
 /// direita passam pelo `\r\n` como por uma quebra só.
+///
+/// Um cursor que já está entre o `\r` e o `\n` (posto pela busca, por um salto) sai dali antes
+/// de a tecla agir, senão o Backspace apagaria só o `\r`.
 fn cross_crlf(ui: &egui::Ui, id: egui::Id, text: &str) {
+    // Quadro sem tecla que edite ou ande sobre a quebra: nada a contar.
+    let relevant = ui.input(|input| input.events.iter().any(touches_line_break));
+    if !relevant {
+        return;
+    }
     let Some(mut state) = TextEditState::load(ui.ctx(), id) else {
         return;
     };
     let Some(mut range) = state.cursor.char_range() else {
         return;
     };
+    let mut changed = false;
+    if let Some(snapped) = snap_crlf(text, range) {
+        range = snapped;
+        changed = true;
+    }
+    if let Some(crossed) = crossed_range(ui, text, range) {
+        range = crossed;
+        changed = true;
+    }
+    if changed {
+        state.cursor.set_char_range(Some(range));
+        state.store(ui.ctx(), id);
+    }
+}
+
+/// Se o evento escreve, apaga ou anda para a direita a partir do cursor.
+fn touches_line_break(event: &egui::Event) -> bool {
+    match event {
+        egui::Event::Key {
+            key: Key::Backspace | Key::Delete | Key::ArrowRight | Key::Enter | Key::Tab,
+            pressed: true,
+            ..
+        }
+        | egui::Event::Cut
+        | egui::Event::Ime(egui::ImeEvent::Commit(_)) => true,
+        egui::Event::Text(text) | egui::Event::Paste(text) => !text.is_empty(),
+        _ => false,
+    }
+}
+
+/// A seleção com que Backspace, Delete e a seta para a direita passam pelo `\r\n` inteiro.
+/// `None` se a tecla não é uma dessas ou o cursor não está junto de uma quebra CRLF.
+fn crossed_range(ui: &egui::Ui, text: &str, mut range: CCursorRange) -> Option<CCursorRange> {
     let at = range.primary.index.0;
-    let Some(byte) = rustidian::editor::char_byte(text, at) else {
-        return;
-    };
+    let byte = rustidian::editor::char_byte(text, at)?;
     let before = text[..byte].ends_with("\r\n");
     let after = text[byte..].starts_with("\r\n");
     if !before && !after {
-        return;
+        return None;
     }
     let key = ui.input(|input| {
         input.events.iter().find_map(|event| match event {
@@ -1264,9 +1339,7 @@ fn cross_crlf(ui: &egui::Ui, id: egui::Id, text: &str) {
             _ => None,
         })
     });
-    let Some((key, modifiers)) = key else {
-        return;
-    };
+    let (key, modifiers) = key?;
     let empty = at == range.secondary.index.0;
     let plain = !modifiers.ctrl && !modifiers.alt && !modifiers.command;
     match key {
@@ -1280,10 +1353,9 @@ fn cross_crlf(ui: &egui::Ui, id: egui::Id, text: &str) {
         Key::Delete if after && empty && plain && !modifiers.shift => {
             range.secondary = CCursor::new(at + 2);
         }
-        _ => return,
+        _ => return None,
     }
-    state.cursor.set_char_range(Some(range));
-    state.store(ui.ctx(), id);
+    Some(range)
 }
 
 /// A range copied from a spreadsheet (tab-separated lines) pasted into the text becomes a
@@ -2250,7 +2322,9 @@ impl Editor {
     ) -> Option<crate::slash_menu_ui::Open> {
         if tab.document.is_plain_text()
             || cursor.primary != cursor.secondary
-            || link_completion(&tab.document.text, cursor.primary.index.0).is_some()
+            || self
+                .completion_at(&tab.document.text, cursor.primary.index.0)
+                .is_some()
         {
             return None;
         }
@@ -2259,6 +2333,13 @@ impl Editor {
             &tab.document.text,
             cursor.primary.index.0,
         )
+    }
+
+    /// O link `[[` sendo escrito em `caret`, com a análise que o editor já tem deste texto.
+    fn completion_at(&self, text: &str, caret: usize) -> Option<rustidian::editor::LinkCompletion> {
+        link_completion_with(text, caret, || {
+            (self.source == text).then_some(&self.parsed)
+        })
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2494,7 +2575,7 @@ impl Editor {
                 TextEditState::load(ui.ctx(), id).and_then(|s| s.cursor.char_range());
             let cursor = cursor_range.map(|c| c.primary.index.0);
             if let Some(cursor) = cursor {
-                let completion = link_completion(&tab.document.text, cursor);
+                let completion = self.completion_at(&tab.document.text, cursor);
                 let key = completion
                     .as_ref()
                     .map(|c| {
@@ -2985,9 +3066,8 @@ impl Editor {
         );
         cp.at(1865);
         let selected_match = if find.open {
-            find_matches(&tab.document.text, &find.query)
-                .get(find.selected)
-                .cloned()
+            let matches = find.matches(&tab.document.text);
+            matches.get(find.selected).cloned()
         } else {
             None
         };
@@ -3095,52 +3175,14 @@ impl Editor {
             });
             let mut hidden = current_sections.hidden(&collapsed);
             if live {
-                for (callout, key) in parsed.callouts.iter().zip(callout_keys(parsed)) {
-                    if callout_folds
-                        .get(&key)
-                        .copied()
-                        .unwrap_or(callout.folded.unwrap_or(false))
-                        && !callout.body.is_empty()
-                    {
-                        let start = text[..callout.body.start].chars().count();
-                        hidden.push(start..start + text[callout.body.clone()].chars().count());
-                    }
-                }
-                // A line of only wrapper tags (`<div align="center">`) takes no room unless edited.
-                for line in &parsed.html_tag_lines {
-                    if !active_line
-                        .as_ref()
-                        .is_some_and(|active| active.start < line.end && active.end >= line.start)
-                    {
-                        hidden.push(
-                            text[..line.start].chars().count()..text[..line.end].chars().count(),
-                        );
-                    }
-                }
-                for image in &images {
-                    if let Some(block) = &image.block {
-                        let start = (image.range.end + 1).min(block.end);
-                        hidden
-                            .push(text[..start].chars().count()..text[..block.end].chars().count());
-                    }
-                }
-                hidden.sort_by_key(|range| range.start);
-                let mut merged: Vec<Range<usize>> = Vec::new();
-                for range in hidden {
-                    if let Some(previous) = merged
-                        .last_mut()
-                        .filter(|previous| previous.end >= range.start)
-                    {
-                        previous.end = previous.end.max(range.end);
-                    } else {
-                        merged.push(range);
-                    }
-                }
-                hidden = merged;
-                images.retain(|image| {
-                    let character = text[..image.range.start].chars().count();
-                    !hidden.iter().any(|range| range.contains(&character))
-                });
+                hidden = live_hidden(
+                    text,
+                    parsed,
+                    &callout_folds,
+                    active_line.as_ref(),
+                    &mut images,
+                    hidden,
+                );
             }
             table_placements = if live {
                 tables.prepare(
@@ -3940,7 +3982,7 @@ impl Editor {
             && !self.multi.is_active(id)
             && !self.completion_dismissed
             && let Some(cursor) = completion_cursor
-            && let Some(completion) = link_completion(&tab.document.text, cursor.primary.index.0)
+            && let Some(completion) = self.completion_at(&tab.document.text, cursor.primary.index.0)
         {
             let candidates = link_candidates(vault, &tab.document, &completion, files, open_notes);
             let caret = output
@@ -4192,6 +4234,102 @@ fn retain_visible_images(
             collapsed.contains(&section.key) && section.body.contains(&image.range.start)
         })
     });
+}
+
+/// A posição em caracteres de um byte do texto, contada a partir do último pedido: pedidos em
+/// ordem percorrem o texto uma vez só, em vez de recontar do começo a cada um.
+struct CharCounter<'a> {
+    text: &'a str,
+    byte: usize,
+    characters: usize,
+    #[cfg(test)]
+    scanned: usize,
+}
+
+impl<'a> CharCounter<'a> {
+    fn new(text: &'a str) -> Self {
+        Self {
+            text,
+            byte: 0,
+            characters: 0,
+            #[cfg(test)]
+            scanned: 0,
+        }
+    }
+
+    /// `text[..byte].chars().count()`.
+    fn at(&mut self, byte: usize) -> usize {
+        #[cfg(test)]
+        {
+            self.scanned += byte.abs_diff(self.byte);
+        }
+        if byte >= self.byte {
+            self.characters += self.text[self.byte..byte].chars().count();
+        } else {
+            self.characters -= self.text[byte..self.byte].chars().count();
+        }
+        self.byte = byte;
+        self.characters
+    }
+}
+
+/// Live: ao que as dobras escondem (`hidden`, em caracteres) somam-se o corpo dos callouts
+/// fechados, as linhas só de etiquetas HTML e o miolo dos blocos desenhados; as imagens que
+/// ficariam dentro de um trecho escondido saem da lista.
+fn live_hidden(
+    text: &str,
+    parsed: &Markdown,
+    callout_folds: &HashMap<String, bool>,
+    active_line: Option<&Range<usize>>,
+    images: &mut Vec<LiveImage>,
+    mut hidden: Vec<Range<usize>>,
+) -> Vec<Range<usize>> {
+    let mut characters = CharCounter::new(text);
+    for (callout, key) in parsed.callouts.iter().zip(callout_keys(parsed)) {
+        if callout_folds
+            .get(&key)
+            .copied()
+            .unwrap_or(callout.folded.unwrap_or(false))
+            && !callout.body.is_empty()
+        {
+            let start = characters.at(callout.body.start);
+            hidden.push(start..characters.at(callout.body.end));
+        }
+    }
+    // A line of only wrapper tags (`<div align="center">`) takes no room unless edited.
+    for line in &parsed.html_tag_lines {
+        if !active_line.is_some_and(|active| active.start < line.end && active.end >= line.start) {
+            let start = characters.at(line.start);
+            hidden.push(start..characters.at(line.end));
+        }
+    }
+    for image in images.iter() {
+        if let Some(block) = &image.block {
+            let start = characters.at((image.range.end + 1).min(block.end));
+            hidden.push(start..characters.at(block.end));
+        }
+    }
+    hidden.sort_by_key(|range| range.start);
+    let mut merged: Vec<Range<usize>> = Vec::new();
+    for range in hidden {
+        if let Some(previous) = merged
+            .last_mut()
+            .filter(|previous| previous.end >= range.start)
+        {
+            previous.end = previous.end.max(range.end);
+        } else {
+            merged.push(range);
+        }
+    }
+    // Os trechos juntados não se tocam: só o primeiro que acaba depois pode conter a imagem.
+    images.retain(|image| {
+        let character = characters.at(image.range.start);
+        let next = merged.partition_point(|range| range.end <= character);
+        !merged
+            .get(next)
+            .is_some_and(|range| range.contains(&character))
+    });
+    merged
 }
 
 fn callout_keys(parsed: &Markdown) -> Vec<String> {
@@ -4961,16 +5099,14 @@ fn selection_rects(
     let [start, end] = range.sorted_cursors();
     let mut character = 0;
     let mut selected = Vec::new();
+    let image_starts = image_starts(images, source);
     for row in &output.galley.rows {
         let length = row.char_count_excluding_newline().0;
         let row_end = character + length;
         if start.index.0 <= row_end && end.index.0 > character {
             let from = start.index.0.saturating_sub(character).min(length);
             let to = end.index.0.saturating_sub(character).min(length);
-            let image_row = images.iter().any(|image| {
-                let first = source[..image.range.start].chars().count();
-                first >= character && first <= row_end
-            });
+            let image_row = starts_between(&image_starts, character, row_end);
             let height = if image_row { 29.16 } else { row.height() };
             let mut rects = row.selection_rects(from..to);
             if end.index.0 > row_end {
@@ -4990,6 +5126,24 @@ fn selection_rects(
         character = row_end + usize::from(row.ends_with_newline);
     }
     selected
+}
+
+/// Onde cada imagem começa, em caracteres e em ordem: contado uma vez, não a cada linha.
+fn image_starts(images: &[LiveImage], source: &str) -> Vec<usize> {
+    let mut characters = CharCounter::new(source);
+    let mut starts: Vec<usize> = images
+        .iter()
+        .map(|image| characters.at(image.range.start))
+        .collect();
+    starts.sort_unstable();
+    starts
+}
+
+/// Se algum dos começos (em ordem) cai de `first` a `last`, contando as duas pontas.
+fn starts_between(starts: &[usize], first: usize, last: usize) -> bool {
+    starts
+        .get(starts.partition_point(|&start| start < first))
+        .is_some_and(|&start| start <= last)
 }
 
 /// The line holding the end of the change from `before` to `after`.
@@ -6339,5 +6493,305 @@ mod tests {
             "The selection waits a moment for the editor's focus"
         );
         assert!(!waiting[7], "The wait for the editor's focus must end");
+    }
+}
+
+/// B11, B13, B14 e as sobras da F2: as versões novas contra as antigas, guardadas aqui como
+/// oráculo, e a contagem do trabalho repetido.
+#[cfg(test)]
+mod optimisation_tests {
+    use super::*;
+
+    const TEXTS: [&str; 6] = [
+        "",
+        "texto sem nada",
+        "ação 🎉 你好\r\n\r\nfim",
+        "\u{feff}---\ntitulo: é\n---\n> [!note]- Fechado\n> corpo ç\n\n> [!tip]+ Aberto\n> corpo\n",
+        "<div align=\"center\">\né\n</div>\n\n```mermaid\ngraph TD\n```\nfim 🎉\n",
+        "> [!warning]- 🎉\r\n> um\r\n> dois\r\n\r\n<p>\r\n$$\r\nx\r\n$$\r\n<details>\r\n",
+    ];
+
+    #[test]
+    fn the_character_counter_matches_counting_from_the_start() {
+        for text in TEXTS {
+            let bytes: Vec<usize> = (0..=text.len())
+                .filter(|&byte| text.is_char_boundary(byte))
+                .collect();
+            let mut counter = CharCounter::new(text);
+            // Para a frente, para trás e aos saltos.
+            let jumps = bytes.iter().step_by(3).chain(bytes.iter().rev().step_by(2));
+            for &byte in bytes.iter().chain(jumps) {
+                assert_eq!(
+                    counter.at(byte),
+                    text[..byte].chars().count(),
+                    "{byte} {text:?}"
+                );
+            }
+            let mut counter = CharCounter::new(text);
+            for &byte in &bytes {
+                counter.at(byte);
+            }
+            assert!(counter.scanned <= text.len(), "Em ordem, uma passada só");
+        }
+    }
+
+    fn hidden_before(
+        text: &str,
+        parsed: &Markdown,
+        callout_folds: &HashMap<String, bool>,
+        active_line: Option<&Range<usize>>,
+        images: &mut Vec<LiveImage>,
+        mut hidden: Vec<Range<usize>>,
+    ) -> Vec<Range<usize>> {
+        for (callout, key) in parsed.callouts.iter().zip(callout_keys(parsed)) {
+            if callout_folds
+                .get(&key)
+                .copied()
+                .unwrap_or(callout.folded.unwrap_or(false))
+                && !callout.body.is_empty()
+            {
+                let start = text[..callout.body.start].chars().count();
+                hidden.push(start..start + text[callout.body.clone()].chars().count());
+            }
+        }
+        for line in &parsed.html_tag_lines {
+            if !active_line
+                .is_some_and(|active| active.start < line.end && active.end >= line.start)
+            {
+                hidden.push(text[..line.start].chars().count()..text[..line.end].chars().count());
+            }
+        }
+        for image in images.iter() {
+            if let Some(block) = &image.block {
+                let start = (image.range.end + 1).min(block.end);
+                hidden.push(text[..start].chars().count()..text[..block.end].chars().count());
+            }
+        }
+        hidden.sort_by_key(|range| range.start);
+        let mut merged: Vec<Range<usize>> = Vec::new();
+        for range in hidden {
+            if let Some(previous) = merged
+                .last_mut()
+                .filter(|previous| previous.end >= range.start)
+            {
+                previous.end = previous.end.max(range.end);
+            } else {
+                merged.push(range);
+            }
+        }
+        images.retain(|image| {
+            let character = text[..image.range.start].chars().count();
+            !merged.iter().any(|range| range.contains(&character))
+        });
+        merged
+    }
+
+    fn image(range: Range<usize>, block: Option<Range<usize>>) -> LiveImage {
+        LiveImage {
+            range,
+            block,
+            uri: String::new(),
+            size: egui::Vec2::ZERO,
+            math: None,
+            note: None,
+        }
+    }
+
+    /// Uma imagem no começo de cada linha, e a cada três um bloco que esconde a linha seguinte.
+    fn images_of(text: &str) -> Vec<LiveImage> {
+        let mut start = 0;
+        let lines: Vec<Range<usize>> = text
+            .split_inclusive('\n')
+            .map(|line| {
+                start += line.len();
+                start - line.len()..start
+            })
+            .collect();
+        lines
+            .iter()
+            .enumerate()
+            .map(|(number, line)| {
+                let first = line.start..line.start + text[line.clone()].trim_end().len();
+                let block = (number % 3 == 1)
+                    .then(|| line.start..lines.get(number + 1).map_or(line.end, |next| next.end));
+                image(first, block)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn hidden_ranges_and_images_match_the_counting_from_the_start() {
+        for text in TEXTS {
+            let parsed = Markdown::parse(text);
+            let folded: HashMap<String, bool> = callout_keys(&parsed)
+                .into_iter()
+                .map(|key| (key, true))
+                .collect();
+            let length = text.chars().count();
+            let folds = [
+                Vec::new(),
+                std::iter::once(0..length.min(3)).collect(),
+                vec![length / 2..length, length..length, 1..1],
+            ];
+            for callout_folds in [HashMap::new(), folded] {
+                for active_line in [None, Some(0..text.find('\n').unwrap_or(text.len()))] {
+                    for hidden in &folds {
+                        let mut before = images_of(text);
+                        let mut after = before.clone();
+                        let old = hidden_before(
+                            text,
+                            &parsed,
+                            &callout_folds,
+                            active_line.as_ref(),
+                            &mut before,
+                            hidden.clone(),
+                        );
+                        let new = live_hidden(
+                            text,
+                            &parsed,
+                            &callout_folds,
+                            active_line.as_ref(),
+                            &mut after,
+                            hidden.clone(),
+                        );
+                        assert_eq!(new, old, "{text:?}");
+                        assert!(before == after, "{text:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_rows_with_images_match_the_search_through_every_image() {
+        for text in TEXTS {
+            let mut images = images_of(text);
+            images.reverse();
+            let starts = image_starts(&images, text);
+            let length = text.chars().count();
+            for first in 0..=length + 1 {
+                for last in first..=length + 2 {
+                    let old = images.iter().any(|image| {
+                        let start = text[..image.range.start].chars().count();
+                        start >= first && start <= last
+                    });
+                    assert_eq!(
+                        starts_between(&starts, first, last),
+                        old,
+                        "{first}..={last} {text:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_same_search_runs_once_and_an_edit_or_a_new_query_runs_it_again() {
+        let mut find = Find {
+            query: "a".into(),
+            ..Default::default()
+        };
+        for text in ["", "banana", "Ação 🎉\r\nA", "\u{feff}---\na: a\n---\naaa"] {
+            assert_eq!(&*find.matches(text), find_matches(text, "a"), "{text:?}");
+        }
+        let searches = find.found.searches;
+        let mut text = String::from("casa e Casa");
+        for _ in 0..4 {
+            find.matches(&text);
+        }
+        assert_eq!(find.found.searches, searches + 1);
+        text.push('a');
+        assert_eq!(&*find.matches(&text), find_matches(&text, "a"));
+        find.query = "casa".into();
+        assert_eq!(&*find.matches(&text), find_matches(&text, "casa"));
+        find.query.clear();
+        assert!(find.matches(&text).is_empty());
+        assert_eq!(find.found.searches, searches + 4);
+    }
+
+    #[test]
+    fn two_equal_editor_frames_with_the_find_bar_search_once() {
+        let ctx = egui::Context::default();
+        crate::theme::install_fonts(&ctx);
+        let mut document = rustidian::vault::Document::new("Note.md".into());
+        document.text = "casa amarela, casa azul".into();
+        let mut tab = Tab::new(document);
+        let mut find = Find {
+            open: true,
+            query: "casa".into(),
+            ..Default::default()
+        };
+        let mut editor = Editor::default();
+        let mut files = FileMatcher::new(Vec::new());
+        let id = egui::Id::unique("find-once");
+        let mut frame = |tab: &mut Tab, find: &mut Find| {
+            ctx.run_ui(egui::RawInput::default(), |ui| {
+                find_bar(ui, find, tab, id);
+                editor.show(ui, tab, id, find, &mut files, None, &[]);
+            })
+            .drop_without_applying_deltas();
+        };
+        frame(&mut tab, &mut find);
+        frame(&mut tab, &mut find);
+        assert_eq!(find.found.searches, 1);
+        tab.document.text.push_str(" casa");
+        frame(&mut tab, &mut find);
+        assert_eq!(find.found.searches, 2);
+        assert_eq!(find.matches(&tab.document.text).len(), 3);
+    }
+
+    /// Um cursor posto entre o `\r` e o `\n` e uma tecla: devolve o texto depois dela.
+    fn press_between_crlf(event: egui::Event) -> String {
+        let ctx = egui::Context::default();
+        crate::theme::install_fonts(&ctx);
+        let mut document = rustidian::vault::Document::new("Note.md".into());
+        document.text = "ab\r\ncd\r\n".into();
+        let mut tab = Tab::new(document);
+        let mut find = Find::default();
+        let mut editor = Editor::default();
+        let mut files = FileMatcher::new(Vec::new());
+        let id = egui::Id::unique("between-crlf");
+        let mut frame = |tab: &mut Tab, events: Vec<egui::Event>| {
+            ctx.memory_mut(|memory| memory.request_focus(id));
+            ctx.run_ui(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    editor.show(ui, tab, id, &mut find, &mut files, None, &[]);
+                },
+            )
+            .drop_without_applying_deltas();
+        };
+        frame(&mut tab, Vec::new());
+        frame(&mut tab, Vec::new());
+        let mut state = TextEditState::load(&ctx, id).unwrap_or_default();
+        state
+            .cursor
+            .set_char_range(Some(CCursorRange::one(CCursor::new(3))));
+        state.store(&ctx, id);
+        frame(&mut tab, vec![event]);
+        tab.document.text
+    }
+
+    fn pressed(key: Key) -> egui::Event {
+        egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
+
+    #[test]
+    fn a_cursor_already_between_cr_and_lf_never_splits_the_line_break() {
+        assert_eq!(press_between_crlf(pressed(Key::Backspace)), "a\r\ncd\r\n");
+        assert_eq!(press_between_crlf(pressed(Key::Delete)), "abcd\r\n");
+        assert_eq!(
+            press_between_crlf(egui::Event::Text("é".into())),
+            "abé\r\ncd\r\n"
+        );
     }
 }

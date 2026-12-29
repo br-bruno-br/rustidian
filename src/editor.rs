@@ -155,6 +155,17 @@ pub struct LinkCompletion {
 }
 
 pub fn link_completion(text: &str, caret: usize) -> Option<LinkCompletion> {
+    link_completion_with(text, caret, || None)
+}
+
+/// [`link_completion`] com a análise do mesmo texto já pronta, para o editor não analisar a nota
+/// de novo a cada quadro. `parsed` tem de devolver a de `text` (ou nada) e só é chamada quando há
+/// um `[[` aberto: saber se a análise é a deste texto custa percorrer a nota.
+pub fn link_completion_with<'a>(
+    text: &str,
+    caret: usize,
+    parsed: impl FnOnce() -> Option<&'a Markdown>,
+) -> Option<LinkCompletion> {
     let caret = char_byte(text, caret).unwrap_or(text.len());
     let line_start = text[..caret].rfind('\n').map_or(0, |i| i + 1);
     let line = &text[line_start..caret];
@@ -181,7 +192,15 @@ pub fn link_completion(text: &str, caret: usize) -> Option<LinkCompletion> {
     {
         return None;
     }
-    if Markdown::parse(text)
+    let owned;
+    let parsed = match parsed() {
+        Some(parsed) => parsed,
+        None => {
+            owned = Markdown::parse(text);
+            &owned
+        }
+    };
+    if parsed
         .spans
         .iter()
         .any(|span| span.range.contains(&start) && span.style.code)
@@ -235,8 +254,27 @@ pub fn complete_link(text: &mut String, completion: &LinkCompletion, target: &st
     caret
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Quantas vezes este fio analisou uma nota inteira (teste de custo).
+    static PARSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// A posição, em caracteres, de cada byte de `bytes` (em ordem crescente), numa passada só.
+fn characters_at(text: &str, bytes: impl Iterator<Item = usize>) -> Vec<usize> {
+    let mut counted = (0, 0);
+    bytes
+        .map(|byte| {
+            counted = (byte, counted.1 + text[counted.0..byte].chars().count());
+            counted.1
+        })
+        .collect()
+}
+
 impl Markdown {
     pub fn parse(text: &str) -> Self {
+        #[cfg(test)]
+        PARSES.with(|parses| parses.set(parses.get() + 1));
         let mut all_maths = Vec::new();
         // Where the code is, from the same pass, so the wiki links need no second parse.
         let mut code = Vec::new();
@@ -985,17 +1023,28 @@ pub fn markdown_indent(
         }
         line_start += line.len();
     }
+    let characters = characters_at(text, edits.iter().map(|&(position, _)| position));
     let mut result = selection;
-    for (position, remove) in edits.into_iter().rev() {
-        let character = text[..position].chars().count();
+    for (&(_, remove), &character) in edits.iter().zip(&characters).rev() {
         for end in [&mut result.start, &mut result.end] {
             if *end >= character {
                 *end =
                     character + (*end - character).saturating_sub(remove) + usize::from(!outdent);
             }
         }
-        text.replace_range(position..position + remove, if outdent { "" } else { "\t" });
     }
+    // O texto novo numa passada: trocar linha a linha deslocava o resto da nota a cada vez.
+    let mut built = String::with_capacity(text.len() + edits.len());
+    let mut copied = 0;
+    for &(position, remove) in &edits {
+        built.push_str(&text[copied..position]);
+        if !outdent {
+            built.push('\t');
+        }
+        copied = position + remove;
+    }
+    built.push_str(&text[copied..]);
+    *text = built;
     Some(result)
 }
 
@@ -1851,7 +1900,7 @@ pub fn toggle_checklist(text: &mut String, selection: Range<usize>) -> Option<Ra
         return None;
     }
     let (first, last) = touched_lines(text, start, end);
-    // (byte, texto inserido, byte trocado): da última linha para a primeira.
+    // (byte, texto inserido, byte trocado), em ordem.
     let mut edits: Vec<(usize, &str, bool)> = Vec::new();
     let mut line_start = first;
     for line in text[first..last].split('\n') {
@@ -1878,13 +1927,12 @@ pub fn toggle_checklist(text: &mut String, selection: Range<usize>) -> Option<Ra
         line_start += line.len() + 1;
     }
     let caret = selection.is_empty();
+    let characters = characters_at(text, edits.iter().map(|&(position, _, _)| position));
     let mut result = selection;
-    for (position, inserted, replace) in edits.into_iter().rev() {
+    for (&(_, inserted, replace), &character) in edits.iter().zip(&characters).rev() {
         if replace {
-            text.replace_range(position..position + 1, inserted);
             continue;
         }
-        let character = text[..position].chars().count();
         let length = inserted.chars().count();
         // O cursor no começo da linha passa para depois do marcador; uma seleção que começa ali
         // continua pegando a linha inteira.
@@ -1894,8 +1942,16 @@ pub fn toggle_checklist(text: &mut String, selection: Range<usize>) -> Option<Ra
         if result.end >= character {
             result.end += length;
         }
-        text.insert_str(position, inserted);
     }
+    let mut built = String::with_capacity(text.len() + edits.len() * 6);
+    let mut copied = 0;
+    for &(position, inserted, replace) in &edits {
+        built.push_str(&text[copied..position]);
+        built.push_str(inserted);
+        copied = position + usize::from(replace);
+    }
+    built.push_str(&text[copied..]);
+    *text = built;
     Some(result)
 }
 
@@ -3933,5 +3989,221 @@ mod revisao_b {
             );
             assert_eq!(text, expected);
         }
+    }
+}
+
+/// B15 e B16: as versões novas contra as antigas, guardadas aqui como oráculo.
+#[cfg(test)]
+mod optimisation_tests {
+    use super::*;
+
+    fn indent_before(
+        text: &mut String,
+        selection: Range<usize>,
+        outdent: bool,
+    ) -> Option<Range<usize>> {
+        let byte = |character| {
+            text.char_indices()
+                .map(|(index, _)| index)
+                .chain([text.len()])
+                .nth(character)
+        };
+        let (start, end) = (byte(selection.start)?, byte(selection.end)?);
+        if start > end {
+            return None;
+        }
+        let first = text[..start].rfind('\n').map_or(0, |index| index + 1);
+        let markdown = Markdown::parse(text);
+        if selection.is_empty() && !outdent && !markdown.item_starts.contains(&first) {
+            return None;
+        }
+        let end = if end > start && text.as_bytes()[end - 1] == b'\n' {
+            end - 1
+        } else {
+            end
+        };
+        let last = text[end..]
+            .find('\n')
+            .map_or(text.len(), |index| end + index);
+        let mut edits = Vec::new();
+        let mut line_start = first;
+        let mut quotes = markdown.quotes.iter().peekable();
+        for line in text[first..last].split_inclusive('\n') {
+            while quotes
+                .peek()
+                .is_some_and(|quote| quote.range.start < line_start)
+            {
+                quotes.next();
+            }
+            let prefix = quotes
+                .peek()
+                .filter(|quote| quote.range.start < line_start + line.len())
+                .map_or(0, |quote| quote.range.end - line_start);
+            let remove = if !outdent {
+                0
+            } else if line.as_bytes().get(prefix) == Some(&b'\t') {
+                1
+            } else {
+                line[prefix..]
+                    .bytes()
+                    .take(4)
+                    .take_while(|byte| *byte == b' ')
+                    .count()
+            };
+            if !outdent || remove > 0 {
+                edits.push((line_start + prefix, remove));
+            }
+            line_start += line.len();
+        }
+        let mut result = selection;
+        for (position, remove) in edits.into_iter().rev() {
+            let character = text[..position].chars().count();
+            for end in [&mut result.start, &mut result.end] {
+                if *end >= character {
+                    *end = character
+                        + (*end - character).saturating_sub(remove)
+                        + usize::from(!outdent);
+                }
+            }
+            text.replace_range(position..position + remove, if outdent { "" } else { "\t" });
+        }
+        Some(result)
+    }
+
+    fn checklist_before(text: &mut String, selection: Range<usize>) -> Option<Range<usize>> {
+        let (start, end) = (
+            char_byte(text, selection.start)?,
+            char_byte(text, selection.end)?,
+        );
+        if start > end {
+            return None;
+        }
+        let (first, last) = touched_lines(text, start, end);
+        let mut edits: Vec<(usize, &str, bool)> = Vec::new();
+        let mut line_start = first;
+        for line in text[first..last].split('\n') {
+            let prefix = line
+                .char_indices()
+                .find(|(_, c)| !matches!(c, ' ' | '\t' | '>'))
+                .map_or(line.len(), |(index, _)| index);
+            let rest = &line[prefix..];
+            match list_marker(rest) {
+                Some(marker) => {
+                    let after = &rest[marker..];
+                    let at = line_start + prefix + marker;
+                    if after.starts_with("[ ]") {
+                        edits.push((at + 1, "x", true));
+                    } else if after.starts_with("[x]") || after.starts_with("[X]") {
+                        edits.push((at + 1, " ", true));
+                    } else {
+                        edits.push((at, "[ ] ", false));
+                    }
+                }
+                None => edits.push((line_start + prefix, "- [ ] ", false)),
+            }
+            line_start += line.len() + 1;
+        }
+        let caret = selection.is_empty();
+        let mut result = selection;
+        for (position, inserted, replace) in edits.into_iter().rev() {
+            if replace {
+                text.replace_range(position..position + 1, inserted);
+                continue;
+            }
+            let character = text[..position].chars().count();
+            let length = inserted.chars().count();
+            if result.start > character || (caret && result.start == character) {
+                result.start += length;
+            }
+            if result.end >= character {
+                result.end += length;
+            }
+            text.insert_str(position, inserted);
+        }
+        Some(result)
+    }
+
+    const NOTES: [&str; 14] = [
+        "",
+        "a",
+        "\n\n",
+        "- um\n- dois 🎉\n    - três\n",
+        "- um\r\n\t- ação\r\n\r\ntexto\r\n",
+        "> - citado\n> > - [ ] fundo\n>\n> fim",
+        "> a\r\n> \tb\r\n>    c",
+        "    código\n```\n> não é citação\n```\n",
+        "---\ntitulo: é\n---\n- [x] feito\n- [ ] aberto\n",
+        "\u{feff}- com BOM\nsegunda",
+        "1. um\n2) dois\n\n* três\n+ quatro",
+        "\t\t- fundo\n        - oito espaços\n",
+        "- [X] 你好\n-sem espaço\n-\n",
+        "| a |\n|---|\n| é |\n",
+    ];
+
+    #[test]
+    fn indent_and_checklist_match_the_line_by_line_versions() {
+        for source in NOTES {
+            let length = source.chars().count();
+            for start in 0..=length + 1 {
+                for end in [start, start + 1, start + 7, length] {
+                    for outdent in [false, true] {
+                        let (mut before, mut after) = (source.to_owned(), source.to_owned());
+                        let old = indent_before(&mut before, start..end, outdent);
+                        let new = markdown_indent(&mut after, start..end, outdent);
+                        assert_eq!(
+                            (after, new),
+                            (before, old),
+                            "{source:?} {start}..{end} outdent={outdent}"
+                        );
+                    }
+                    let (mut before, mut after) = (source.to_owned(), source.to_owned());
+                    let old = checklist_before(&mut before, start..end);
+                    let new = toggle_checklist(&mut after, start..end);
+                    assert_eq!((after, new), (before, old), "{source:?} {start}..{end}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn link_completion_with_a_ready_parse_gives_the_same_answer_without_parsing() {
+        let notes = [
+            "",
+            "[[",
+            "ação [[no",
+            "um [[a]] dois [[bé|c]] [[🎉",
+            "`[[código]]` [[x",
+            "```\n[[cerca\n```\n[[fora",
+            "    [[recuado",
+            "---\na: \"[[b\n---\n[[c\r\n[[d\r\n",
+            "\u{feff}\\[[escape \\\\[[não]]",
+        ];
+        for source in notes {
+            let parsed = Markdown::parse(source);
+            for caret in 0..=source.chars().count() + 1 {
+                let old = link_completion(source, caret).map(|c| (c.query, c.range));
+                let parses = PARSES.get();
+                let new = link_completion_with(source, caret, || Some(&parsed))
+                    .map(|c| (c.query, c.range));
+                assert_eq!(PARSES.get(), parses, "{source:?} {caret}");
+                assert_eq!(new, old, "{source:?} {caret}");
+            }
+        }
+        // Sem `[[` aberto antes do cursor, a análise nem é pedida.
+        for (source, caret) in [("", 0), ("texto [[a]] e mais", 18), ("[[a\nlinha", 8)] {
+            let asked = std::cell::Cell::new(false);
+            assert!(
+                link_completion_with(source, caret, || {
+                    asked.set(true);
+                    None
+                })
+                .is_none()
+            );
+            assert!(!asked.get(), "{source:?}");
+        }
+        // Sem a análise pronta, dentro de um link, a nota é analisada.
+        let parses = PARSES.get();
+        assert!(link_completion("[[a", 3).is_some());
+        assert_eq!(PARSES.get(), parses + 1);
     }
 }
