@@ -472,7 +472,10 @@ mod tests {
             [novo.clone(), antigo.clone()]
         );
         let fora = pasta.join("sync.json");
-        assert_eq!(super::state_file_names(&fora, cofre), [fora.clone()]);
+        assert_eq!(
+            super::state_file_names(&fora, cofre),
+            std::slice::from_ref(&fora)
+        );
     }
 
     #[test]

@@ -1577,12 +1577,14 @@ impl Vault {
             std::thread::available_parallelism().map_or(1, |count| count.get().min(8))
         };
         let next = AtomicUsize::new(0);
+        // Um mapa só: o destino repetido é solto logo, como na extração numa linha.
+        let shared = std::sync::Mutex::new(HashMap::<PathBuf, Vec<usize>>::new());
         let work = || {
             let mut found: Vec<(PathBuf, usize)> = Vec::new();
             loop {
                 let start = next.fetch_add(SHARE, Relaxed);
                 if start >= self.notes.len() {
-                    return found;
+                    return;
                 }
                 let end = self.notes.len().min(start + SHARE);
                 for (index, note) in (start..end).zip(&self.notes[start..end]) {
@@ -1590,23 +1592,23 @@ impl Vault {
                         found.push((target, index));
                     }
                 }
-            }
-        };
-        let found = std::thread::scope(|scope| {
-            let helpers: Vec<_> = (1..threads).map(|_| scope.spawn(work)).collect();
-            let mut found = work();
-            for helper in helpers {
-                match helper.join() {
-                    Ok(more) => found.extend(more),
-                    Err(panic) => std::panic::resume_unwind(panic),
+                let mut incoming = shared
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                for (target, index) in found.drain(..) {
+                    incoming.entry(target).or_default().push(index);
                 }
             }
-            found
+        };
+        std::thread::scope(|scope| {
+            for _ in 1..threads {
+                scope.spawn(work);
+            }
+            work();
         });
-        let mut incoming: HashMap<PathBuf, Vec<usize>> = HashMap::new();
-        for (target, index) in found {
-            incoming.entry(target).or_default().push(index);
-        }
+        let mut incoming = shared
+            .into_inner()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         if threads > 1 {
             for sources in incoming.values_mut() {
                 sources.sort_unstable();
