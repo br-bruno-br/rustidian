@@ -100,6 +100,15 @@ jobs:
         with:
           name: rustidian-emulador-apk
           path: ${{ runner.temp }}/apk
+      - name: Imagens inventadas
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq imagemagick > /dev/null
+          mkdir -p "$RUNNER_TEMP/fotos"
+          cd "$RUNNER_TEMP/fotos"
+          convert -size 1000x950 xc: +noise Random -depth 8 -define png:compression-level=0 png24:a.png
+          convert -size 1900x1500 xc: +noise Random -quality 92 b.jpg
+          ls -l
       - name: KVM
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
@@ -160,13 +169,6 @@ jobs:
           adb shell wm dismiss-keyguard
           adb install -r "$RUNNER_TEMP/apk/rustidian-x86_64.apk"
           adb logcat -c
-      - name: Imagens inventadas
-        run: |
-          mkdir -p "$RUNNER_TEMP/fotos"
-          cd "$RUNNER_TEMP/fotos"
-          convert -size 1000x950 xc: +noise Random -depth 8 -define png:compression-level=0 png24:a.png
-          convert -size 1900x1500 xc: +noise Random -quality 92 b.jpg
-          ls -l
       - name: Roteiro por adb
         working-directory: android
         env:
