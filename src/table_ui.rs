@@ -7,14 +7,37 @@ use rustidian::{
     tab::Tab,
     tables::{Action, CellDraft, Table},
 };
-use std::ops::Range;
+use std::{collections::HashMap, ops::Range};
 
 type CellKey = (usize, usize, usize);
 const EDGE_SIZE: f32 = 14.0;
 
 struct Cell {
     text: String,
+    /// O Markdown de que `presentation` foi feita: igual, ela serve de novo.
+    markdown: String,
     presentation: crate::preview::TableCell,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Quantas células este fio analisou (teste de custo).
+    static PRESENTATIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// A célula pronta para a Leitura: a que sobrou das tabelas anteriores com o mesmo Markdown, ou
+/// uma nova.
+fn presentation(
+    kept: &mut HashMap<String, Vec<crate::preview::TableCell>>,
+    markdown: &str,
+) -> crate::preview::TableCell {
+    kept.get_mut(markdown)
+        .and_then(Vec::pop)
+        .unwrap_or_else(|| {
+            #[cfg(test)]
+            PRESENTATIONS.set(PRESENTATIONS.get() + 1);
+            crate::preview::TableCell::new(markdown)
+        })
 }
 
 struct TableView {
@@ -472,6 +495,17 @@ impl Tables {
                 view.model.range != model.range || !view.model.is_current(source)
             })
         {
+            // Uma edição, ou texto novo antes das tabelas, muda as faixas: as células cujo
+            // Markdown não mudou não são analisadas de novo.
+            let mut kept: HashMap<String, Vec<crate::preview::TableCell>> = HashMap::new();
+            for cell in std::mem::take(&mut self.views)
+                .into_iter()
+                .flat_map(|view| view.cells.into_iter().flatten())
+            {
+                kept.entry(cell.markdown)
+                    .or_default()
+                    .push(cell.presentation);
+            }
             self.views = models
                 .iter()
                 .enumerate()
@@ -484,8 +518,10 @@ impl Tables {
                         .enumerate()
                         .map(|(row, _)| {
                             (0..model.alignments.len())
-                                .map(|column| Cell {
-                                    text: self
+                                .map(|column| {
+                                    // The reader shows `<br>` as a line break, so the row grows.
+                                    let markdown = model.cell_markdown(source, row, column);
+                                    let text = self
                                         .draft
                                         .as_ref()
                                         .filter(|draft| {
@@ -495,11 +531,12 @@ impl Tables {
                                         .map_or_else(
                                             || model.cell_text(source, row, column),
                                             |draft| draft.cell.text.clone(),
-                                        ),
-                                    // The reader shows `<br>` as a line break, so the row grows.
-                                    presentation: crate::preview::TableCell::new(
-                                        &model.cell_markdown(source, row, column),
-                                    ),
+                                        );
+                                    Cell {
+                                        text,
+                                        presentation: presentation(&mut kept, &markdown),
+                                        markdown,
+                                    }
                                 })
                                 .collect()
                         })
@@ -2178,5 +2215,82 @@ mod tests {
         assert_eq!(take_vertical(&mut events, &mut deferred, true, true), None);
         assert_eq!(events, vec![egui::Event::Text("x".into())]);
         assert_eq!(deferred, vec![key(Key::ArrowDown, egui::Modifiers::NONE)]);
+    }
+}
+
+/// B17: as tabelas refeitas aproveitam células; o resultado é o de fazer tudo de novo.
+#[cfg(test)]
+mod reuse_tests {
+    use super::*;
+
+    fn prepare(ctx: &egui::Context, tables: &mut Tables, source: &str) {
+        let models = rustidian::editor::Markdown::parse(source).tables;
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            let from = std::path::Path::new("nota.md");
+            let placements = tables.prepare(ui, (from, source), &models, None, None, &[]);
+            assert_eq!(placements.len(), models.len());
+            for placement in placements {
+                let range = placement.bytes.clone();
+                assert_eq!(
+                    placement.characters,
+                    source[..range.start].chars().count()..source[..range.end].chars().count()
+                );
+            }
+            // Cada célula é o que seria se feita agora.
+            assert_eq!(tables.views.len(), models.len());
+            for (view, model) in tables.views.iter().zip(&models) {
+                assert_eq!(view.cells.len(), model.rows.len());
+                for (row, cells) in view.cells.iter().enumerate() {
+                    assert_eq!(cells.len(), model.alignments.len());
+                    for (column, cell) in cells.iter().enumerate() {
+                        let markdown = model.cell_markdown(source, row, column);
+                        assert_eq!(cell.text, model.cell_text(source, row, column));
+                        assert_eq!(cell.markdown, markdown);
+                        let fresh = crate::preview::TableCell::new(&markdown);
+                        assert_eq!(
+                            cell.presentation.layout(ui, row == 0, 200.0).job,
+                            fresh.layout(ui, row == 0, 200.0).job,
+                            "{markdown:?}"
+                        );
+                    }
+                }
+            }
+        })
+        .drop_without_applying_deltas();
+    }
+
+    #[test]
+    fn a_shifted_or_edited_table_only_reads_the_cells_that_changed() {
+        let ctx = egui::Context::default();
+        crate::theme::install_fonts(&ctx);
+        let table = "| ação | 🎉 |\n|---|---|\n| um<br>dois | **três** \\| x |\n| [[nota]] | um<br>dois |\n";
+        let mut tables = Tables::default();
+        let before = PRESENTATIONS.get();
+        prepare(&ctx, &mut tables, table);
+        let cells = PRESENTATIONS.get() - before;
+        assert_eq!(cells, 6);
+
+        // Dois quadros iguais não refazem nada; texto antes só desloca.
+        for source in [
+            table.to_owned(),
+            format!("# Título é\n\n{table}"),
+            format!("\u{feff}---\na: 1\n---\n🎉\n{table}\nfim"),
+            table.replace('\n', "\r\n"),
+        ] {
+            prepare(&ctx, &mut tables, &source);
+            assert_eq!(PRESENTATIONS.get(), before + cells, "{source:?}");
+        }
+        // Uma célula editada: só ela é lida.
+        prepare(&ctx, &mut tables, &table.replace("**três**", "*quatro*"));
+        assert_eq!(PRESENTATIONS.get(), before + cells + 1);
+        // Linhas trocadas, coluna e tabela novas: o resultado continua igual ao refeito do zero.
+        for source in [
+            "| a | b |\n|:--|--:|\n| [[nota]] | um<br>dois |\n| um<br>dois | **três** \\| x |\n",
+            "| a |\n|---|\n\ntexto\n\n| a | a |\n|---|---|\n| a | |\n",
+            "",
+            table,
+        ] {
+            prepare(&ctx, &mut tables, source);
+        }
     }
 }
