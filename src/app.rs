@@ -6992,9 +6992,12 @@ impl NotesApp {
                                     | Pending::OpenVault(..)
                                     | Pending::LoadWorkspace(_)
                             );
-                            if indices.into_iter().all(|index| self.save(index))
-                                && (!larga_cartoes || self.save_cards())
-                            {
+                            let mut gravou = indices.into_iter().all(|index| self.save(index));
+                            if gravou && larga_cartoes {
+                                self.settle_saves();
+                                gravou = self.save_cards();
+                            }
+                            if gravou {
                                 let mut next = pending.clone();
                                 if let Pending::RestoreSnapshot(request) = &mut next
                                     && let Some(tab) = self
