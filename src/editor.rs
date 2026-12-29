@@ -572,33 +572,33 @@ impl Markdown {
                 style.callout_header = true;
             });
         }
-        // `code_ranges` leaves the properties out and reads footnotes: with neither in the
-        // text, the pass above already found the same code.
-        let wiki_links = if !text.contains("[[") {
-            Vec::new()
-        } else if has_properties || text.contains("[^") {
-            crate::vault::wiki_spans_outside(text, &all_maths)
-        } else {
-            #[cfg(test)]
-            assert_eq!(code, crate::vault::code_ranges(text), "{text:?}");
-            crate::vault::wiki_spans_in(text, &code, &all_maths)
-        };
-        for (range, _) in wiki_links {
-            if maths
-                .iter()
-                .any(|math| math.range.start < range.end && math.range.end > range.start)
-            {
-                continue;
+        if text.contains("[[") {
+            // `code_ranges` leaves the properties out and reads footnotes: with neither in the
+            // text, the pass above already found the same code.
+            if has_properties || text.contains("[^") {
+                code = crate::vault::code_ranges(text);
+            } else {
+                #[cfg(test)]
+                assert_eq!(code, crate::vault::code_ranges(text), "{text:?}");
             }
-            styles.patch(range.clone(), |s| s.link = true);
-            let prefix = text[range.start + 2..range.end - 2]
-                .find('|')
-                .map(|i| i + 3)
-                .unwrap_or(2);
-            styles.hide(range.start..range.start + prefix);
-            styles.hide(range.end - 2..range.end);
-            styles.patch(range.start..range.start + 2, |style| style.marker = true);
-            styles.patch(range.end - 2..range.end, |style| style.marker = true);
+            // Só as faixas: o alvo do link não é usado aqui, então não vira texto novo.
+            crate::vault::each_wiki_in(text, &code, &all_maths, |range, _| {
+                if maths
+                    .iter()
+                    .any(|math| math.range.start < range.end && math.range.end > range.start)
+                {
+                    return;
+                }
+                styles.patch(range.clone(), |s| s.link = true);
+                let prefix = text[range.start + 2..range.end - 2]
+                    .find('|')
+                    .map(|i| i + 3)
+                    .unwrap_or(2);
+                styles.hide(range.start..range.start + prefix);
+                styles.hide(range.end - 2..range.end);
+                styles.patch(range.start..range.start + 2, |style| style.marker = true);
+                styles.patch(range.end - 2..range.end, |style| style.marker = true);
+            });
         }
         if text.contains("![") || crate::html_layout::has_image_tag(text) {
             for image in crate::assets::embedded_images(text) {
