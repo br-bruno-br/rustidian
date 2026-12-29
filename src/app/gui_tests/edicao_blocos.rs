@@ -5,6 +5,7 @@
 use super::edicao::{NONE, SHIFT};
 use super::prints_readme::{gravar, vestir};
 use super::*;
+use egui_kittest::kittest::NodeT;
 use rustidian::editor::{SlashItem, insert_block};
 
 const MODES: [&str; 2] = ["Source editing", "Live preview"];
