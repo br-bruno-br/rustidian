@@ -2337,8 +2337,9 @@ impl Editor {
 
     /// O link `[[` sendo escrito em `caret`, com a análise que o editor já tem deste texto.
     fn completion_at(&self, text: &str, caret: usize) -> Option<rustidian::editor::LinkCompletion> {
-        let parsed = (self.source == text).then_some(&self.parsed);
-        link_completion_with(text, caret, parsed)
+        link_completion_with(text, caret, || {
+            (self.source == text).then_some(&self.parsed)
+        })
     }
 
     #[allow(clippy::too_many_arguments)]

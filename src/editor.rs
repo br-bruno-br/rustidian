@@ -155,15 +155,16 @@ pub struct LinkCompletion {
 }
 
 pub fn link_completion(text: &str, caret: usize) -> Option<LinkCompletion> {
-    link_completion_with(text, caret, None)
+    link_completion_with(text, caret, || None)
 }
 
 /// [`link_completion`] com a análise do mesmo texto já pronta, para o editor não analisar a nota
-/// de novo a cada quadro. `parsed` tem de ser a de `text`.
-pub fn link_completion_with(
+/// de novo a cada quadro. `parsed` tem de devolver a de `text` (ou nada) e só é chamada quando há
+/// um `[[` aberto: saber se a análise é a deste texto custa percorrer a nota.
+pub fn link_completion_with<'a>(
     text: &str,
     caret: usize,
-    parsed: Option<&Markdown>,
+    parsed: impl FnOnce() -> Option<&'a Markdown>,
 ) -> Option<LinkCompletion> {
     let caret = char_byte(text, caret).unwrap_or(text.len());
     let line_start = text[..caret].rfind('\n').map_or(0, |i| i + 1);
@@ -192,7 +193,7 @@ pub fn link_completion_with(
         return None;
     }
     let owned;
-    let parsed = match parsed {
+    let parsed = match parsed() {
         Some(parsed) => parsed,
         None => {
             owned = Markdown::parse(text);
@@ -4182,11 +4183,23 @@ mod optimisation_tests {
             for caret in 0..=source.chars().count() + 1 {
                 let old = link_completion(source, caret).map(|c| (c.query, c.range));
                 let parses = PARSES.get();
-                let new =
-                    link_completion_with(source, caret, Some(&parsed)).map(|c| (c.query, c.range));
+                let new = link_completion_with(source, caret, || Some(&parsed))
+                    .map(|c| (c.query, c.range));
                 assert_eq!(PARSES.get(), parses, "{source:?} {caret}");
                 assert_eq!(new, old, "{source:?} {caret}");
             }
+        }
+        // Sem `[[` aberto antes do cursor, a análise nem é pedida.
+        for (source, caret) in [("", 0), ("texto [[a]] e mais", 18), ("[[a\nlinha", 8)] {
+            let asked = std::cell::Cell::new(false);
+            assert!(
+                link_completion_with(source, caret, || {
+                    asked.set(true);
+                    None
+                })
+                .is_none()
+            );
+            assert!(!asked.get(), "{source:?}");
         }
         // Sem a análise pronta, dentro de um link, a nota é analisada.
         let parses = PARSES.get();
