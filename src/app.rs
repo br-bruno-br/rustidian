@@ -1132,6 +1132,8 @@ impl NotesApp {
                             .map(|n| n.path.clone());
                         self.tabs.clear();
                         self.card_tabs.clear();
+                        // Nada do quadro do cofre antigo se grava no novo.
+                        self.canvases.largar_edicoes(None);
                         self.active = 0;
                         self.search.clear();
                         self.refresh_due = None;
@@ -2426,6 +2428,7 @@ impl NotesApp {
         self.tabs.iter().any(|tab| tab.document.dirty())
             || self.card_tabs.iter().any(|tab| tab.document.dirty())
             || self.desenhos.tem_texto_pendente()
+            || self.canvases.tem_edicao_pendente(&self.tabs)
     }
 
     fn new_tab(&mut self) {
@@ -2581,12 +2584,23 @@ impl NotesApp {
     /// Confirma e grava o campo de texto que ficou aberto num desenho. `todos`: também nos que
     /// estão na tela (salvar, fechar, sair).
     fn encerrar_desenhos(&mut self, todos: bool) {
+        if todos {
+            // O mesmo vale para o texto de cartão, grupo ou aresta aberto num quadro.
+            self.canvases.confirmar_edicoes(&mut self.tabs);
+        }
         let (sobras, erros) = self.desenhos.encerrar(&self.ctx, todos);
         if let Some(erro) = erros.into_iter().last() {
             self.error = Some(erro);
         }
         for sobra in sobras {
-            self.gravar_sobra(sobra);
+            self.gravar_sobra(sobra, "The drawing changed and the edit was not saved");
+        }
+    }
+
+    /// O texto que ficou num quadro que a aba deixou vai para o arquivo dele.
+    fn recolher_quadros(&mut self) {
+        for sobra in self.canvases.recolher_orfas(&self.tabs) {
+            self.gravar_sobra(sobra, "The board changed and the edit was not saved");
         }
     }
 
@@ -2636,15 +2650,9 @@ impl NotesApp {
 
     /// Grava o texto na aba que ainda tem o desenho; se nenhuma tem, direto no cofre. Nunca passa
     /// por cima de um texto diferente daquele em que a edição foi feita.
-    fn gravar_sobra(&mut self, sobra: rustidian::excalidraw::vista::Sobra) {
+    fn gravar_sobra(&mut self, sobra: rustidian::excalidraw::vista::Sobra, aviso: &'static str) {
         self.settle_saves();
-        let perdido = || {
-            format!(
-                "{}: {}",
-                rustidian::i18n::t("The drawing changed and the edit was not saved"),
-                sobra.caminho.display()
-            )
-        };
+        let perdido = || format!("{}: {}", rustidian::i18n::t(aviso), sobra.caminho.display());
         if let Some(index) = self
             .tabs
             .iter()
@@ -5808,6 +5816,8 @@ impl NotesApp {
             }
             return;
         }
+        // Um quadro que saiu da tela (modo código-fonte) fecha o campo aberto, já no texto.
+        self.canvases.encerrar_edicao(tab);
         // O desenho do Excalidraw: a vista devolve o texto novo ao fim de cada gesto, e ele segue
         // o salvar de sempre. Com a edição desligada, é só para ver.
         if tab.is_drawing_tab() {
@@ -7713,6 +7723,7 @@ impl NotesApp {
             })
             .collect();
         self.retarget_boards(source, destination);
+        self.canvases.relocate(source, destination);
         crate::explorer_selection::moved(&self.ctx, source, destination);
         crate::file_tree::relocate_clipboard(&self.ctx, source, destination);
         self.page_preview.close();
@@ -9942,6 +9953,7 @@ impl eframe::App for NotesApp {
         // O desenho que saiu da tela neste quadro (outra aba, outra nota) fecha o que ficou aberto.
         self.encerrar_desenhos(false);
         self.mostrar_campo_oculto();
+        self.recolher_quadros();
         self.status_follows_scope(&status_before);
     }
 }

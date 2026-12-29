@@ -528,6 +528,13 @@ pub fn t(english: &str) -> &str {
             "Aguarde: os links ainda estão sendo atualizados."
         }
         "The rename was interrupted." => "O renomear foi interrompido.",
+        // Revisão F3: quadro
+        "The board changed and the edit was not saved" => {
+            "O quadro mudou e a edição não foi gravada"
+        }
+        "This card changed on disk; what you typed replaces it when you finish." => {
+            "Este cartão mudou no disco; o que você digitou o substitui ao terminar."
+        }
         other => other,
     }
 }

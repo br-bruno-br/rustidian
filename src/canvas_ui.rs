@@ -25,10 +25,16 @@ use rustidian::{
     canvas_layout::{self, Align, Axis},
     canvas_mini,
     canvas_section::{self, Section},
+    excalidraw::vista::Sobra,
     graph_layout::Camera,
     tab::{Tab, View},
 };
-use std::{cell::RefCell, collections::HashMap, path::Path, sync::Arc};
+use std::{
+    cell::RefCell,
+    collections::HashMap,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 /// Distância, em pixels de tela, para pegar uma alça, um ponto de ligação ou uma aresta.
 const GRAB: f32 = 9.0;
@@ -167,6 +173,8 @@ struct CardView {
 }
 
 pub struct CanvasState {
+    /// O arquivo deste quadro: outro caminho na mesma aba é outro quadro (sem herdar nada).
+    path: PathBuf,
     canvas: Canvas,
     /// O texto do documento de onde `canvas` veio (ou que acabou de gravar).
     source: String,
@@ -214,6 +222,7 @@ impl CanvasState {
             Err(error) => (Canvas::default(), Some(error)),
         };
         Self {
+            path: PathBuf::new(),
             canvas,
             source: text.to_owned(),
             error,
@@ -245,9 +254,18 @@ impl CanvasState {
         }
     }
 
+    fn for_tab(tab: &Tab) -> Self {
+        let mut state = Self::load(&tab.document.text);
+        state.path.clone_from(&tab.document.path);
+        state
+    }
+
     /// O documento mudou por fora (sync, disco, modo código-fonte): lê de novo e mantém a
-    /// seleção do que ainda existe.
+    /// seleção do que ainda existe e o texto que estava sendo digitado.
     fn reload(&mut self, text: &str) {
+        let editing = self.editing.take();
+        let previous = std::mem::take(&mut self.canvas);
+        let path = std::mem::take(&mut self.path);
         let camera = self.camera;
         let fitted = self.fitted;
         let focus = self.focus.take();
@@ -260,6 +278,7 @@ impl CanvasState {
         let minis = std::mem::take(&mut self.minis);
         let notice = self.notice.take();
         *self = Self::load(text);
+        self.path = path;
         self.filter = filter;
         self.filter_open = filter_open;
         self.board_key = board_key;
@@ -274,6 +293,112 @@ impl CanvasState {
             .into_iter()
             .filter(|id| self.canvas.node(id).is_some())
             .collect();
+        if let Some(editing) = editing {
+            self.keep_editing(editing, &previous);
+        }
+    }
+
+    /// Depois de reler o documento, o campo de texto aberto continua se o que ele edita ainda
+    /// existe. O que a pessoa digitou vale; um campo que ela não mexeu acompanha o texto novo.
+    fn keep_editing(&mut self, mut editing: Editing, previous: &Canvas) {
+        // Com o JSON ilegível não há como saber o que sumiu: o campo espera o arquivo voltar.
+        if self.error.is_some() {
+            self.canvas = previous.clone();
+            self.editing = Some(editing);
+            return;
+        }
+        let now = text_of(&self.canvas, &editing.what);
+        match now {
+            Some(now) => {
+                let before = text_of(previous, &editing.what).unwrap_or_default();
+                if editing.buffer == before {
+                    if !matches!(editing.what, Edit::Note(_)) {
+                        editing.buffer = now;
+                    }
+                } else if now != before && !matches!(editing.what, Edit::Note(_)) {
+                    self.notice = Some(
+                        rustidian::i18n::t(
+                            "This card changed on disk; what you typed replaces it when you finish.",
+                        )
+                        .to_owned(),
+                    );
+                }
+                self.editing = Some(editing);
+            }
+            // Um cartão recém-criado ainda não está no arquivo: ele volta ao quadro relido.
+            None if editing.fresh => {
+                if let Edit::Text(id) = &editing.what
+                    && let Some(node) = previous.node(id)
+                {
+                    self.canvas.nodes.push(node.clone());
+                    self.selected = vec![id.clone()];
+                    self.editing = Some(editing);
+                }
+            }
+            None => {}
+        }
+    }
+
+    /// Há texto digitado num campo aberto que ainda não está no documento?
+    fn edit_pending(&self) -> bool {
+        let Some(editing) = &self.editing else {
+            return false;
+        };
+        match &editing.what {
+            // O texto de uma nota vai direto para o `Document` dela.
+            Edit::Note(_) => false,
+            Edit::Text(_) if editing.fresh && editing.buffer.trim().is_empty() => false,
+            what => text_of(&self.canvas, what).is_some_and(|text| text != editing.buffer),
+        }
+    }
+
+    /// Passa o texto do campo aberto para o quadro em memória (o campo continua aberto).
+    fn apply_edit(&mut self) {
+        let Some(editing) = &self.editing else {
+            return;
+        };
+        match &editing.what {
+            Edit::Text(node) => {
+                self.canvas.set_text(node, &editing.buffer);
+            }
+            Edit::Group(node) => {
+                self.canvas.set_group_label(node, &editing.buffer);
+            }
+            Edit::Edge(edge) => {
+                self.canvas.set_edge_label(edge, &editing.buffer);
+            }
+            Edit::Note(_) => {}
+        }
+    }
+
+    /// Grava no documento da aba o que está no campo aberto, sem fechá-lo.
+    fn confirm(&mut self, tab: &mut Tab) {
+        if self.editing.is_none() || self.path != tab.document.path {
+            return;
+        }
+        if self.source != tab.document.text {
+            self.reload(&tab.document.text);
+        }
+        if self.error.is_some() {
+            return;
+        }
+        let section = self
+            .editing
+            .as_ref()
+            .and_then(|editing| match &editing.what {
+                Edit::Note(id) if self.section_edit.is_some() => {
+                    Some((id.clone(), editing.buffer.clone()))
+                }
+                _ => None,
+            });
+        if let Some((id, buffer)) = section {
+            if rename_section(self, &id, &buffer) {
+                self.commit(tab);
+            }
+        } else if self.edit_pending() {
+            self.apply_edit();
+            self.commit(tab);
+        }
     }
 
     #[cfg(test)]
@@ -572,6 +697,8 @@ impl CanvasState {
 #[derive(Default)]
 pub struct Manager {
     states: HashMap<u64, CanvasState>,
+    /// Quadros que a aba deixou (abriu outro arquivo) com um campo de texto aberto.
+    orphans: Vec<CanvasState>,
 }
 
 #[derive(Default)]
@@ -613,13 +740,112 @@ impl Manager {
         self.states.get_mut(&tab_id)
     }
 
-    /// Pede que o quadro da aba centralize e selecione o cartão `node_id` quando for desenhado.
-    pub fn focar_no(&mut self, tab: &Tab, node_id: &str) {
+    /// O estado do quadro que a aba mostra agora; um estado de outro arquivo é trocado.
+    fn state_for(&mut self, tab: &Tab) -> &mut CanvasState {
         let state = self
             .states
             .entry(tab.id())
-            .or_insert_with(|| CanvasState::load(&tab.document.text));
-        state.focus = Some(node_id.to_owned());
+            .or_insert_with(|| CanvasState::for_tab(tab));
+        if state.path != tab.document.path {
+            let old = std::mem::replace(state, CanvasState::for_tab(tab));
+            if old.editing.is_some() {
+                self.orphans.push(old);
+            }
+        }
+        state
+    }
+
+    /// Só o estado que é mesmo do arquivo que a aba mostra.
+    fn current(&mut self, tab: &Tab) -> Option<&mut CanvasState> {
+        self.states
+            .get_mut(&tab.id())
+            .filter(|state| state.path == tab.document.path)
+    }
+
+    /// Grava nos documentos o texto de cartão, grupo ou aresta que está sendo digitado (antes de
+    /// salvar, fechar a aba, sair ou trocar de cofre ou de espaço de trabalho).
+    pub fn confirmar_edicoes(&mut self, tabs: &mut [Tab]) {
+        for tab in tabs {
+            if let Some(state) = self.states.get_mut(&tab.id()) {
+                state.confirm(tab);
+            }
+        }
+    }
+
+    /// Confirma e fecha o campo aberto no quadro desta aba (o quadro saiu da tela).
+    pub fn encerrar_edicao(&mut self, tab: &mut Tab) {
+        if let Some(state) = self.current(tab)
+            && state.editing.is_some()
+        {
+            state.confirm(tab);
+            state.editing = None;
+            state.section_edit = None;
+        }
+    }
+
+    /// Alguma aba tem texto digitado num quadro que ainda não chegou ao documento?
+    pub fn tem_edicao_pendente(&self, tabs: &[Tab]) -> bool {
+        tabs.iter().any(|tab| {
+            self.states
+                .get(&tab.id())
+                .is_some_and(|state| state.path == tab.document.path && state.edit_pending())
+        })
+    }
+
+    /// "Descartar": o texto aberto nos quadros das abas `abas` (todas, com `None`) vai embora.
+    pub fn largar_edicoes(&mut self, abas: Option<&[u64]>) {
+        for (id, state) in &mut self.states {
+            if abas.is_none_or(|abas| abas.contains(id)) {
+                state.editing = None;
+                state.section_edit = None;
+            }
+        }
+        if abas.is_none() {
+            self.orphans.clear();
+        }
+    }
+
+    /// Um arquivo (ou pasta) mudou de nome: os quadros abertos acompanham.
+    pub fn relocate(&mut self, source: &Path, destination: &Path) {
+        for state in self.states.values_mut().chain(self.orphans.iter_mut()) {
+            state.path = rustidian::paths::moved_path(&state.path, source, destination, true);
+        }
+    }
+
+    /// Os campos que ficaram abertos num quadro que já não está em aba nenhuma (a aba abriu
+    /// outro arquivo, ou sumiu): o que falta gravar em cada arquivo.
+    pub fn recolher_orfas(&mut self, tabs: &[Tab]) -> Vec<Sobra> {
+        let mut left = std::mem::take(&mut self.orphans);
+        let gone: Vec<u64> = self
+            .states
+            .iter()
+            .filter(|(id, state)| {
+                state.editing.is_some()
+                    && !tabs
+                        .iter()
+                        .any(|tab| tab.id() == **id && tab.document.path == state.path)
+            })
+            .map(|(id, _)| *id)
+            .collect();
+        left.extend(gone.iter().filter_map(|id| self.states.remove(id)));
+        left.into_iter()
+            .filter_map(|mut state| {
+                if !state.edit_pending() {
+                    return None;
+                }
+                state.apply_edit();
+                Some(Sobra {
+                    caminho: state.path,
+                    antes: state.source,
+                    depois: state.canvas.to_json(),
+                })
+            })
+            .collect()
+    }
+
+    /// Pede que o quadro da aba centralize e selecione o cartão `node_id` quando for desenhado.
+    pub fn focar_no(&mut self, tab: &Tab, node_id: &str) {
+        self.state_for(tab).focus = Some(node_id.to_owned());
     }
 
     /// Abre ou fecha a biblioteca de notas do quadro desta aba. `false` se a aba não tem quadro
@@ -645,11 +871,7 @@ impl Manager {
     }
 
     pub fn show(&mut self, ui: &mut egui::Ui, tab: &mut Tab, notes: &mut Notes) -> Outcome {
-        let id = tab.id();
-        let state = self
-            .states
-            .entry(id)
-            .or_insert_with(|| CanvasState::load(&tab.document.text));
+        let state = self.state_for(tab);
         if state.source != tab.document.text {
             state.reload(&tab.document.text);
         }
@@ -670,7 +892,7 @@ impl Manager {
     /// filtro, seção e etiquetas) no quadro desta aba. Sem o que fazer, deixa um aviso na tela.
     pub fn run_command(&mut self, tab: &mut Tab, name: &str, notes: &Notes) {
         use rustidian::commands as c;
-        let Some(state) = self.states.get_mut(&tab.id()) else {
+        let Some(state) = self.current(tab) else {
             return;
         };
         if state.error.is_some() || tab.board_list {
@@ -710,7 +932,7 @@ impl Manager {
     /// criar com o texto do cartão): mesma posição, tamanho, cor e ligações, e um passo de
     /// desfazer do quadro. `false` se o cartão já não é de texto.
     pub fn convert_to_note(&mut self, tab: &mut Tab, node_id: &str, path: &str) -> bool {
-        let Some(state) = self.states.get_mut(&tab.id()) else {
+        let Some(state) = self.current(tab) else {
             return false;
         };
         if !state.canvas.text_to_file(node_id, path) {
@@ -1961,26 +2183,43 @@ fn show_note_editor(
         state.editing = Some(editing);
         return false;
     }
-    // Se o cabeçalho foi renomeado dentro do cartão, o `subpath` acompanha o nome novo.
-    let mut changed_board = false;
-    if let (Some(subpath), Some(title)) = (
-        &section,
-        canvas_section::first_heading_title(&editing.buffer),
-    ) {
-        let current =
-            canvas_section::parse_subpath(subpath).and_then(|parts| parts.last().cloned());
-        let same = current.is_some_and(|last| {
-            last.split_whitespace().collect::<Vec<_>>()
-                == title.split_whitespace().collect::<Vec<_>>()
-        });
-        if !same {
-            let renamed = canvas_section::renamed(subpath, &title);
-            state.canvas.set_subpath(&node.id, Some(&renamed));
-            changed_board = state.commit(board_tab);
-        }
-    }
+    let changed_board = section.is_some()
+        && rename_section(state, &node.id, &editing.buffer)
+        && state.commit(board_tab);
     state.section_edit = None;
     changed_board
+}
+
+/// Se o cabeçalho foi renomeado dentro do cartão de seção, o `subpath` acompanha o nome novo.
+/// `true` se o quadro em memória mudou.
+fn rename_section(state: &mut CanvasState, id: &str, buffer: &str) -> bool {
+    let Some(subpath) = state.canvas.node(id).and_then(|node| node.subpath.clone()) else {
+        return false;
+    };
+    let Some(title) = canvas_section::first_heading_title(buffer) else {
+        return false;
+    };
+    let current = canvas_section::parse_subpath(&subpath).and_then(|parts| parts.last().cloned());
+    let same = current.is_some_and(|last| {
+        last.split_whitespace().collect::<Vec<_>>() == title.split_whitespace().collect::<Vec<_>>()
+    });
+    if same {
+        return false;
+    }
+    let renamed = canvas_section::renamed(&subpath, &title);
+    state.canvas.set_subpath(id, Some(&renamed));
+    true
+}
+
+/// O texto que o campo `what` edita, se o cartão ou a aresta ainda existe.
+fn text_of(canvas: &Canvas, what: &Edit) -> Option<String> {
+    match what {
+        Edit::Text(id) => canvas.node(id).map(|node| node.text.clone()),
+        Edit::Group(id) => canvas.node(id).map(|node| node.label.clone()),
+        Edit::Edge(id) => canvas.edge(id).map(|edge| edge.label.clone()),
+        Edit::Note(id) => canvas.node(id).map(|node| node.file.clone()),
+    }
+    .map(Option::unwrap_or_default)
 }
 
 /// A área do corpo de um cartão de nota (abaixo do cabeçalho), na tela.
