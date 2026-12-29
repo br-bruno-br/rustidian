@@ -32,6 +32,7 @@ const POPUP_WIDTH: f32 = 216.0;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
     Wrap(&'static str, &'static str),
+    Underline,
     Block(BlockKind),
     ExternalLink,
     ClearFormatting,
@@ -76,11 +77,11 @@ pub struct Input<'a> {
 struct Cache {
     key: (u64, u64, usize, Range<usize>),
     kind: BlockKind,
-    wrapped: [bool; 7],
+    wrapped: [bool; 8],
 }
 
 /// Os pares de marcas, na ordem de `Cache::wrapped`.
-const PAIRS: [(&str, &str); 7] = [
+const PAIRS: [(&str, &str); 8] = [
     ("[[", "]]"),
     ("**", "**"),
     ("*", "*"),
@@ -88,6 +89,7 @@ const PAIRS: [(&str, &str); 7] = [
     ("`", "`"),
     ("$", "$"),
     ("==", "=="),
+    ("<u>", "</u>"),
 ];
 
 #[derive(Default)]
@@ -138,7 +140,7 @@ impl FormatBar {
             .any(|rect| rect.contains(point))
     }
 
-    fn state(&mut self, input: &Input<'_>, selection: &Range<usize>) -> (BlockKind, [bool; 7]) {
+    fn state(&mut self, input: &Input<'_>, selection: &Range<usize>) -> (BlockKind, [bool; 8]) {
         let key = (
             input.tab,
             input.version,
@@ -146,7 +148,7 @@ impl FormatBar {
             selection.clone(),
         );
         if self.cache.as_ref().is_none_or(|cache| cache.key != key) {
-            let mut wrapped = [false; 7];
+            let mut wrapped = [false; 8];
             for (flag, (opening, closing)) in wrapped.iter_mut().zip(PAIRS) {
                 *flag = is_wrapped(input.text, selection.clone(), opening, closing);
             }
@@ -219,7 +221,7 @@ impl FormatBar {
             self.popup = None;
         }
         let (kind, wrapped) = self.state(&input, &selection);
-        let size = self.size.unwrap_or(vec2(540.0, HEIGHT));
+        let size = self.size.unwrap_or(vec2(570.0, HEIGHT));
         let position = place(&visible, area, size);
 
         let mut action = None;
@@ -312,7 +314,7 @@ impl FormatBar {
         &self,
         ui: &mut Ui,
         kind: BlockKind,
-        wrapped: [bool; 7],
+        wrapped: [bool; 8],
         last_color: NativeColor,
         action: &mut Option<Action>,
         toggle: &mut Option<Popup>,
@@ -416,6 +418,30 @@ impl FormatBar {
         );
         if italic.clicked() {
             *action = Some(Action::Wrap("*", "*"));
+        }
+        let underline = control(
+            ui,
+            "underline",
+            t("Underline"),
+            wrapped[7],
+            BUTTON,
+            |ui, rect, color| {
+                let glyph = ui.painter().text(
+                    rect.center() - vec2(0.0, 1.0),
+                    Align2::CENTER_CENTER,
+                    "U",
+                    FontId::proportional(14.0),
+                    color,
+                );
+                let y = glyph.bottom();
+                ui.painter().line_segment(
+                    [pos2(glyph.left(), y), pos2(glyph.right(), y)],
+                    Stroke::new(1.2, color),
+                );
+            },
+        );
+        if underline.clicked() {
+            *action = Some(Action::Underline);
         }
         let strike = control(
             ui,
@@ -679,11 +705,12 @@ impl FormatBar {
     }
 }
 
-const BLOCKS: [(BlockKind, &str, &str); 9] = [
+const BLOCKS: [(BlockKind, &str, &str); 10] = [
     (BlockKind::Paragraph, "paragraph", "Text"),
     (BlockKind::Heading(1), "heading-1", "Heading 1"),
     (BlockKind::Heading(2), "heading-2", "Heading 2"),
     (BlockKind::Heading(3), "heading-3", "Heading 3"),
+    (BlockKind::Heading(4), "heading-4", "Heading 4"),
     (BlockKind::Bullet, "bullet", "Bulleted list"),
     (BlockKind::Numbered, "numbered", "Numbered list"),
     (BlockKind::Task, "task", "To-do list"),
@@ -699,6 +726,7 @@ fn block_label(kind: BlockKind) -> String {
         BlockKind::Heading(1) => t("Heading 1").into(),
         BlockKind::Heading(2) => t("Heading 2").into(),
         BlockKind::Heading(3) => t("Heading 3").into(),
+        BlockKind::Heading(4) => t("Heading 4").into(),
         BlockKind::Heading(level) => format!("Título {level}"),
         BlockKind::Bullet => t("Bullets").into(),
         BlockKind::Numbered => t("Numbered").into(),

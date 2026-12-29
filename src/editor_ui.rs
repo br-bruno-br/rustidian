@@ -1844,10 +1844,11 @@ impl Editor {
     fn bar_action(&mut self, ctx: &egui::Context, tab: &Tab, action: crate::format_bar_ui::Action) {
         use crate::format_bar_ui::Action;
         match action {
-            Action::Wrap(opening, closing) => self.edit(tab, Edit::Wrap(opening, closing)),
-            Action::Block(kind) => self.edit(tab, Edit::Block(kind)),
-            Action::ExternalLink => self.edit(tab, Edit::ExternalLink),
-            Action::ClearFormatting => self.edit(tab, Edit::ClearFormatting),
+            Action::Wrap(opening, closing) => self.run_tool(tab, EditTool::Wrap(opening, closing)),
+            Action::Underline => self.run_tool(tab, EditTool::Underline),
+            Action::Block(kind) => self.run_tool(tab, EditTool::Turn(kind)),
+            Action::ExternalLink => self.run_tool(tab, EditTool::ExternalLink),
+            Action::ClearFormatting => self.run_tool(tab, EditTool::ClearFormatting),
             Action::Color(color) => self.edit(tab, Edit::NativeHighlight(color)),
             Action::Copy => {
                 if let Some(text) = self.selected_text(tab) {
