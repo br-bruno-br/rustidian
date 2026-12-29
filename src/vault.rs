@@ -1565,53 +1565,14 @@ impl Vault {
         targets
     }
 
-    /// Para cada nota, as notas (por índice, em ordem) que têm link para ela. Num cofre grande a
-    /// extração é repartida entre várias linhas: é o que a primeira consulta espera.
+    /// Para cada nota, as notas (por índice, em ordem) que têm link para ela. Uma linha só: repartir
+    /// a extração entre várias deixava a primeira consulta mais rápida, mas subia a memória de pico
+    /// acima da do original (alocações de várias linhas ao mesmo tempo).
     fn incoming_links(&self) -> HashMap<PathBuf, Vec<usize>> {
-        use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
-        /// Notas que uma linha pega por vez.
-        const SHARE: usize = 32;
-        let threads = if self.notes.len() < PARALLEL_READS {
-            1
-        } else {
-            std::thread::available_parallelism().map_or(1, |count| count.get().min(8))
-        };
-        let next = AtomicUsize::new(0);
-        // Um mapa só: o destino repetido é solto logo, como na extração numa linha.
-        let shared = std::sync::Mutex::new(HashMap::<PathBuf, Vec<usize>>::new());
-        let work = || {
-            let mut found: Vec<(PathBuf, usize)> = Vec::new();
-            loop {
-                let start = next.fetch_add(SHARE, Relaxed);
-                if start >= self.notes.len() {
-                    return;
-                }
-                let end = self.notes.len().min(start + SHARE);
-                for (index, note) in (start..end).zip(&self.notes[start..end]) {
-                    for target in self.link_targets(&note.path, &note.text) {
-                        found.push((target, index));
-                    }
-                }
-                let mut incoming = shared
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner());
-                for (target, index) in found.drain(..) {
-                    incoming.entry(target).or_default().push(index);
-                }
-            }
-        };
-        std::thread::scope(|scope| {
-            for _ in 1..threads {
-                scope.spawn(work);
-            }
-            work();
-        });
-        let mut incoming = shared
-            .into_inner()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if threads > 1 {
-            for sources in incoming.values_mut() {
-                sources.sort_unstable();
+        let mut incoming: HashMap<PathBuf, Vec<usize>> = HashMap::new();
+        for (index, note) in self.notes.iter().enumerate() {
+            for target in self.link_targets(&note.path, &note.text) {
+                incoming.entry(target).or_default().push(index);
             }
         }
         incoming
@@ -2480,7 +2441,7 @@ mod backlink_tests {
         }
     }
 
-    /// Equivalência: num cofre grande (várias linhas), os backlinks são os da conta de antes,
+    /// Equivalência: num cofre grande, os backlinks são os da conta de antes,
     /// uma nota por vez, na ordem das notas.
     #[test]
     fn backlinks_repartidos_sao_os_mesmos_que_um_a_um() {
