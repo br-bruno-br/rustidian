@@ -72,10 +72,17 @@ impl Locais {
             .file_stem()
             .map(ToOwned::to_owned)
             .unwrap_or_default();
+        // As cópias guardadas com o nome antigo do cofre continuam aparecendo.
+        let todas = paths::app_directory(base).join("copias");
+        let mut copias = todas.join(hash);
+        let antigas = todas.join(paths::chave_antiga(cofre));
+        if !copias.exists() && antigas.is_dir() && fs::rename(&antigas, &copias).is_err() {
+            copias = antigas;
+        }
         Self {
             historico: historico_fundo::arquivo_do_cofre(cofre),
             sync: paths::state_file_in(base, cofre, "sync", "redb"),
-            copias: paths::app_directory(base).join("copias").join(hash),
+            copias,
             marcador,
         }
     }
@@ -476,10 +483,10 @@ pub fn restaurar(locais: &Locais, id: &str, agora: DateTime<Utc>) -> Result<Rest
     } else {
         Some(guardar_atuais(locais, &mut atuais, agora)?)
     };
-    // 3. Escreve por cima, com o banco ainda travado por nós.
+    // 3. Troca cada banco pelo da cópia (nunca meio banco), ainda travado por nós.
     let mut restaurados = Vec::new();
     for (nome, destino, arquivo) in &mut atuais {
-        sobrescrever(arquivo, &copia.pasta.join(*nome))
+        sobrescrever(arquivo, destino, &copia.pasta.join(*nome))
             .map_err(|e| format!("Não restaurei {}: {e}", destino.display()))?;
         restaurados.push((*nome).to_owned());
     }
@@ -487,8 +494,14 @@ pub fn restaurar(locais: &Locais, id: &str, agora: DateTime<Utc>) -> Result<Rest
         if let Some(pasta) = destino.parent() {
             fs::create_dir_all(pasta).map_err(|e| format!("Não criei {}: {e}", pasta.display()))?;
         }
-        fs::copy(copia.pasta.join(nome), &destino)
-            .map_err(|e| format!("Não restaurei {}: {e}", destino.display()))?;
+        let temporario = temporario_de(&destino);
+        fs::copy(copia.pasta.join(nome), &temporario)
+            .and_then(|_| File::options().write(true).open(&temporario)?.sync_all())
+            .and_then(|()| fs::rename(&temporario, &destino))
+            .map_err(|e| {
+                let _ = fs::remove_file(&temporario);
+                format!("Não restaurei {}: {e}", destino.display())
+            })?;
         restaurados.push(nome.to_owned());
     }
     Ok(Restauracao {
@@ -532,13 +545,55 @@ fn guardar_atuais(
     Ok(final_)
 }
 
-/// Troca o conteúdo de `destino` (já travado por nós) pelo de `origem`.
-fn sobrescrever(destino: &mut File, origem: &Path) -> io::Result<()> {
+/// O temporário da restauração, ao lado do banco (mesma pasta: a troca é um `rename`).
+fn temporario_de(destino: &Path) -> PathBuf {
+    let mut nome = destino.file_name().unwrap_or_default().to_os_string();
+    nome.push(".restaurando");
+    destino.with_file_name(nome)
+}
+
+/// Troca `destino` (já travado por nós em `atual`) por uma cópia de `origem`: escreve num
+/// temporário ao lado, leva ao disco e só então renomeia por cima. Uma falha no meio deixa o
+/// banco como estava. Ao voltar, `atual` é o arquivo novo, também travado.
+fn sobrescrever(atual: &mut File, destino: &Path, origem: &Path) -> io::Result<()> {
     let mut fonte = File::open(origem)?;
-    destino.set_len(0)?;
-    destino.seek(SeekFrom::Start(0))?;
-    io::copy(&mut fonte, destino)?;
-    destino.sync_all()
+    let temporario = temporario_de(destino);
+    let resultado = (|| -> io::Result<()> {
+        let mut novo = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(&temporario)?;
+        if !travar(&novo, true)? {
+            return Err(io::Error::new(
+                ErrorKind::WouldBlock,
+                "há outra restauração em andamento",
+            ));
+        }
+        io::copy(&mut fonte, &mut novo)?;
+        novo.set_permissions(atual.metadata()?.permissions())?;
+        novo.sync_all()?;
+        let velho = std::mem::replace(atual, novo);
+        match fs::rename(&temporario, destino) {
+            // Um Windows que não troca um arquivo aberto: solta o velho só agora e repete.
+            Err(e) if cfg!(windows) && e.kind() == ErrorKind::PermissionDenied => {
+                drop(velho);
+                fs::rename(&temporario, destino)
+            }
+            resultado => resultado,
+        }
+    })();
+    if resultado.is_err() {
+        let _ = fs::remove_file(&temporario);
+    }
+    #[cfg(unix)]
+    if resultado.is_ok()
+        && let Some(pasta) = destino.parent()
+    {
+        let _ = File::open(pasta).and_then(|d| d.sync_all());
+    }
+    resultado
 }
 
 /// "1,2 MB", "340 KB", "12 B".
@@ -928,6 +983,61 @@ mod testes {
             locais.historico,
             historico_fundo::arquivo_do_cofre(cofre),
             "o histórico mora no cofre"
+        );
+    }
+
+    #[test]
+    fn restaurar_que_falha_no_meio_nao_estraga_o_banco() {
+        let pasta = tempfile::tempdir().unwrap();
+        let banco = pasta.path().join("sync.redb");
+        fs::write(&banco, "banco atual").unwrap();
+        let mut atual = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&banco)
+            .unwrap();
+        // Uma pasta como origem: no Linux abre, e a leitura falha no meio da restauração.
+        assert!(sobrescrever(&mut atual, &banco, pasta.path()).is_err());
+        drop(atual);
+        assert_eq!(fs::read_to_string(&banco).unwrap(), "banco atual");
+        assert_eq!(fs::read_dir(pasta.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn restaurar_troca_o_arquivo_inteiro_e_segue_travado() {
+        let pasta = tempfile::tempdir().unwrap();
+        let banco = pasta.path().join("sync.redb");
+        let copia = pasta.path().join("copia.redb");
+        fs::write(&banco, "atual, bem mais comprido que a cópia").unwrap();
+        fs::write(&copia, "cópia").unwrap();
+        let mut atual = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&banco)
+            .unwrap();
+        assert!(travar(&atual, true).unwrap());
+        sobrescrever(&mut atual, &banco, &copia).unwrap();
+        let outro = File::open(&banco).unwrap();
+        assert!(!travar(&outro, true).unwrap(), "o banco novo ficou solto");
+        drop((outro, atual));
+        assert_eq!(fs::read_to_string(&banco).unwrap(), "cópia");
+        assert!(!temporario_de(&banco).exists());
+    }
+
+    #[test]
+    fn a_copia_guardada_acompanha_o_cofre_quando_o_nome_muda() {
+        let pasta = tempfile::tempdir().unwrap();
+        let cofre = Path::new("cofres/notas");
+        let copias = paths::app_directory(pasta.path()).join("copias");
+        let antiga = copias
+            .join(paths::chave_antiga(cofre))
+            .join("20261201-000000_x");
+        fs::create_dir_all(&antiga).unwrap();
+        fs::write(antiga.join(ARQ_SYNC), "guardado").unwrap();
+        let locais = Locais::na_base(pasta.path(), cofre);
+        assert_eq!(
+            fs::read_to_string(locais.copias.join("20261201-000000_x").join(ARQ_SYNC)).unwrap(),
+            "guardado"
         );
     }
 
