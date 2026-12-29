@@ -1963,7 +1963,7 @@ fn reference_spans(text: &str) -> Vec<(std::ops::Range<usize>, String)> {
 
 /// A Markdown link or image is written inline (`](`), by a label that some `[label]:` defines, or
 /// between `<` and `>`.
-fn may_hold_markdown_links(text: &str) -> bool {
+pub(crate) fn may_hold_markdown_links(text: &str) -> bool {
     text.contains("](") || text.contains("]:") || text.contains('<')
 }
 

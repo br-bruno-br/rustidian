@@ -1,7 +1,7 @@
 //! Guarded note/folder moves and operating-system Trash integration.
 use crate::{
     paths::{self, moved_path},
-    vault::{Document, Result, Vault, is_markdown, wiki_spans},
+    vault::{Document, Result, Vault, is_markdown, may_hold_markdown_links, wiki_spans},
 };
 use pulldown_cmark::{Event, Parser, Tag};
 use std::{
@@ -887,38 +887,12 @@ impl Vault {
                     });
                 }
             }
-            // O cabeçalho não é Markdown (uma cerca aberta nele engoliria o corpo): lê-se só o
-            // corpo, e `body` leva as posições de volta às da nota inteira.
-            let body = crate::metadata::frontmatter(&note.text)
-                .ok()
-                .flatten()
-                .map_or(0, |properties| properties.range.end);
-            let parser = Parser::new(&note.text[body..]);
-            let mut markdown_links = Vec::new();
-            for (_, definition) in parser.reference_definitions().iter() {
-                let span = body + definition.span.start..body + definition.span.end;
-                let raw = &note.text[span.clone()];
-                if let Some(start) =
-                    label_end(raw).filter(|end| raw.as_bytes().get(end + 1) == Some(&b':'))
-                    && let Some(range) = destination_range(&note.text, span, start + 2)
-                {
-                    markdown_links.push((definition.dest.to_string(), range));
-                }
-            }
-            for (event, range) in parser.into_offset_iter() {
-                if let Event::Start(Tag::Link { dest_url, .. } | Tag::Image { dest_url, .. }) =
-                    event
-                {
-                    let range = body + range.start..body + range.end;
-                    let raw = &note.text[range.clone()];
-                    if let Some(start) =
-                        label_end(raw).filter(|end| raw.as_bytes().get(end + 1) == Some(&b'('))
-                        && let Some(range) = destination_range(&note.text, range, start + 2)
-                    {
-                        markdown_links.push((dest_url.into_string(), range));
-                    }
-                }
-            }
+            // Sem o que escreve um link Markdown, não há o que o parser achar.
+            let markdown_links = if may_hold_markdown_links(&note.text) {
+                markdown_links(&note.text)
+            } else {
+                Vec::new()
+            };
             for (url, range) in markdown_links {
                 if let Some(resolved) = self.resolve_destination(&note.path, &url) {
                     let relocated = relocate(&resolved);
@@ -1386,6 +1360,49 @@ fn folder_entries(root: &Path) -> Result<Vec<(PathBuf, bool)>> {
     Ok(entries)
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Quantas notas passaram pelo parser de Markdown nesta linha (contador de custo).
+    static LEITURAS_MARKDOWN: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Os links e imagens Markdown escritos com o destino (inline e definições `[rótulo]: destino`):
+/// o destino como o parser o lê e onde ele está no texto.
+fn markdown_links(text: &str) -> Vec<(String, std::ops::Range<usize>)> {
+    #[cfg(test)]
+    LEITURAS_MARKDOWN.with(|n| n.set(n.get() + 1));
+    // O cabeçalho não é Markdown (uma cerca aberta nele engoliria o corpo): lê-se só o
+    // corpo, e `body` leva as posições de volta às da nota inteira.
+    let body = crate::metadata::frontmatter(text)
+        .ok()
+        .flatten()
+        .map_or(0, |properties| properties.range.end);
+    let parser = Parser::new(&text[body..]);
+    let mut links = Vec::new();
+    for (_, definition) in parser.reference_definitions().iter() {
+        let span = body + definition.span.start..body + definition.span.end;
+        let raw = &text[span.clone()];
+        if let Some(start) = label_end(raw).filter(|end| raw.as_bytes().get(end + 1) == Some(&b':'))
+            && let Some(range) = destination_range(text, span, start + 2)
+        {
+            links.push((definition.dest.to_string(), range));
+        }
+    }
+    for (event, range) in parser.into_offset_iter() {
+        if let Event::Start(Tag::Link { dest_url, .. } | Tag::Image { dest_url, .. }) = event {
+            let range = body + range.start..body + range.end;
+            let raw = &text[range.clone()];
+            if let Some(start) =
+                label_end(raw).filter(|end| raw.as_bytes().get(end + 1) == Some(&b'('))
+                && let Some(range) = destination_range(text, range, start + 2)
+            {
+                links.push((dest_url.into_string(), range));
+            }
+        }
+    }
+    links
+}
+
 fn label_end(raw: &str) -> Option<usize> {
     let bytes = raw.as_bytes();
     let mut index = usize::from(bytes.first() == Some(&b'!'));
@@ -1822,5 +1839,52 @@ mod u27_verif {
             vault.resolve_destination(Path::new("Ref.md"), "mapa.excalidraw"),
             Some("arte/Mapa.excalidraw".into())
         );
+    }
+}
+
+/// A17: o atalho não muda o plano de renomear.
+#[cfg(test)]
+mod a17 {
+    use super::*;
+
+    /// Equivalência: todo texto que o atalho pula não tem link para o plano achar.
+    #[test]
+    fn o_que_o_atalho_pula_nao_tem_link_markdown() {
+        const PIECES: [&str; 26] = [
+            "[", "]", "(", ")", ":", "!", "<", ">", "a", "b.md", " ", "    ", "\t", "\n", "\n\n",
+            "- ", "> ", "`", "\\", "^", "---\n", "[^1]", "|", "#", "\"", "[[",
+        ];
+        let mut rng = fastrand::Rng::with_seed(17);
+        let mut pulados = 0;
+        for _ in 0..200_000 {
+            let text: String = (0..rng.usize(..14))
+                .map(|_| PIECES[rng.usize(..PIECES.len())])
+                .collect();
+            if !may_hold_markdown_links(&text) {
+                pulados += 1;
+                assert!(markdown_links(&text).is_empty(), "{text:?}");
+            }
+        }
+        assert!(pulados > 20_000, "{pulados}");
+    }
+
+    /// Custo: num cofre de wikilinks, renomear não passa nota nenhuma pelo parser.
+    #[test]
+    fn renomear_so_le_como_markdown_quem_pode_ter_link() {
+        let root = tempfile::tempdir().unwrap();
+        for i in 0..20 {
+            std::fs::write(root.path().join(format!("n{i}.md")), "[[Velha]] `x`\n").unwrap();
+        }
+        std::fs::write(root.path().join("m.md"), "[a](Velha.md)\n").unwrap();
+        std::fs::write(root.path().join("d.md"), "[a][r]\n\n[r]: Velha.md\n").unwrap();
+        std::fs::write(root.path().join("Velha.md"), "x\n").unwrap();
+        let mut vault = Vault::open(root.path()).unwrap();
+        LEITURAS_MARKDOWN.with(|n| n.set(0));
+        let plan = vault
+            .plan_rename(Path::new("Velha.md"), Path::new("Nova.md"))
+            .unwrap();
+        assert_eq!(LEITURAS_MARKDOWN.with(std::cell::Cell::get), 2);
+        let updates = vault.begin_rename(plan).unwrap();
+        assert_eq!(updates.counts(), (22, 22));
     }
 }
