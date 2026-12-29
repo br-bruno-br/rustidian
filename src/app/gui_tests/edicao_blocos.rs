@@ -24,15 +24,18 @@ impl Session {
     /// Um clique de verdade, um evento por quadro. Passa pelo `raw_input_hook` do app (`frame`):
     /// é ele que segura o clique direito na seleção para o cursor não sair do lugar.
     fn pointer_click(&mut self, pos: egui::Pos2, button: egui::PointerButton) {
-        self.harness.event(egui::Event::PointerMoved(pos));
+        // Direto em `input_mut`: o que vai por `harness.event` não passa pelo gancho do `frame`.
+        let events = &mut self.harness.input_mut().events;
+        events.push(egui::Event::PointerMoved(pos));
         self.frame();
         for pressed in [true, false] {
-            self.harness.event(egui::Event::PointerButton {
+            let event = egui::Event::PointerButton {
                 pos,
                 button,
                 pressed,
                 modifiers: NONE,
-            });
+            };
+            self.harness.input_mut().events.push(event);
             self.frame();
         }
         for _ in 0..3 {
