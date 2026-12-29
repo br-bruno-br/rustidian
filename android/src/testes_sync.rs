@@ -207,6 +207,23 @@ fn os_dois_convergem() {
 }
 
 #[test]
+fn a_imagem_posta_pela_barra_chega_no_outro_aparelho() {
+    const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+    let srv = Servidor::novo();
+    let (a, b) = dois(&srv);
+    let nome = crate::logica::anexo::gravar_imagem(&b.cofre, PNG, "2026-12-29 101500").unwrap();
+    b.cofre
+        .salvar_nota("Foto.md", &format!("![[{nome}]]\n"))
+        .unwrap();
+    assert_eq!(b.sincronizar().fase, Fase::Sincronizado);
+    assert_eq!(a.sincronizar().fase, Fase::Sincronizado);
+    assert_eq!(
+        fs::read(a.cofre.raiz().join(&nome)).unwrap(),
+        fs::read(b.cofre.raiz().join(&nome)).unwrap()
+    );
+}
+
+#[test]
 fn mudanca_nos_dois_lados_guarda_as_duas_copias() {
     let srv = Servidor::novo();
     let (a, b) = dois(&srv);

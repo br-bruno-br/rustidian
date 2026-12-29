@@ -3,6 +3,7 @@
 
 pub mod agenda;
 pub mod ajustes;
+pub mod anexo;
 pub mod busca;
 pub mod cofre;
 pub mod conexao;
