@@ -306,11 +306,11 @@ Guarantees that exist in the code and have automated tests.
 
 This fork against [upstream](https://github.com/MasihMoafi/rustidian) (commit `b13bc9d`, only built and executed), on the same runner, 5 interleaved runs, median of each. It is a **CPU measurement on Linux on CI, with no GPU**: it compares the cost of the code, it is not how smooth it feels on your machine.
 
-This fork is **below upstream on every row** of this run, with one tie: tessellating the 100-note explorer (6 vs 6 µs; the measurement counts whole microseconds). Reading 104 KB of Markdown is 34% below (2.53 vs 3.86 ms). The release binary is 52.9 vs 54.1 MB (−2%). The thinnest margins, 5% to 12% (opening the vault, indexing backlinks, backlinks memory), are close to the noise between machines: on those rows the min–max ranges of the rounds overlap. Opening the vault was measured without the index snapshot, which upstream does not have.
+This fork is **below upstream on every row** of this run. The first backlinks query is 79% below (3.22 vs 15.2 ms) and reading 104 KB of Markdown is 30% below (2.97 vs 4.24 ms). The release binary is 52.9 vs 54.1 MB (−2%). Opening the vault (−4%) and indexing backlinks (−5%) are practically a tie: the difference is smaller than the variation between rounds. Tessellating the 100- and 1000-note explorer is also at the limit of the measurement, which counts whole microseconds (6 vs 7 µs). Opening the vault was measured without the index snapshot, which upstream does not have.
 
-Search has two costs. The first one after opening the vault prepares the lowercase text: matching all 5000 notes (“connected”) it was 30% below. Repeated searches, labelled as such in the charts, were 27% to 86% below (absent term: −52%).
+Search has two costs. The first one after opening the vault prepares the lowercase text: matching all 5000 notes (“connected”) it was 38% below. Repeated searches, labelled as such in the charts, were 28% to 88% below (absent term: −53%).
 
-The full table also includes [RustSidian](https://github.com/siddarth1872004/RustSidian) (commit `399a900`, only built and run through its public API, in the same rounds). Against it, this fork opens the vault 39% faster, searches 17% to 82% faster and uses less memory (−18% for the vault, −3% for backlinks). It wins on three rows: reading Markdown (this fork takes 42% longer), the first backlinks query (1.27 vs 8.56 ms) and the binary (20.0 vs 52.9 MB). On the “你好” search RustSidian 0.6.1 panics in its query parser, so that row has no number. Its editor and explorer have no equivalent measurement.
+The full table also includes [RustSidian](https://github.com/siddarth1872004/RustSidian) (commit `399a900`, only built and run through its public API, in the same rounds). Against it, this fork opens the vault 32% faster, searches 23% to 89% faster and uses less memory (−19% for the vault, −11% for backlinks). It wins on three rows: reading Markdown (this fork takes 65% longer), the first backlinks query (1.32 vs 3.22 ms) and the binary (20.0 vs 52.9 MB). The Markdown row compares different work: this fork's read already builds all of the editor's decoration, RustSidian's only builds a tree of blocks. On the “你好” search RustSidian 0.6.1 panics in its query parser, so that row has no number. Its editor and explorer have no equivalent measurement.
 
 <p align="center">
 <picture>
@@ -339,53 +339,53 @@ The full table also includes [RustSidian](https://github.com/siddarth1872004/Rus
 <!-- medicoes:inicio -->
 | Measurement | This fork | Upstream | Difference | RustSidian | This fork vs RustSidian |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Editor, 20 repeated blocks: typing | 436 µs | 814 µs | -46% | - | - |
-| Editor, 20 repeated blocks: idle | 30.0 µs | 138 µs | -78% | - | - |
-| Editor, 20 repeated blocks: first frame | 21.0 ms | 23.4 ms | -10% | - | - |
-| Editor, 200 repeated blocks: typing | 1.33 ms | 3.96 ms | -67% | - | - |
-| Editor, 200 repeated blocks: idle | 79.5 µs | 1.17 ms | -93% | - | - |
-| Editor, 200 repeated blocks: first frame | 16.4 ms | 27.2 ms | -40% | - | - |
-| Editor, 500 repeated blocks: typing | 3.37 ms | 10.1 ms | -67% | - | - |
-| Editor, 500 repeated blocks: idle | 234 µs | 2.95 ms | -92% | - | - |
-| Editor, 500 repeated blocks: first frame | 36.1 ms | 61.5 ms | -41% | - | - |
-| Editor, 20 diverse blocks: typing | 454 µs | 820 µs | -45% | - | - |
-| Editor, 20 diverse blocks: idle | 31.0 µs | 139 µs | -78% | - | - |
-| Editor, 20 diverse blocks: first frame | 23.1 ms | 26.1 ms | -11% | - | - |
-| Editor, 200 diverse blocks: typing | 1.39 ms | 4.01 ms | -65% | - | - |
-| Editor, 200 diverse blocks: idle | 77.0 µs | 1.20 ms | -94% | - | - |
-| Editor, 200 diverse blocks: first frame | 37.2 ms | 56.9 ms | -35% | - | - |
-| Editor, 500 diverse blocks: typing | 3.49 ms | 10.3 ms | -66% | - | - |
-| Editor, 500 diverse blocks: idle | 234 µs | 3.00 ms | -92% | - | - |
-| Editor, 500 diverse blocks: first frame | 73.4 ms | 112 ms | -35% | - | - |
-| Editor, 564 KB note: typing | 28.8 ms | 96.4 ms | -70% | - | - |
-| Editor, 564 KB note: idle | 4.09 ms | 30.5 ms | -87% | - | - |
-| Editor, 564 KB note: first frame | 318 ms | 519 ms | -39% | - | - |
-| Open the 5000-note vault, no index snapshot | 14.8 ms | 16.8 ms | -12% | 24.3 ms | -39% |
-| Parse 104 KB of Markdown | 2.53 ms | 3.86 ms | -34% | 1.78 ms | **+42%** |
-| First search (“connected”, 5000 notes) | 1.51 ms | 2.14 ms | -30% | 8.58 ms | -82% |
-| Repeated search: “note 04999” | 0.28 ms | 0.39 ms | -27% | 0.34 ms | -17% |
-| Repeated search: “你好” | 0.09 ms | 0.63 ms | -86% | - | - |
-| Repeated search: absent term | 0.09 ms | 0.18 ms | -52% | 0.14 ms | -37% |
-| Backlinks, 2000 notes: index | 5.73 ms | 6.18 ms | -7% | 6.03 ms | -5% |
-| Backlinks: first query | 8.56 ms | 13.5 ms | -37% | 1.27 ms | **+575%** |
-| Explorer, 100 notes: ui | 54.5 µs | 62.0 µs | -12% | - | - |
-| Explorer, 100 notes: tessellation | 6.00 µs | 6.00 µs | +0% | - | - |
-| Explorer, 1000 notes: ui | 57.0 µs | 92.5 µs | -38% | - | - |
+| Editor, 20 repeated blocks: typing | 486 µs | 860 µs | -43% | - | - |
+| Editor, 20 repeated blocks: idle | 30.0 µs | 154 µs | -81% | - | - |
+| Editor, 20 repeated blocks: first frame | 22.7 ms | 24.9 ms | -9% | - | - |
+| Editor, 200 repeated blocks: typing | 1.33 ms | 4.23 ms | -69% | - | - |
+| Editor, 200 repeated blocks: idle | 84.0 µs | 1.30 ms | -94% | - | - |
+| Editor, 200 repeated blocks: first frame | 19.4 ms | 31.4 ms | -38% | - | - |
+| Editor, 500 repeated blocks: typing | 3.37 ms | 11.2 ms | -70% | - | - |
+| Editor, 500 repeated blocks: idle | 190 µs | 3.21 ms | -94% | - | - |
+| Editor, 500 repeated blocks: first frame | 43.2 ms | 71.0 ms | -39% | - | - |
+| Editor, 20 diverse blocks: typing | 500 µs | 864 µs | -42% | - | - |
+| Editor, 20 diverse blocks: idle | 30.0 µs | 152 µs | -80% | - | - |
+| Editor, 20 diverse blocks: first frame | 25.0 ms | 27.3 ms | -9% | - | - |
+| Editor, 200 diverse blocks: typing | 1.36 ms | 4.24 ms | -68% | - | - |
+| Editor, 200 diverse blocks: idle | 87.5 µs | 1.31 ms | -93% | - | - |
+| Editor, 200 diverse blocks: first frame | 40.4 ms | 59.5 ms | -32% | - | - |
+| Editor, 500 diverse blocks: typing | 3.48 ms | 11.4 ms | -69% | - | - |
+| Editor, 500 diverse blocks: idle | 204 µs | 3.33 ms | -94% | - | - |
+| Editor, 500 diverse blocks: first frame | 80.1 ms | 117 ms | -32% | - | - |
+| Editor, 564 KB note: typing | 30.1 ms | 99.9 ms | -70% | - | - |
+| Editor, 564 KB note: idle | 3.06 ms | 32.7 ms | -91% | - | - |
+| Editor, 564 KB note: first frame | 376 ms | 592 ms | -37% | - | - |
+| Open the 5000-note vault, no index snapshot | 24.9 ms | 26.0 ms | -4% | 36.4 ms | -32% |
+| Parse 104 KB of Markdown | 2.97 ms | 4.24 ms | -30% | 1.80 ms | **+65%** |
+| First search (“connected”, 5000 notes) | 1.62 ms | 2.61 ms | -38% | 14.2 ms | -89% |
+| Repeated search: “note 04999” | 0.32 ms | 0.45 ms | -28% | 0.41 ms | -23% |
+| Repeated search: “你好” | 0.10 ms | 0.83 ms | -88% | - | - |
+| Repeated search: absent term | 0.10 ms | 0.22 ms | -53% | 0.15 ms | -32% |
+| Backlinks, 2000 notes: index | 8.83 ms | 9.31 ms | -5% | 9.00 ms | -2% |
+| Backlinks: first query | 3.22 ms | 15.2 ms | -79% | 1.32 ms | **+143%** |
+| Explorer, 100 notes: ui | 52.0 µs | 61.0 µs | -15% | - | - |
+| Explorer, 100 notes: tessellation | 6.00 µs | 7.00 µs | -14% | - | - |
+| Explorer, 1000 notes: ui | 56.0 µs | 90.0 µs | -38% | - | - |
 | Explorer, 1000 notes: tessellation | 6.00 µs | 7.00 µs | -14% | - | - |
-| Explorer, 5000 notes: ui | 68.0 µs | 228 µs | -70% | - | - |
-| Explorer, 5000 notes: tessellation | 6.00 µs | 7.50 µs | -20% | - | - |
-| Memory: editor, repeated blocks | 54.8 MB | 66.5 MB | -18% | - | - |
-| Memory: editor, diverse blocks | 63.6 MB | 76.4 MB | -17% | - | - |
+| Explorer, 5000 notes: ui | 71.0 µs | 236 µs | -70% | - | - |
+| Explorer, 5000 notes: tessellation | 6.50 µs | 8.00 µs | -19% | - | - |
+| Memory: editor, repeated blocks | 55.1 MB | 66.5 MB | -17% | - | - |
+| Memory: editor, diverse blocks | 63.3 MB | 76.7 MB | -17% | - | - |
 | Memory: editor, big note | 190 MB | 238 MB | -20% | - | - |
-| Memory: 5000-note vault | 12.6 MB | 16.6 MB | -24% | 15.3 MB | -18% |
-| Memory: backlinks | 6.86 MB | 7.20 MB | -5% | 7.06 MB | -3% |
-| Memory: explorer | 15.8 MB | 21.4 MB | -26% | - | - |
+| Memory: 5000-note vault | 12.4 MB | 16.6 MB | -26% | 15.3 MB | -19% |
+| Memory: backlinks | 6.18 MB | 7.25 MB | -15% | 6.96 MB | -11% |
+| Memory: explorer | 15.6 MB | 21.1 MB | -26% | - | - |
 | Release binary (Linux) | 52.9 MB | 54.1 MB | -2% | 20.0 MB | **+164%** |
 <!-- medicoes:fim -->
 
 </details>
 
-Source: [run 52458723490](https://github.com/br-bruno-br/rustidian/actions/runs/52458723490) of the [`medicoes.yml`](.github/workflows/medicoes.yml) workflow; data in [`medicoes.json`](docs/images/readme/medicoes/medicoes.json).
+Source: [run 52548308190](https://github.com/br-bruno-br/rustidian/actions/runs/52548308190) of the [`medicoes.yml`](.github/workflows/medicoes.yml) workflow; data in [`medicoes.json`](docs/images/readme/medicoes/medicoes.json).
 
 ### And Obsidian? (external source)
 
