@@ -80,15 +80,19 @@ impl Session {
         let rect = self
             .botao_de_submenu(menu)
             .unwrap_or_else(|| panic!("não há o submenu {menu}"));
+        // O item tem de aparecer numa coluna ao lado, não na do botão: "Tachado", por exemplo,
+        // também está no menu principal.
+        let aberto = |session: &Session| {
+            session
+                .mais_a_direita(item)
+                .is_some_and(|found| !rect.x_range().contains(found.center().x))
+        };
         self.harness.event(egui::Event::PointerMoved(rect.center()));
         self.settle();
-        if self.mais_a_direita(item).is_none() {
+        if !aberto(self) {
             self.pointer_click(rect.center(), egui::PointerButton::Primary);
         }
-        assert!(
-            self.mais_a_direita(item).is_some(),
-            "o submenu {menu} não mostrou {item}"
-        );
+        assert!(aberto(self), "o submenu {menu} não mostrou {item}");
     }
 
     fn escolher(&mut self, item: &str) {
