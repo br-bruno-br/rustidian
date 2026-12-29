@@ -255,6 +255,13 @@ pub struct NotesApp {
     find: crate::editor_ui::Find,
     editor: crate::editor_ui::Editor,
     title: crate::title_ui::Title,
+    /// O título e as propriedades do painel sem o foco (os de `title` e `properties` são os do
+    /// painel `pane_state_owner`, o que tinha o foco no último alinhamento).
+    pane_title: crate::title_ui::Title,
+    pane_properties: crate::properties_ui::Properties,
+    pane_state_owner: usize,
+    /// O painel que acabou de fechar, até o próximo alinhamento.
+    pane_closed: Option<usize>,
     pending_anchor: Option<String>,
     new_tab_gesture: bool,
     /// Ctrl+Alt+clique (ou Ctrl+Alt+Enter) num link: abrir no outro painel.
@@ -419,6 +426,10 @@ impl NotesApp {
             find: Default::default(),
             editor: Default::default(),
             title: Default::default(),
+            pane_title: Default::default(),
+            pane_properties: Default::default(),
+            pane_state_owner: 0,
+            pane_closed: None,
             pending_anchor: None,
             new_tab_gesture: false,
             split_gesture: false,
@@ -1132,6 +1143,8 @@ impl NotesApp {
                             .map(|n| n.path.clone());
                         self.tabs.clear();
                         self.card_tabs.clear();
+                        // Nada do quadro do cofre antigo se grava no novo.
+                        self.canvases.largar_edicoes(None);
                         self.active = 0;
                         self.search.clear();
                         self.refresh_due = None;
@@ -2426,6 +2439,7 @@ impl NotesApp {
         self.tabs.iter().any(|tab| tab.document.dirty())
             || self.card_tabs.iter().any(|tab| tab.document.dirty())
             || self.desenhos.tem_texto_pendente()
+            || self.canvases.tem_edicao_pendente(&self.tabs)
     }
 
     fn new_tab(&mut self) {
@@ -2581,13 +2595,44 @@ impl NotesApp {
     /// Confirma e grava o campo de texto que ficou aberto num desenho. `todos`: também nos que
     /// estão na tela (salvar, fechar, sair).
     fn encerrar_desenhos(&mut self, todos: bool) {
+        if todos {
+            // O mesmo vale para o texto de cartão, grupo ou aresta aberto num quadro.
+            self.canvases.confirmar_edicoes(&mut self.tabs);
+        }
         let (sobras, erros) = self.desenhos.encerrar(&self.ctx, todos);
         if let Some(erro) = erros.into_iter().last() {
             self.error = Some(erro);
         }
         for sobra in sobras {
-            self.gravar_sobra(sobra);
+            self.gravar_sobra(sobra, "The drawing changed and the edit was not saved");
         }
+    }
+
+    /// O texto que ficou num quadro que a aba deixou vai para o arquivo dele.
+    fn recolher_quadros(&mut self) {
+        let (sobras, perdidas) = self.canvases.recolher_orfas(&self.tabs);
+        for sobra in sobras {
+            self.gravar_sobra(sobra, "The board changed and the edit was not saved");
+        }
+        self.avisar_quadros(perdidas);
+    }
+
+    /// O que não dá para gravar vai no aviso, para não sumir calado. `true` se havia algo.
+    fn avisar_quadros(&mut self, perdidas: Vec<crate::canvas_ui::Perdida>) -> bool {
+        let Some(perdida) = perdidas.last() else {
+            return false;
+        };
+        self.error = Some(format!(
+            "{}: {} — «{}»",
+            rustidian::i18n::t("The board changed and the edit was not saved"),
+            perdida.caminho.display(),
+            perdidas
+                .iter()
+                .map(|perdida| perdida.texto.as_str())
+                .collect::<Vec<_>>()
+                .join("» «")
+        ));
+        true
     }
 
     /// Um campo de texto pendente nunca fica fora de vista: se a gravação o recusou e a aba
@@ -2636,15 +2681,9 @@ impl NotesApp {
 
     /// Grava o texto na aba que ainda tem o desenho; se nenhuma tem, direto no cofre. Nunca passa
     /// por cima de um texto diferente daquele em que a edição foi feita.
-    fn gravar_sobra(&mut self, sobra: rustidian::excalidraw::vista::Sobra) {
+    fn gravar_sobra(&mut self, sobra: rustidian::excalidraw::vista::Sobra, aviso: &'static str) {
         self.settle_saves();
-        let perdido = || {
-            format!(
-                "{}: {}",
-                rustidian::i18n::t("The drawing changed and the edit was not saved"),
-                sobra.caminho.display()
-            )
-        };
+        let perdido = || format!("{}: {}", rustidian::i18n::t(aviso), sobra.caminho.display());
         if let Some(index) = self
             .tabs
             .iter()
@@ -3096,12 +3135,15 @@ impl NotesApp {
                 crate::window::QuitQuestion::UnsavedChanges => Pending::Quit,
             });
         }
-        if ctx
-            .input_mut(|i| i.consume_key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, Key::T))
-        {
-            self.undo_close_tab();
-        } else if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::T)) {
-            self.new_tab();
+        // Com um diálogo aberto, abrir ou fechar abas faria o que ele confirmar cair em outra nota.
+        if self.dialog.is_none() {
+            if ctx.input_mut(|i| {
+                i.consume_key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, Key::T)
+            }) {
+                self.undo_close_tab();
+            } else if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::T)) {
+                self.new_tab();
+            }
         }
         if self.dialog.is_none()
             && ctx.input_mut(|i| {
@@ -3124,10 +3166,13 @@ impl NotesApp {
             self.create_note();
         }
         self.dialog_shortcut(ctx, Key::P, Dialog::Commands);
-        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::E)) {
+        if self.dialog.is_none()
+            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::E))
+        {
             self.toggle_reading();
         }
-        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::W))
+        if self.dialog.is_none()
+            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::W))
             && !self.tabs.is_empty()
         {
             self.request_close_tab_in_pane(self.panes.focus(), self.active);
@@ -3608,6 +3653,10 @@ impl NotesApp {
                 self.find = Default::default();
                 self.title = Default::default();
                 self.properties = Default::default();
+                self.pane_title = Default::default();
+                self.pane_properties = Default::default();
+                self.pane_state_owner = self.panes.focus();
+                self.pane_closed = None;
                 self.pending_anchor = None;
                 self.status = format!("Espaço de trabalho carregado: {name}");
                 self.focus_editor();
@@ -5101,7 +5150,15 @@ impl NotesApp {
     fn sync_panes(&mut self) {
         let live: Vec<u64> = self.tabs.iter().map(Tab::id).collect();
         let current = self.tabs.get(self.active).map(Tab::id);
+        // Qual painel ficou sem abas vivas (o sem foco primeiro): é o que o ajuste fecha.
+        let (count, focus) = (self.panes.len(), self.panes.focus());
+        let emptied = (0..count)
+            .filter(|&pane| self.panes.tabs_of(pane).iter().all(|id| !live.contains(id)))
+            .min_by_key(|&pane| pane == focus);
         self.panes.reconcile(&live, current);
+        if self.panes.len() < count {
+            self.pane_closed = emptied;
+        }
         let wanted = self.panes.focused_active();
         if wanted != current {
             self.active_from_panes();
@@ -5219,6 +5276,7 @@ impl NotesApp {
             return;
         }
         self.panes.close_pane(pane);
+        self.pane_closed = Some(pane);
         self.active_from_panes();
         self.find = Default::default();
         self.focus_editor();
@@ -5235,7 +5293,10 @@ impl NotesApp {
             self.panes.unshow(pane, id);
             match self.panes.tabs_of(pane).last().copied() {
                 Some(next) => self.panes.show_in(pane, next),
-                None => self.panes.close_pane(pane),
+                None => {
+                    self.panes.close_pane(pane);
+                    self.pane_closed = Some(pane);
+                }
             }
             self.active_from_panes();
             self.focus_editor();
@@ -5245,11 +5306,37 @@ impl NotesApp {
         self.request_close_tab(index);
     }
 
+    /// O foco mudou de painel: o título e as propriedades de cada um vão junto com ele, ou o
+    /// nome que estava sendo digitado num painel se perderia.
+    fn align_pane_state(&mut self) {
+        // Um painel fechou: fica o título e as propriedades do painel que sobrou. Ajusta aqui,
+        // fora do desenho dos painéis, onde nada está trocado.
+        if let Some(closed) = self.pane_closed.take() {
+            if self.pane_state_owner == closed {
+                self.swap_pane_state();
+            }
+            self.pane_title = Default::default();
+            self.pane_properties = Default::default();
+            self.pane_state_owner = self.panes.focus();
+        }
+        let focus = self.panes.focus();
+        if self.pane_state_owner != focus {
+            self.swap_pane_state();
+            self.pane_state_owner = focus;
+        }
+    }
+
+    fn swap_pane_state(&mut self) {
+        std::mem::swap(&mut self.title, &mut self.pane_title);
+        std::mem::swap(&mut self.properties, &mut self.pane_properties);
+    }
+
     /// Roda `body` com a aba ativa do painel no lugar de `active`. O painel com o foco desenha
     /// como sempre; o outro não pega o cursor nem a busca do painel focado e usa o seu próprio
     /// jogo de análise do texto. Se o usuário agiu nele (clicou numa aba, abriu uma nova), ele
     /// passa a ser o painel com o foco.
     fn pane_scope(&mut self, pane: usize, body: impl FnOnce(&mut Self)) {
+        self.align_pane_state();
         if pane == self.panes.focus() {
             body(self);
             return;
@@ -5270,7 +5357,9 @@ impl NotesApp {
         let find = std::mem::take(&mut self.find);
         let anchor = self.pending_anchor.take();
         self.editor.swap_caches(&mut self.pane_caches);
+        self.swap_pane_state();
         body(self);
+        self.swap_pane_state();
         self.editor.swap_caches(&mut self.pane_caches);
         // O pulo para um trecho e o "mostrar" são do painel com o foco, não deste.
         self.editor.jump = jump;
@@ -5407,6 +5496,7 @@ impl NotesApp {
 
     fn content(&mut self, ui: &mut egui::Ui) {
         self.sync_panes();
+        self.align_pane_state();
         let background = ui.visuals().window_fill;
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE.fill(background))
@@ -5808,6 +5898,8 @@ impl NotesApp {
             }
             return;
         }
+        // Um quadro que saiu da tela (modo código-fonte) fecha o campo aberto, já no texto.
+        self.canvases.encerrar_edicao(tab);
         // O desenho do Excalidraw: a vista devolve o texto novo ao fim de cada gesto, e ele segue
         // o salvar de sempre. Com a edição desligada, é só para ver.
         if tab.is_drawing_tab() {
@@ -6908,7 +7000,9 @@ impl NotesApp {
                                 Some(ids) => !self.liberar_desenhos(&ids),
                                 None => {
                                     self.encerrar_desenhos(true);
-                                    self.desenhos.tem_texto_pendente()
+                                    let ilegiveis = self.canvases.largar_ilegiveis(&self.tabs);
+                                    self.avisar_quadros(ilegiveis)
+                                        || self.desenhos.tem_texto_pendente()
                                 }
                             };
                         if preso {
@@ -6936,7 +7030,22 @@ impl NotesApp {
                                     .map(|(i, _)| i)
                                     .collect(),
                             };
-                            if indices.into_iter().all(|index| self.save(index)) {
+                            // Sair ou trocar de cofre ou de espaço de trabalho larga também
+                            // as notas editadas dentro de cartões: elas se gravam antes.
+                            let larga_cartoes = matches!(
+                                pending,
+                                Pending::Quit
+                                    | Pending::ConfirmQuit
+                                    | Pending::ChangeVault
+                                    | Pending::OpenVault(..)
+                                    | Pending::LoadWorkspace(_)
+                            );
+                            let mut gravou = indices.into_iter().all(|index| self.save(index));
+                            if gravou && larga_cartoes {
+                                self.settle_saves();
+                                gravou = self.save_cards();
+                            }
+                            if gravou {
                                 let mut next = pending.clone();
                                 if let Pending::RestoreSnapshot(request) = &mut next
                                     && let Some(tab) = self
@@ -6959,6 +7068,13 @@ impl NotesApp {
                             if !matches!(pending, Pending::RestoreSnapshot(_)) {
                                 let largam = self.abas_do_pendente(&pending);
                                 self.desenhos.largar_campos(largam.as_deref());
+                                self.canvases.largar_edicoes(largam.as_deref());
+                                // As notas editadas em cartões também são descartadas, ou o
+                                // salvamento automático as gravaria depois. Trocar de cofre
+                                // ainda pode ser cancelado no diálogo seguinte.
+                                if largam.is_none() && !matches!(pending, Pending::ChangeVault) {
+                                    self.card_tabs.retain(|tab| !tab.document.dirty());
+                                }
                             }
                             self.run_pending(pending.clone(), ctx);
                         }
@@ -7713,6 +7829,7 @@ impl NotesApp {
             })
             .collect();
         self.retarget_boards(source, destination);
+        self.canvases.relocate(source, destination);
         crate::explorer_selection::moved(&self.ctx, source, destination);
         crate::file_tree::relocate_clipboard(&self.ctx, source, destination);
         self.page_preview.close();
@@ -7931,7 +8048,7 @@ impl NotesApp {
         let result = self
             .vault
             .as_mut()
-            .ok_or_else(|| "Abra um cofre primeiro.".to_owned())
+            .ok_or_else(|| rustidian::operations::MoveFailure::from("Abra um cofre primeiro."))
             .and_then(|vault| vault.begin_move_entries(sources, folder, create));
         self.watch_again(released);
         match result {
@@ -7958,14 +8075,20 @@ impl NotesApp {
                 self.refresh_file_views();
             }
             Ok(None) => self.file_move.moved(None),
-            Err(error) => {
-                self.move_failed(error);
-                self.refresh_file_views();
-            }
+            Err(failure) => self.move_interrupted(failure),
         }
         if let Err(error) = self.write_session() {
             self.error = Some(error);
         }
+    }
+
+    /// Um mover em lote parou no meio: o que ficou no lugar novo leva as abas junto.
+    fn move_interrupted(&mut self, failure: rustidian::operations::MoveFailure) {
+        for (from, to) in &failure.moved {
+            self.relocate_tabs(from, to);
+        }
+        self.move_failed(failure.message);
+        self.refresh_file_views();
     }
 
     fn trash_entries(&mut self, ctx: &egui::Context, sources: &[PathBuf]) {
@@ -9142,6 +9265,7 @@ impl NotesApp {
                 self.set_view(View::Live);
                 if self.editor_preferences.inline_title {
                     self.editor.focus = false;
+                    self.align_pane_state();
                     self.title.begin_edit(&path, &title);
                 }
             }
@@ -9936,6 +10060,7 @@ impl eframe::App for NotesApp {
         // O desenho que saiu da tela neste quadro (outra aba, outra nota) fecha o que ficou aberto.
         self.encerrar_desenhos(false);
         self.mostrar_campo_oculto();
+        self.recolher_quadros();
         self.status_follows_scope(&status_before);
     }
 }

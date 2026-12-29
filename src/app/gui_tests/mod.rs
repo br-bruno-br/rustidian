@@ -47,6 +47,7 @@ mod quadro_vivo;
 mod query_leitura;
 mod recentes;
 mod rev_editor;
+mod rev_quadro;
 mod rolar_selecao;
 mod substituir;
 mod tabela;
