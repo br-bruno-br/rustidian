@@ -1,4 +1,5 @@
 //! The same available commands and shortcuts feed the palette and settings.
+use crate::editor::{BlockKind, EditTool, SlashItem};
 use nucleo_matcher::{
     Config, Matcher,
     pattern::{AtomKind, CaseMatching, Normalization, Pattern},
@@ -118,6 +119,76 @@ pub const FORMAT_ALL_TABLES: &str = "Tables: Align all tables in the note";
 /// U27B G1: o cursor vai para o título anterior ou seguinte. Sem atalho: a paleta basta.
 pub const PREVIOUS_HEADING: &str = "Go to previous heading";
 pub const NEXT_HEADING: &str = "Go to next heading";
+
+// Edição: o que o menu "/", a barra e o botão direito fazem, também pela paleta (e, por isso, com
+// atalho configurável). Nenhum tem atalho de fábrica: Ctrl+U já apaga até o começo da linha no
+// campo de texto, e negrito e itálico seguem em Ctrl+B e Ctrl+I.
+pub const FORMAT_BOLD: &str = "Format: Bold";
+pub const FORMAT_ITALIC: &str = "Format: Italic";
+pub const FORMAT_UNDERLINE: &str = "Format: Underline";
+pub const FORMAT_STRIKETHROUGH: &str = "Format: Strikethrough";
+pub const FORMAT_CODE: &str = "Format: Code";
+pub const FORMAT_EQUATION: &str = "Format: Inline equation";
+pub const FORMAT_INTERNAL_LINK: &str = "Format: Internal link";
+pub const FORMAT_EXTERNAL_LINK: &str = "Format: External link";
+pub const FORMAT_CLEAR: &str = "Format: Clear formatting";
+pub const TURN_TEXT: &str = "Turn into: Text";
+pub const TURN_HEADING_1: &str = "Turn into: Heading 1";
+pub const TURN_HEADING_2: &str = "Turn into: Heading 2";
+pub const TURN_HEADING_3: &str = "Turn into: Heading 3";
+pub const TURN_HEADING_4: &str = "Turn into: Heading 4";
+pub const TURN_BULLET: &str = "Turn into: Bulleted list";
+pub const TURN_NUMBERED: &str = "Turn into: Numbered list";
+pub const TURN_TASK: &str = "Turn into: To-do list";
+pub const TURN_QUOTE: &str = "Turn into: Quote";
+pub const TURN_CODE: &str = "Turn into: Code block";
+pub const INSERT_DIVIDER: &str = "Insert: Divider";
+pub const INSERT_CALLOUT: &str = "Insert: Callout";
+pub const INSERT_CODE: &str = "Insert: Code block";
+pub const INSERT_EQUATION: &str = "Insert: Equation block";
+pub const INSERT_MERMAID: &str = "Insert: Mermaid diagram";
+pub const INSERT_IMAGE: &str = "Insert: Image";
+pub const INSERT_EMBED: &str = "Insert: Embedded note";
+pub const INSERT_CONTENTS: &str = "Insert: Table of contents";
+
+/// Os comandos de edição e o que cada um faz.
+pub const EDIT_COMMANDS: [(&str, EditTool); 27] = [
+    (FORMAT_BOLD, EditTool::Wrap("**", "**")),
+    (FORMAT_ITALIC, EditTool::Wrap("*", "*")),
+    (FORMAT_UNDERLINE, EditTool::Underline),
+    (FORMAT_STRIKETHROUGH, EditTool::Wrap("~~", "~~")),
+    (FORMAT_CODE, EditTool::Wrap("`", "`")),
+    (FORMAT_EQUATION, EditTool::Wrap("$", "$")),
+    (FORMAT_INTERNAL_LINK, EditTool::Wrap("[[", "]]")),
+    (FORMAT_EXTERNAL_LINK, EditTool::ExternalLink),
+    (FORMAT_CLEAR, EditTool::ClearFormatting),
+    (TURN_TEXT, EditTool::Turn(BlockKind::Paragraph)),
+    (TURN_HEADING_1, EditTool::Turn(BlockKind::Heading(1))),
+    (TURN_HEADING_2, EditTool::Turn(BlockKind::Heading(2))),
+    (TURN_HEADING_3, EditTool::Turn(BlockKind::Heading(3))),
+    (TURN_HEADING_4, EditTool::Turn(BlockKind::Heading(4))),
+    (TURN_BULLET, EditTool::Turn(BlockKind::Bullet)),
+    (TURN_NUMBERED, EditTool::Turn(BlockKind::Numbered)),
+    (TURN_TASK, EditTool::Turn(BlockKind::Task)),
+    (TURN_QUOTE, EditTool::Turn(BlockKind::Quote)),
+    (TURN_CODE, EditTool::Turn(BlockKind::CodeBlock)),
+    (INSERT_DIVIDER, EditTool::Insert(SlashItem::Rule)),
+    (INSERT_CALLOUT, EditTool::Insert(SlashItem::Callout)),
+    (INSERT_CODE, EditTool::Insert(SlashItem::CodeBlock)),
+    (INSERT_EQUATION, EditTool::Insert(SlashItem::Equation)),
+    (INSERT_MERMAID, EditTool::Insert(SlashItem::Mermaid)),
+    (INSERT_IMAGE, EditTool::Insert(SlashItem::Image)),
+    (INSERT_EMBED, EditTool::Insert(SlashItem::NoteEmbed)),
+    (INSERT_CONTENTS, EditTool::Insert(SlashItem::Contents)),
+];
+
+/// A ação do comando de edição `name`; `None` se não é um deles.
+pub fn edit_tool(name: &str) -> Option<EditTool> {
+    EDIT_COMMANDS
+        .iter()
+        .find(|(command, _)| *command == name)
+        .map(|(_, tool)| *tool)
+}
 
 pub struct Command {
     pub name: &'static str,
@@ -371,6 +442,141 @@ pub const ALL: &[Command] = &[
     },
     Command {
         name: FORMAT_ALL_TABLES,
+        shortcut: "",
+        scope: Scope::Editor,
+    },
+    Command {
+        name: FORMAT_BOLD,
+        shortcut: "",
+        scope: Scope::Editor,
+    },
+    Command {
+        name: FORMAT_ITALIC,
+        shortcut: "",
+        scope: Scope::Editor,
+    },
+    Command {
+        name: FORMAT_UNDERLINE,
+        shortcut: "",
+        scope: Scope::Editor,
+    },
+    Command {
+        name: FORMAT_STRIKETHROUGH,
+        shortcut: "",
+        scope: Scope::Editor,
+    },
+    Command {
+        name: FORMAT_CODE,
+        shortcut: "",
+        scope: Scope::Editor,
+    },
+    Command {
+        name: FORMAT_EQUATION,
+        shortcut: "",
+        scope: Scope::Editor,
+    },
+    Command {
+        name: FORMAT_INTERNAL_LINK,
+        shortcut: "",
+        scope: Scope::Editor,
+    },
+    Command {
+        name: FORMAT_EXTERNAL_LINK,
+        shortcut: "",
+        scope: Scope::Editor,
+    },
+    Command {
+        name: FORMAT_CLEAR,
+        shortcut: "",
+        scope: Scope::Editor,
+    },
+    Command {
+        name: TURN_TEXT,
+        shortcut: "",
+        scope: Scope::Editor,
+    },
+    Command {
+        name: TURN_HEADING_1,
+        shortcut: "",
+        scope: Scope::Editor,
+    },
+    Command {
+        name: TURN_HEADING_2,
+        shortcut: "",
+        scope: Scope::Editor,
+    },
+    Command {
+        name: TURN_HEADING_3,
+        shortcut: "",
+        scope: Scope::Editor,
+    },
+    Command {
+        name: TURN_HEADING_4,
+        shortcut: "",
+        scope: Scope::Editor,
+    },
+    Command {
+        name: TURN_BULLET,
+        shortcut: "",
+        scope: Scope::Editor,
+    },
+    Command {
+        name: TURN_NUMBERED,
+        shortcut: "",
+        scope: Scope::Editor,
+    },
+    Command {
+        name: TURN_TASK,
+        shortcut: "",
+        scope: Scope::Editor,
+    },
+    Command {
+        name: TURN_QUOTE,
+        shortcut: "",
+        scope: Scope::Editor,
+    },
+    Command {
+        name: TURN_CODE,
+        shortcut: "",
+        scope: Scope::Editor,
+    },
+    Command {
+        name: INSERT_DIVIDER,
+        shortcut: "",
+        scope: Scope::Editor,
+    },
+    Command {
+        name: INSERT_CALLOUT,
+        shortcut: "",
+        scope: Scope::Editor,
+    },
+    Command {
+        name: INSERT_CODE,
+        shortcut: "",
+        scope: Scope::Editor,
+    },
+    Command {
+        name: INSERT_EQUATION,
+        shortcut: "",
+        scope: Scope::Editor,
+    },
+    Command {
+        name: INSERT_MERMAID,
+        shortcut: "",
+        scope: Scope::Editor,
+    },
+    Command {
+        name: INSERT_IMAGE,
+        shortcut: "",
+        scope: Scope::Editor,
+    },
+    Command {
+        name: INSERT_EMBED,
+        shortcut: "",
+        scope: Scope::Editor,
+    },
+    Command {
+        name: INSERT_CONTENTS,
         shortcut: "",
         scope: Scope::Editor,
     },
@@ -795,6 +1001,33 @@ pub fn label(name: &str) -> &str {
         "Switch appearance" => "Alternar tema claro/escuro",
         "Refresh vault" => "Atualizar cofre",
         "Open settings" => "Abrir configurações",
+        FORMAT_BOLD => "Formatar: Negrito",
+        FORMAT_ITALIC => "Formatar: Itálico",
+        FORMAT_UNDERLINE => "Formatar: Sublinhado",
+        FORMAT_STRIKETHROUGH => "Formatar: Tachado",
+        FORMAT_CODE => "Formatar: Código",
+        FORMAT_EQUATION => "Formatar: Equação na linha",
+        FORMAT_INTERNAL_LINK => "Formatar: Link interno",
+        FORMAT_EXTERNAL_LINK => "Formatar: Link externo",
+        FORMAT_CLEAR => "Formatar: Limpar formatação",
+        TURN_TEXT => "Transformar em: Texto",
+        TURN_HEADING_1 => "Transformar em: Título 1",
+        TURN_HEADING_2 => "Transformar em: Título 2",
+        TURN_HEADING_3 => "Transformar em: Título 3",
+        TURN_HEADING_4 => "Transformar em: Título 4",
+        TURN_BULLET => "Transformar em: Lista com marcadores",
+        TURN_NUMBERED => "Transformar em: Lista numerada",
+        TURN_TASK => "Transformar em: Lista de tarefas",
+        TURN_QUOTE => "Transformar em: Citação",
+        TURN_CODE => "Transformar em: Bloco de código",
+        INSERT_DIVIDER => "Inserir: Linha divisória",
+        INSERT_CALLOUT => "Inserir: Callout",
+        INSERT_CODE => "Inserir: Bloco de código",
+        INSERT_EQUATION => "Inserir: Equação em bloco",
+        INSERT_MERMAID => "Inserir: Diagrama Mermaid",
+        INSERT_IMAGE => "Inserir: Imagem",
+        INSERT_EMBED => "Inserir: Nota incorporada",
+        INSERT_CONTENTS => "Inserir: Sumário",
         PREVIOUS_HEADING | NEXT_HEADING => crate::i18n::t(name),
         other => other,
     }
@@ -1112,6 +1345,26 @@ mod tests {
         assert!(!names("tema").contains(&TRASH_FILE), "{:?}", names("tema"));
         assert!(names("lixeira").contains(&TRASH_FILE));
         assert!(names("trash").contains(&TRASH_FILE));
+    }
+
+    #[test]
+    fn os_comandos_de_edicao_estao_na_paleta_com_nome_em_portugues_e_sem_atalho() {
+        for (name, tool) in EDIT_COMMANDS {
+            let command = ALL.iter().find(|command| command.name == name).expect(name);
+            assert_eq!(command.scope, Scope::Editor, "{name}");
+            assert_eq!(command.shortcut, "", "{name}");
+            assert_eq!(edit_tool(name), Some(tool), "{name}");
+            let shown = label(name);
+            assert_ne!(shown, name, "falta o nome em português");
+            assert_eq!(ranked(shown, Scope::Editor)[0].name, name, "{shown}");
+            assert_eq!(ranked(name, Scope::Editor)[0].name, name);
+            assert!(ranked(shown, Scope::Document).is_empty(), "{shown}");
+        }
+        assert_eq!(edit_tool("Save note"), None);
+        assert_eq!(
+            ranked("sublinhado", Scope::Editor)[0].name,
+            FORMAT_UNDERLINE
+        );
     }
 
     #[test]

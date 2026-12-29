@@ -8968,6 +8968,10 @@ impl NotesApp {
         {
             matches.retain(|command| command.name != rustidian::commands::CLOSE_OTHER_TABS);
         }
+        // Formatar e inserir Markdown não vale num arquivo de código nem num quadro.
+        if tab.is_none_or(|tab| tab.document.is_plain_text()) {
+            matches.retain(|command| rustidian::commands::edit_tool(command.name).is_none());
+        }
         if !self.export_available() {
             matches.retain(|command| !rustidian::commands::is_export_command(command.name));
         }
@@ -9197,6 +9201,18 @@ impl NotesApp {
                 self.editor.insert_text(tab, text);
             }
             "Open settings" => self.ask(Dialog::Settings),
+            name if rustidian::commands::edit_tool(name).is_some() => {
+                if self.editable_note()
+                    && let Some(tool) = rustidian::commands::edit_tool(name)
+                    && let Some(tab) = self
+                        .tabs
+                        .get(self.active)
+                        .filter(|tab| !tab.document.is_plain_text())
+                {
+                    self.editor.run_tool(tab, tool);
+                    ctx.request_repaint();
+                }
+            }
             rustidian::commands::PREVIOUS_HEADING => self.go_to_heading(ctx, false),
             rustidian::commands::NEXT_HEADING => self.go_to_heading(ctx, true),
             rustidian::commands::INSERT_TABLE if self.editable_note() => {
