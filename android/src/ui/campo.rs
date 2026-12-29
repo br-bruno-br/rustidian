@@ -44,6 +44,12 @@ pub fn Campo(texto: String, on_aviso: EventHandler<String>) -> Element {
             autocapitalize: "sentences",
             autofocus: vazia,
             readonly: esperando,
+            // Nota grande ainda em só leitura: o foco pede outra apresentação do `texto.js`.
+            onfocus: move |_| {
+                if esperando {
+                    let _ = document::eval(SCRIPT_TEXTO);
+                }
+            },
             oninput: move |e| {
                 reserva.borrow_mut().trocar_tudo(&e.value());
                 edicao.digitou(e.value());
@@ -63,7 +69,7 @@ pub fn Campo(texto: String, on_aviso: EventHandler<String>) -> Element {
                             pronto.set(true);
                         }
                     }
-                    Recebido::Parcial => {}
+                    Recebido::Parcial | Recebido::Confere => {}
                     Recebido::Completo => {
                         let novo = espelho.borrow().texto().to_string();
                         if novo.len() as u64 > LIMITE_NOTA && !avisou_limite.replace(true) {
@@ -82,7 +88,7 @@ pub fn Campo(texto: String, on_aviso: EventHandler<String>) -> Element {
         }
         if esperando {
             p { class: "estado salvando", role: "status",
-                "Nota grande: preparando o salvamento (só leitura até lá)."
+                "Nota grande: preparando o salvamento (só leitura até lá). Se não liberar, toque no texto para tentar de novo."
             }
         }
     }

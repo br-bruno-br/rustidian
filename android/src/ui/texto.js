@@ -6,10 +6,16 @@
 // é segurado na captura e vai só o trecho que mudou, em pedaços pequenos, por um campo escondido:
 // o mesmo pedido síncrono, na ordem dos toques. O Rust confirma com `preventDefault`.
 (function () {
-  if (window.__texto) return;
+  // Rodar de novo (o campo de uma nota grande ganhou o foco) é pedir outra apresentação.
+  if (window.__texto) {
+    window.__texto.tentar();
+    return;
+  }
   const PEDACO = 1500;
-  const bases = new WeakMap(); // campo -> o texto que o Rust já tem
-  const vistos = new WeakSet(); // canais já apresentados
+  // campo -> o texto que o Rust já tem; `null` é "não sei": o próximo envio leva tudo.
+  const bases = new WeakMap();
+  const vistos = new WeakSet(); // canais já vistos
+  const confirmados = new WeakSet(); // canais que o Rust já respondeu
   let segurando = 0;
 
   const comoNoCampo = (s) => s.replace(/\r\n?/g, '\n');
@@ -68,22 +74,49 @@
     a.__fim = setTimeout(() => a.remove(), 9000);
   };
 
+  // FNV-1a das unidades UTF-16: a mesma conta de logica/espelho.rs.
+  function resumo(s) {
+    let h = 0x811c9dc5;
+    for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 0x01000193);
+    return h >>> 0;
+  }
+
+  const canalDe = (ta) => ta.parentNode && ta.parentNode.querySelector('input.canal-texto');
+
   // Manda o que mudou desde a última vez. `true` se o Rust está com o texto do campo.
   function enviar(ta) {
-    const canal = ta.parentNode && ta.parentNode.querySelector('input.canal-texto');
-    if (!canal) return false;
+    const canal = canalDe(ta);
+    // Sem canal o texto vai pelo caminho comum do Dioxus: aqui não se sabe o que chegou.
+    if (!canal) {
+      bases.set(ta, null);
+      return false;
+    }
     const antes = bases.has(ta) ? bases.get(ta) : comoNoCampo(ta.defaultValue);
     const agora = ta.value;
     if (antes === agora) return true;
-    const d = diferenca(antes, agora);
     const vai = (lista) => lista.every((p) => mandar(canal, p));
-    // Recusado o trecho, vai o texto inteiro.
-    if (vai(partes(d.a, d.b, d.s, antes.length)) || vai(partes(0, null, agora, null))) {
+    let foi = false;
+    if (antes !== null) {
+      const d = diferenca(antes, agora);
+      foi = vai(partes(d.a, d.b, d.s, antes.length));
+    }
+    // Base desconhecida, ou trecho recusado: vai o texto inteiro.
+    if (foi || vai(partes(0, null, agora, null))) {
       bases.set(ta, agora);
       return true;
     }
+    bases.set(ta, null);
     window.__avisoSolto('Não consegui mandar o texto para salvar. Copie o que escreveu antes de sair.');
     return false;
+  }
+
+  // Ao sair do campo ou da tela: o Rust confere tamanho e resumo; se divergir, vai tudo.
+  function conferir(ta) {
+    if (segurando || !enviar(ta)) return;
+    const texto = inteiro(ta.value);
+    if (mandar(canalDe(ta), { resumo: resumo(texto), n: texto.length })) return;
+    bases.set(ta, null);
+    enviar(ta);
   }
 
   const eOCampo = (t) => !!(t && t.matches && t.matches('textarea.editor'));
@@ -97,19 +130,34 @@
   ['click', 'change'].forEach((nome) => document.addEventListener(nome, (e) => {
     if (eOCampo(e.target)) e.stopPropagation();
   }, true));
-  // Conferência ao sair do campo e ao ir para segundo plano (não deve haver nada pendente).
-  const despejar = () => document.querySelectorAll('textarea.editor').forEach(enviar);
+  // Conferência ao sair do campo, ao ir para segundo plano, no Voltar e nos botões do topo
+  // (Ler, voltar, renomear, apagar): antes de o Rust fazer a parte dele.
+  const campos = () => document.querySelectorAll('textarea.editor');
+  const conferirTudo = () => campos().forEach(conferir);
   document.addEventListener('blur', (e) => {
-    if (eOCampo(e.target) && !segurando) enviar(e.target);
+    if (eOCampo(e.target)) conferir(e.target);
   }, true);
-  window.addEventListener('visibilitychange', despejar, true);
-  window.addEventListener('pagehide', despejar, true);
+  document.addEventListener('click', (e) => {
+    if (e.target && e.target.closest && e.target.closest('.topo button')) conferirTudo();
+  }, true);
+  window.addEventListener('visibilitychange', conferirTudo, true);
+  window.addEventListener('pagehide', conferirTudo, true);
+  // A ponte (ui/ponte.rs) é instalada depois: este ouvinte corre antes dela.
+  window.addEventListener('popstate', conferirTudo);
+  // O que o campo já tinha quando este script subiu pode ter ido por outro caminho.
+  campos().forEach((ta) => bases.set(ta, null));
 
   // Aperto de mão com cada canal novo: só depois dele uma nota grande aceita escrita.
   function apresentar(canal, vez) {
-    if (!canal.isConnected) return;
-    if (!mandar(canal, { pronto: true }) && vez < 40) setTimeout(() => apresentar(canal, vez + 1), 50);
+    if (!canal.isConnected || confirmados.has(canal)) return;
+    if (mandar(canal, { pronto: true })) confirmados.add(canal);
+    else if (vez < 40) setTimeout(() => apresentar(canal, vez + 1), 50);
   }
+  // De novo, para os canais que ainda não responderam.
+  const tentar = () => document.querySelectorAll('input.canal-texto').forEach((c) => apresentar(c, 39));
+  document.addEventListener('pointerdown', (e) => {
+    if (eOCampo(e.target) && e.target.readOnly) tentar();
+  }, true);
   function procurar() {
     document.querySelectorAll('input.canal-texto').forEach((c) => {
       if (vistos.has(c)) return;
@@ -127,7 +175,9 @@
       segurando = Math.max(0, segurando - 1);
       if (!segurando) enviar(ta);
     },
+    tentar,
     diferenca,
     partes,
+    resumo,
   };
 })();
