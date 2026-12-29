@@ -18,6 +18,9 @@ const QUADRO: &str = r##"{
 	]
 }"##;
 
+/// Marcadores de conflito: não é JSON.
+const ILEGIVEL: &str = "<<<<<<< este\n{}\n=======\n{\"nodes\":[]}\n>>>>>>> outro\n";
+
 const NOTA_DO_CARTAO: &str = "corpo da nota do cartao\n";
 
 const COM_NOTA: &str = r#"{"nodes":[
@@ -140,6 +143,61 @@ fn c1_abrir_outra_nota_na_mesma_aba_grava_o_cartao() {
     session.settle();
     assert!(disco(&session, "Plano.canvas").contains("abc"));
     assert_eq!(disco(&session, "Second.md"), SECOND);
+}
+
+/// Um conflito de sincronização deixou o quadro ilegível no disco, com um cartão em edição.
+fn quadro_ilegivel_com_cartao_em_edicao() -> Session {
+    let mut session = quadro();
+    cartao_novo_em_edicao(&mut session);
+    std::fs::write(session.path("Plano.canvas"), ILEGIVEL).unwrap();
+    let documento = session
+        .app()
+        .vault
+        .as_ref()
+        .unwrap()
+        .open_document(Path::new("Plano.canvas"))
+        .unwrap();
+    let ativa = session.app().active;
+    session.app_mut().tabs[ativa].replace(documento);
+    session.settle();
+    assert_eq!(session.active_text(), ILEGIVEL);
+    session
+}
+
+fn avisou_com_o_texto(session: &Session) {
+    assert_eq!(disco(session, "Plano.canvas"), ILEGIVEL, "nada por cima");
+    let aviso = session.app().error.clone().unwrap_or_default();
+    assert!(aviso.contains("abc"), "{aviso:?}");
+}
+
+#[test]
+fn c1_quadro_ilegivel_no_disco_nao_e_sobrescrito_ao_fechar_a_aba() {
+    let mut session = quadro_ilegivel_com_cartao_em_edicao();
+    let abas = session.app().tabs.len();
+    session.key(CTRL, egui::Key::W);
+    session.settle();
+    assert_eq!(session.app().tabs.len(), abas - 1, "a aba fechou");
+    avisou_com_o_texto(&session);
+}
+
+#[test]
+fn c1_quadro_ilegivel_no_disco_nao_e_sobrescrito_ao_abrir_outra_nota() {
+    let mut session = quadro_ilegivel_com_cartao_em_edicao();
+    session.app_mut().open_note(Path::new("Second.md"));
+    session.settle();
+    avisou_com_o_texto(&session);
+}
+
+#[test]
+fn c1_salvar_e_continuar_com_quadro_ilegivel_para_e_mostra_o_texto() {
+    let mut session = quadro_ilegivel_com_cartao_em_edicao();
+    session.app_mut().change_vault();
+    session.settle();
+    session.harness.get_by_label("Salvar e continuar").click();
+    session.settle();
+    assert!(session.app().pending.is_none());
+    assert!(session.app().dialog.is_none(), "não seguiu para a troca");
+    avisou_com_o_texto(&session);
 }
 
 #[test]
@@ -345,6 +403,27 @@ fn c6_o_nome_digitado_vale_quando_o_foco_passa_ao_outro_painel() {
         session.app().error
     );
     assert!(!session.path("Um.md").exists());
+}
+
+#[test]
+fn c6_fechar_o_painel_nao_passa_o_titulo_dele_ao_que_sobra() {
+    let mut session = Session::open_with(&[("Um.md", b"corpo um\n" as &[u8])]);
+    session.app_mut().show_left = false;
+    session.app_mut().show_right = false;
+    session.open_note("Um");
+    session.command("Dividir à direita");
+    session.settle();
+    session.command("Ir para o outro painel");
+    session.settle();
+    assert_eq!(session.app().panes.focus(), 0);
+    clicar_no_titulo(&mut session, "Um");
+    session.type_text("Rascunho");
+    assert!(session.app().title.editing_for(Path::new("Um.md")));
+    session.app_mut().close_pane(0);
+    session.settle();
+    assert!(!session.app().panes.is_split());
+    assert!(!session.app().title.editing_for(Path::new("Um.md")));
+    assert!(session.path("Um.md").exists());
 }
 
 #[test]

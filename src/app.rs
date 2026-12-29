@@ -2610,9 +2610,29 @@ impl NotesApp {
 
     /// O texto que ficou num quadro que a aba deixou vai para o arquivo dele.
     fn recolher_quadros(&mut self) {
-        for sobra in self.canvases.recolher_orfas(&self.tabs) {
+        let (sobras, perdidas) = self.canvases.recolher_orfas(&self.tabs);
+        for sobra in sobras {
             self.gravar_sobra(sobra, "The board changed and the edit was not saved");
         }
+        self.avisar_quadros(perdidas);
+    }
+
+    /// O que não dá para gravar vai no aviso, para não sumir calado. `true` se havia algo.
+    fn avisar_quadros(&mut self, perdidas: Vec<crate::canvas_ui::Perdida>) -> bool {
+        let Some(perdida) = perdidas.last() else {
+            return false;
+        };
+        self.error = Some(format!(
+            "{}: {} — «{}»",
+            rustidian::i18n::t("The board changed and the edit was not saved"),
+            perdida.caminho.display(),
+            perdidas
+                .iter()
+                .map(|perdida| perdida.texto.as_str())
+                .collect::<Vec<_>>()
+                .join("» «")
+        ));
+        true
     }
 
     /// Um campo de texto pendente nunca fica fora de vista: se a gravação o recusou e a aba
@@ -6980,7 +7000,9 @@ impl NotesApp {
                                 Some(ids) => !self.liberar_desenhos(&ids),
                                 None => {
                                     self.encerrar_desenhos(true);
-                                    self.desenhos.tem_texto_pendente()
+                                    let ilegiveis = self.canvases.largar_ilegiveis(&self.tabs);
+                                    self.avisar_quadros(ilegiveis)
+                                        || self.desenhos.tem_texto_pendente()
                                 }
                             };
                         if preso {

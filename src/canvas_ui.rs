@@ -701,6 +701,12 @@ pub struct Manager {
     orphans: Vec<CanvasState>,
 }
 
+/// Um texto digitado num quadro que não pôde ser gravado.
+pub struct Perdida {
+    pub caminho: PathBuf,
+    pub texto: String,
+}
+
 #[derive(Default)]
 pub struct Outcome {
     /// Um destino para o app abrir: nota do cofre ou endereço da web.
@@ -833,8 +839,9 @@ impl Manager {
     }
 
     /// Os campos que ficaram abertos num quadro que já não está em aba nenhuma (a aba abriu
-    /// outro arquivo, ou sumiu): o que falta gravar em cada arquivo.
-    pub fn recolher_orfas(&mut self, tabs: &[Tab]) -> Vec<Sobra> {
+    /// outro arquivo, ou sumiu): o que falta gravar em cada arquivo, e o que não dá para gravar
+    /// porque o quadro ficou ilegível no disco.
+    pub fn recolher_orfas(&mut self, tabs: &[Tab]) -> (Vec<Sobra>, Vec<Perdida>) {
         let mut left = std::mem::take(&mut self.orphans);
         let gone: Vec<u64> = self
             .states
@@ -848,19 +855,28 @@ impl Manager {
             .map(|(id, _)| *id)
             .collect();
         left.extend(gone.iter().filter_map(|id| self.states.remove(id)));
-        left.into_iter()
-            .filter_map(|mut state| {
-                if !state.edit_pending() {
-                    return None;
-                }
-                state.apply_edit();
-                Some(Sobra {
+        let (mut sobras, mut perdidas) = (Vec::new(), Vec::new());
+        for mut state in left {
+            if !state.edit_pending() {
+                continue;
+            }
+            // Com o JSON ilegível, o quadro em memória é o de antes da mudança: gravá-lo
+            // apagaria o que veio de fora (por exemplo, a versão do outro aparelho).
+            if state.error.is_some() {
+                perdidas.extend(state.editing.map(|editing| Perdida {
                     caminho: state.path,
-                    antes: state.source,
-                    depois: state.canvas.to_json(),
-                })
-            })
-            .collect()
+                    texto: editing.buffer,
+                }));
+                continue;
+            }
+            state.apply_edit();
+            sobras.push(Sobra {
+                caminho: state.path,
+                antes: state.source,
+                depois: state.canvas.to_json(),
+            });
+        }
+        (sobras, perdidas)
     }
 
     /// Pede que o quadro da aba centralize e selecione o cartão `node_id` quando for desenhado.
