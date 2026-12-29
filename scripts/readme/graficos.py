@@ -119,8 +119,8 @@ def com_unidade(valor, unidade, idioma):
     return f"{numero(valor, idioma)} {unidade}"
 
 
-def diferenca(linha):
-    return (linha["nosso"]["mediana"] / linha["original"]["mediana"] - 1) * 100
+def diferenca(linha, lado="original"):
+    return (linha["nosso"]["mediana"] / linha[lado]["mediana"] - 1) * 100
 
 
 def acima(valor):
@@ -257,22 +257,36 @@ def nome_da_linha(chave, idioma):
     raise SystemExit(f"linha sem nome: {chave}")
 
 
+def comparacao(linha, lado, idioma):
+    """As duas células de um lado: o valor dele e a diferença do nosso contra ele, ou "-"."""
+    outro = linha.get(lado)
+    if not outro or not outro["mediana"]:
+        return ["-", "-"]
+    delta = por_cento(diferenca(linha, lado), idioma)
+    if acima(diferenca(linha, lado)):
+        delta = f"**{delta}**"
+    return [celula(outro, linha["unidade"], idioma), delta]
+
+
 def tabela(dados, idioma):
-    cabeca = ("| Medida | Este fork | Original | Diferença |" if idioma == "pt"
-              else "| Measurement | This fork | Upstream | Difference |")
-    saida = [cabeca, "| --- | ---: | ---: | ---: |"]
+    # A coluna do RustSidian só existe quando a medição o incluiu.
+    lados = ["original"] + (["rustsidian"] if any(l.get("rustsidian") for l in dados["medidas"]) else [])
+    cabeca = (["Medida", "Este fork", "Original", "Diferença"] if idioma == "pt"
+              else ["Measurement", "This fork", "Upstream", "Difference"])
+    if "rustsidian" in lados:
+        cabeca += ["RustSidian", "Nosso vs RustSidian" if idioma == "pt" else "This fork vs RustSidian"]
+    saida = ["| " + " | ".join(cabeca) + " |", "| --- |" + " ---: |" * (len(cabeca) - 1)]
     for linha in dados["medidas"]:
         chave = linha["medida"]
         # "consulta" (mediana 0: o índice já montado) esconde a primeira, que é a que se sente.
         if chave.startswith("detalhe ") or chave == "backlinks 2000: consulta":
             continue
-        if not linha["nosso"] or not linha["original"] or not linha["original"]["mediana"]:
+        if not linha["nosso"] or not any(linha.get(lado) and linha[lado]["mediana"] for lado in lados):
             continue
-        delta = por_cento(diferenca(linha), idioma)
-        if acima(diferenca(linha)):
-            delta = f"**{delta}**"
-        saida.append(f"| {nome_da_linha(chave, idioma)} | {celula(linha['nosso'], linha['unidade'], idioma)} | "
-                     f"{celula(linha['original'], linha['unidade'], idioma)} | {delta} |")
+        celulas = [nome_da_linha(chave, idioma), celula(linha["nosso"], linha["unidade"], idioma)]
+        for lado in lados:
+            celulas += comparacao(linha, lado, idioma)
+        saida.append("| " + " | ".join(celulas) + " |")
     return "\n".join(saida)
 
 

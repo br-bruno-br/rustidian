@@ -79,6 +79,8 @@ pub fn read_image_file(path: &Path) -> Option<Image> {
 
 /// O texto depois do front matter. Sem a linha de fechamento, não há front matter.
 fn strip_front_matter(source: &str) -> &str {
+    // O BOM de alguns editores do Windows não pode esconder a primeira linha `---`.
+    let source = source.strip_prefix('\u{feff}').unwrap_or(source);
     let mut lines = source.split_inclusive('\n');
     if lines
         .next()
@@ -1147,5 +1149,15 @@ mod tests {
             )
             .unwrap();
         }
+    }
+}
+
+#[cfg(test)]
+mod revisao_b {
+    #[test]
+    fn b8_front_matter_depois_do_bom_fica_fora_da_exportacao() {
+        let source = "\u{feff}---\r\nsegredo: 1\r\n---\r\ncorpo\r\n";
+        assert_eq!(super::strip_front_matter(source), "corpo\r\n");
+        assert_eq!(super::strip_front_matter("\u{feff}corpo"), "corpo");
     }
 }

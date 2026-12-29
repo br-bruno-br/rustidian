@@ -288,10 +288,16 @@ fn list_folds(source: &str, parsed: &Markdown) -> Vec<ListFold> {
         let line_start = counted.1 + source[counted.0..start].chars().count();
         counted = (start, line_start);
         let body_start = line_start + source[start..first_end].chars().count();
+        // O cursor fica antes da quebra inteira: nunca entre o `\r` e o `\n`.
+        let ending = if source[start..first_end].ends_with("\r\n") {
+            2
+        } else {
+            1
+        };
         folds.push(ListFold {
             key: format!("li:{}:{nth}", item.key_text),
             marker_chars: line_start + item.indent_chars,
-            line_end_chars: body_start - 1,
+            line_end_chars: body_start - ending,
             body_chars: body_start..body_start + source[first_end..body_end].chars().count(),
             at_eof: body_end == source.len(),
         });
@@ -465,5 +471,18 @@ mod tests {
             found.hidden(&keys(&["1:U:0", "li:a:0"])),
             [lines(source, 2, 3), lines(source, 4, 5)]
         );
+    }
+}
+
+#[cfg(test)]
+mod revisao_b {
+    use super::*;
+
+    #[test]
+    fn b2_o_cursor_da_dobra_de_lista_fica_antes_do_r() {
+        for (source, at) in [("- a\r\n  - b\r\n", 3), ("- a\n  - b\n", 3)] {
+            let folds = Sections::new(source, &Markdown::parse(source)).1;
+            assert_eq!(folds[0].line_end_chars, at, "{source:?}");
+        }
     }
 }
