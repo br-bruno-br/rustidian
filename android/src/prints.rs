@@ -27,6 +27,9 @@ const NOTA_REUNIAO: &str = "# Reunião de sexta\n\nPauta da **reunião** com o *
 /// Segunda nota de exemplo: código, citação, rodapé e o que NÃO pode rodar.
 const NOTA_CODIGO: &str = "# Código e segurança\n\nUm trecho em `Rust`:\n\n```rust\nfn soma(a: i32, b: i32) -> i32 {\n    a + b\n}\n```\n\n> Tachado fica ~~assim~~ e a citação, assim.\n\nTexto com nota de rodapé[^1].\n\n## O que não pode rodar\n\n<script>alert(1)</script>\n\nNo meio da frase <img src=x onerror=alert(1)> aparece como texto. [Este link](javascript:alert(1)) não é link. ![foto](https://exemplo.com/foto.png)\n\n[^1]: Veja a ata de sexta.\n";
 
+/// Nota de exemplo dos callouts e do que a barra escreve.
+const NOTA_AVISOS: &str = "# Avisos\n\n> [!note] Antes de abrir a loja\n> Conferir o caixa e ligar a **vitrine**.\n\n> [!tip] Dica\n> - ==marca-texto== e <u>sublinhado</u>\n> - [ ] uma tarefa dentro\n\n> [!warning]- Recolhido (tocar para abrir)\n> Escondido até o toque.\n\n> [!danger]+ Aberto\n> Com o corpo à vista.\n\n> [!success]\n\n> Uma citação comum continua igual.\n";
+
 fn cofre_de_exemplo(raiz: &Path) -> Servicos {
     let c = Cofre::abrir(raiz.to_path_buf()).unwrap();
     for pasta in ["Diário", "Projetos", "Receitas"] {
@@ -42,6 +45,7 @@ fn cofre_de_exemplo(raiz: &Path) -> Servicos {
     c.salvar_nota("Projetos/Projeto Alfa.md", "# Projeto Alfa\n")
         .unwrap();
     c.salvar_nota("Sem título.md", "").unwrap();
+    c.salvar_nota("Avisos.md", NOTA_AVISOS).unwrap();
     c.salvar_nota("Diário/2026-11-18.md", "Hoje testei o app no celular.\n")
         .unwrap();
     Servicos::de_local(Local {
@@ -238,6 +242,66 @@ fn nota_abre_com_o_texto_e_indicador_salvo() {
     assert!(html.contains("Renomear a nota"));
     // O botão que leva para a leitura formatada.
     assert!(html.contains("aria-label=\"Ler a nota formatada\""));
+}
+
+#[test]
+fn nota_tem_a_barra_de_formatacao_e_os_dois_paineis() {
+    let t = tempfile::tempdir().unwrap();
+    let html = renderizar(
+        cofre_de_exemplo(&t.path().join("Cofre")),
+        Some(Rota::Nota {
+            caminho: "Ideias de app.md".into(),
+        }),
+    );
+    for rotulo in [
+        "Inserir bloco",
+        "Formatar o texto",
+        "Transformar em",
+        "Inserir imagem",
+        "Diminuir o recuo",
+        "Aumentar o recuo",
+        "Desfazer",
+        "Refazer",
+        "Fechar o teclado",
+        "Negrito",
+        "Itálico",
+        "Sublinhado",
+        "Tachado",
+        "Marca-texto",
+        "Link para outra nota",
+        "Equação",
+    ] {
+        assert!(
+            html.contains(&format!("aria-label=\"{rotulo}\"")),
+            "faltou {rotulo:?}"
+        );
+    }
+    for esperado in [
+        "data-acao=\"novo-tabela\"",
+        "data-acao=\"novo-mermaid\"",
+        "data-acao=\"vira-titulo4\"",
+        "data-painel=\"mais\"",
+        "data-painel=\"virar\"",
+    ] {
+        assert!(html.contains(esperado), "faltou {esperado:?}");
+    }
+}
+
+#[test]
+fn leitura_desenha_callouts_marca_e_sublinhado() {
+    let t = tempfile::tempdir().unwrap();
+    let html = leitura(cofre_de_exemplo(&t.path().join("Cofre")), "Avisos.md");
+    for esperado in [
+        "callout callout-azul",
+        "callout callout-laranja",
+        "<details class=",
+        "<mark>marca-texto</mark>",
+        "<u>sublinhado</u>",
+        "<blockquote>",
+    ] {
+        assert!(html.contains(esperado), "faltou {esperado:?} em {html}");
+    }
+    assert!(!html.contains("[!"), "{html}");
 }
 
 fn leitura(servicos: Servicos, caminho: &str) -> String {
@@ -551,7 +615,11 @@ fn gravar_html_das_telas() {
             ),
         ),
         ("leitura", leitura(servicos.clone(), "Reunião de sexta.md")),
-        ("leitura-codigo", leitura(servicos, "Código e segurança.md")),
+        (
+            "leitura-codigo",
+            leitura(servicos.clone(), "Código e segurança.md"),
+        ),
+        ("leitura-avisos", leitura(servicos, "Avisos.md")),
         (
             "dialogo-pasta",
             format!(

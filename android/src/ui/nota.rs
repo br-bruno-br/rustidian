@@ -1,6 +1,8 @@
 //! Tela Nota: o editor de uma nota. Título = nome do arquivo (tocar para renomear),
 //! salvamento automático e indicador "Salvo / Salvando…".
 //!
+//! Abaixo do campo fica a barra de formatação (`ui/barra.rs`).
+//!
 //! O botão "Ler" no topo troca esta tela pela `Leitura` da mesma nota (a nota formatada, em
 //! `ui/leitura.rs`); antes de trocar o texto digitado é gravado.
 
@@ -13,6 +15,7 @@ use crate::logica::rascunho::Estado;
 use crate::rota::{Navegacao, Rota};
 use crate::servicos::Servicos;
 
+use super::barra::Barra;
 use super::dialogo::{DialogoConfirmar, DialogoTexto};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -228,6 +231,10 @@ pub fn Nota(caminho: String) -> Element {
                 }
             }
             {editor(aberta.read().clone(), servicos.cofre.clone(), edicao, nav.recarga())}
+            // A barra fica fora do `editor`: o campo pode ser refeito (recarga) sem desligá-la.
+            if aberta.read().is_ok() {
+                Barra { on_aviso: move |msg| aviso.set(Some(msg)) }
+            }
             {dialogo}
         }
     }

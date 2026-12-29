@@ -16,6 +16,7 @@
   --salvo: #2e7d4f;
   --pressionado: #ececf0;
   --sombra: rgba(0, 0, 0, 0.35);
+  --marca-fundo: #ffe58a;
 }
 @media (prefers-color-scheme: dark) {
   :root {
@@ -32,6 +33,7 @@
     --salvo: #7fd49b;
     --pressionado: #28282e;
     --sombra: rgba(0, 0, 0, 0.6);
+    --marca-fundo: #6b5610;
   }
 }
 
@@ -243,6 +245,81 @@ button:active { background: var(--pressionado); }
 .estado.salvo { color: var(--salvo); }
 .estado.erro { color: var(--perigo); }
 
+/* Barra de formatação (ui/barra.rs): acima do teclado; os painéis entram no lugar dele. */
+.tela:has(.barra-area) .estado { padding: 3px 16px; }
+.barra-area {
+  flex: none;
+  background: var(--superficie);
+  border-top: 1px solid var(--linha);
+  padding-bottom: env(safe-area-inset-bottom);
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+.barra-area [hidden] { display: none !important; }
+.barra { display: flex; align-items: center; padding: 2px 4px; }
+.faixa {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scrollbar-width: none;
+  touch-action: pan-x;
+}
+.faixa::-webkit-scrollbar { display: none; }
+.barra button {
+  flex: none;
+  width: 48px;
+  height: 48px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 12px;
+}
+.barra button[aria-expanded="true"] { background: var(--pressionado); color: var(--acento); }
+.barra .fecha-teclado { border-left: 1px solid var(--linha); border-radius: 0 12px 12px 0; color: var(--suave); }
+.desenho { width: 24px; height: 24px; }
+.letras { font-size: 18px; font-weight: 600; }
+.letras.negrito { font-weight: 800; }
+.letras.italico { font-style: italic; font-family: Georgia, "Noto Serif", serif; font-size: 20px; }
+.letras.sublinhado { text-decoration: underline; text-underline-offset: 3px; }
+.letras.tachado { text-decoration: line-through; }
+.letras.mono { font-family: ui-monospace, "Roboto Mono", monospace; font-size: 14px; letter-spacing: -0.5px; }
+.letras .marcado { padding: 1px 5px; border-radius: 4px; background: var(--marca-fundo); }
+.painel {
+  height: min(46dvh, 380px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 4px 10px 12px;
+  border-top: 1px solid var(--linha);
+  background: var(--fundo);
+}
+.painel-titulo { margin: 8px 4px 8px; font-size: 13px; font-weight: 650; color: var(--suave); }
+.grade { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.painel .item {
+  min-width: 0;
+  min-height: 48px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 4px 10px;
+  border: 1px solid var(--linha);
+  border-radius: 12px;
+  background: var(--superficie);
+  text-align: left;
+  font-size: 16px;
+}
+.painel .marca {
+  flex: none;
+  width: 58px;
+  overflow: hidden;
+  white-space: nowrap;
+  font-family: ui-monospace, "Roboto Mono", monospace;
+  font-size: 12px;
+  color: var(--suave);
+}
+
 /* Diálogos */
 .fundo {
   position: fixed;
@@ -375,6 +452,47 @@ button:active { background: var(--pressionado); }
 .leitura .nota-rodape { color: var(--acento); font-weight: 650; }
 .leitura .rodape-notas { font-size: 15px; color: var(--suave); }
 .leitura .rodape-notas p { margin: 0; }
+
+.leitura u { text-underline-offset: 3px; }
+.leitura mark { padding: 0 2px; border-radius: 3px; background: var(--marca-fundo); color: inherit; }
+
+/* Callout: `> [!tipo] Título`. A cor vem do tipo; com `-` ou `+` recolhe ao tocar no título. */
+.leitura .callout {
+  --cor: #2b66d9;
+  margin: 0.8em 0;
+  border-left: 4px solid var(--cor);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--cor) 11%, var(--superficie));
+  overflow: hidden;
+}
+.leitura .callout-titulo {
+  display: block;
+  padding: 9px 14px;
+  font-weight: 650;
+  color: var(--cor);
+}
+.leitura summary.callout-titulo { min-height: 48px; padding-top: 13px; cursor: pointer; list-style: none; }
+.leitura summary.callout-titulo::-webkit-details-marker { display: none; }
+.leitura summary.callout-titulo::after { content: " \25B8"; }
+.leitura details[open] > summary.callout-titulo::after { content: " \25BE"; }
+.leitura .callout-corpo { padding: 0 14px 4px; }
+.leitura .callout-corpo > :first-child { margin-top: 0; }
+.leitura .callout-corpo:empty { display: none; }
+.leitura .callout-verde { --cor: #2e7d4f; }
+.leitura .callout-laranja { --cor: #b45f06; }
+.leitura .callout-vermelho { --cor: #c0392b; }
+.leitura .callout-roxo { --cor: #7a4ec4; }
+.leitura .callout-ciano { --cor: #0b7a8a; }
+.leitura .callout-cinza { --cor: #67676e; }
+@media (prefers-color-scheme: dark) {
+  .leitura .callout { --cor: #7fa8ff; }
+  .leitura .callout-verde { --cor: #7fd49b; }
+  .leitura .callout-laranja { --cor: #f2b36b; }
+  .leitura .callout-vermelho { --cor: #ff8f84; }
+  .leitura .callout-roxo { --cor: #c3a6ff; }
+  .leitura .callout-ciano { --cor: #6fd3e0; }
+  .leitura .callout-cinza { --cor: #9b9ba5; }
+}
 
 /* Caixa de tarefa: área de toque de 44 px, desenho de 22 px. */
 .leitura .caixa {

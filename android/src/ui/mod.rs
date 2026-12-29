@@ -7,6 +7,7 @@ use crate::rota::{Navegacao, Rota};
 use crate::servicos::Servicos;
 use crate::vista::VistaSync;
 
+pub mod barra;
 pub mod dialogo;
 pub mod leitura;
 pub mod lista;
