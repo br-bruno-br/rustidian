@@ -4,6 +4,8 @@ mod conflito;
 pub(crate) mod escritor_ui;
 #[path = "historico_ui.rs"]
 pub(crate) mod historico_ui;
+mod listagem;
+mod memo;
 mod renomear_fundo;
 #[path = "replace_ui.rs"]
 pub(crate) mod replace_ui;
@@ -93,7 +95,7 @@ struct DraggedTab(u64);
 struct PreparedVault {
     vault: Vault,
     tree: Tree,
-    files: rustidian::search::FileMatcher,
+    files: listagem::Files,
     /// A new watcher, or `None` when the current one was updated in place.
     monitoring: Option<Monitoring>,
     /// Folders gained watches after the scan.
@@ -153,7 +155,8 @@ pub struct NotesApp {
     pub(crate) vault: Option<Vault>,
     tree: Tree,
     pub(crate) tabs: Vec<Tab>,
-    closed_tabs: Vec<ClosedTab>,
+    /// As abas fechadas que o Ctrl+Shift+T reabre, com o número que tinham (e voltam a ter).
+    closed_tabs: Vec<(u64, ClosedTab)>,
     /// Os comandos que a paleta rodou nesta sessão, o mais recente primeiro: com a busca vazia,
     /// vêm no topo (como no Obsidian), e repetir um comando vira Ctrl+P, Enter.
     pub(crate) recent_commands: Vec<&'static str>,
@@ -206,7 +209,10 @@ pub struct NotesApp {
     dialog_select_name: bool,
     dialog_selected: usize,
     settings_page: settings_ui::Page,
-    files: rustidian::search::FileMatcher,
+    files: listagem::Files,
+    /// Quantas vezes a árvore ou a busca foram remontadas depois de gravar.
+    #[cfg(test)]
+    listings_built: usize,
     pending: Option<Pending>,
     /// H2b: a nota `X.md` que o app oferece criar, perguntando antes ("Criar a nota X?"), quando
     /// o usuário pede "Nota" num quadro `X.canvas` sem nota par.
@@ -327,6 +333,7 @@ pub struct NotesApp {
     pub(crate) export: crate::export_ui::ExportUi,
     page_preview: crate::page_preview::Manager,
     pub(crate) graph: crate::graph_ui::Manager,
+    memos: memo::Memos,
     pub(crate) canvases: crate::canvas_ui::Manager,
     /// As abas de desenho do Excalidraw (só para ver) e a exportação delas.
     pub(crate) desenhos: rustidian::excalidraw::vista::Gerente,
@@ -394,7 +401,9 @@ impl NotesApp {
             dialog_select_name: false,
             dialog_selected: 0,
             settings_page: Default::default(),
-            files: rustidian::search::FileMatcher::new(Vec::new()),
+            files: listagem::Files::empty(),
+            #[cfg(test)]
+            listings_built: 0,
             pending: None,
             pair_note_ask: None,
             error: None,
@@ -479,6 +488,7 @@ impl NotesApp {
             export: Default::default(),
             page_preview: Default::default(),
             graph: Default::default(),
+            memos: Default::default(),
             canvases: Default::default(),
             desenhos: Default::default(),
             card_tabs: Vec::new(),
@@ -800,7 +810,7 @@ impl NotesApp {
                         vault.open_document(path)?;
                     }
                     let tree = Tree::from_vault(&vault);
-                    let files = rustidian::search::FileMatcher::from_vault(&vault);
+                    let files = listagem::Files::from_vault(&vault);
                     let update = |watch: &mut rustidian::watcher::Watch| {
                         watch.update(&vault.folders, || cancelled.load(Ordering::Relaxed))
                     };
@@ -1226,7 +1236,7 @@ impl NotesApp {
                             let reconciled = vault.reconcile(previous, &mut self.doubtful_missing);
                             if reconciled.changed {
                                 tree = Tree::from_vault(&vault);
-                                files = rustidian::search::FileMatcher::from_vault(&vault);
+                                files = listagem::Files::from_vault(&vault);
                             }
                             if reconciled.recheck {
                                 self.refresh_required = true;
@@ -1611,7 +1621,7 @@ impl NotesApp {
                 }
                 if let Some(vault) = &self.vault {
                     self.tree = Tree::from_vault(vault);
-                    self.files = rustidian::search::FileMatcher::from_vault(vault);
+                    self.files = listagem::Files::from_vault(vault);
                 }
                 self.cache = Default::default();
                 self.search_cache.invalidate();
@@ -1913,7 +1923,7 @@ impl NotesApp {
             Some(Ok(document)) => {
                 if let Some(vault) = &self.vault {
                     self.tree = Tree::from_vault(vault);
-                    self.files = rustidian::search::FileMatcher::from_vault(vault);
+                    self.files = listagem::Files::from_vault(vault);
                     self.search_cache.invalidate();
                 }
                 if other_pane {
@@ -2153,9 +2163,10 @@ impl NotesApp {
             return false;
         }
         if let (Some(vault), Some(tab)) = (&mut self.vault, self.tabs.get_mut(index)) {
+            let before = vault.revision();
             match vault.save(&mut tab.document) {
                 Ok(()) => {
-                    self.saved(index);
+                    self.saved(index, Some(before));
                     return true;
                 }
                 Err(error) => {
@@ -2223,8 +2234,9 @@ impl NotesApp {
                 }) {
                     match (done.result, &mut self.vault) {
                         (Ok(()), Some(vault)) => {
+                            let before = vault.revision();
                             vault.commit_save(&mut self.card_tabs[index].document, done.save.text);
-                            self.card_saved(index);
+                            self.card_saved(index, Some(before));
                         }
                         (Ok(()), None) => {}
                         (Err(error), _) => {
@@ -2237,8 +2249,9 @@ impl NotesApp {
             };
             match (done.result, &mut self.vault) {
                 (Ok(()), Some(vault)) => {
+                    let before = vault.revision();
                     vault.commit_save(&mut self.tabs[index].document, done.save.text);
-                    self.saved(index);
+                    self.saved(index, Some(before));
                 }
                 (Ok(()), None) => {}
                 (Err(error), _) => {
@@ -2251,8 +2264,9 @@ impl NotesApp {
         }
     }
 
-    /// What follows a note's bytes reaching the disk.
-    fn saved(&mut self, index: usize) {
+    /// What follows a note's bytes reaching the disk. `before` é a revisão do cofre antes de
+    /// indexar o gravado; `None` quando mais coisas podem ter mudado junto.
+    fn saved(&mut self, index: usize, before: Option<u64>) {
         let tab = &mut self.tabs[index];
         self.status = format!(
             "{} salvo",
@@ -2263,8 +2277,9 @@ impl NotesApp {
             tab.edited_at = None;
         }
         tab.autosave_failed = false;
+        let path = tab.document.path.clone();
         self.refresh_clean_copies(index);
-        self.after_note_saved();
+        self.after_note_saved_in(before.map(|before| (path.as_path(), before)));
     }
 
     /// Depois de gravar, as outras abas LIMPAS da mesma nota passam a mostrar o que foi gravado.
@@ -2310,8 +2325,14 @@ impl NotesApp {
         self.dialog.is_some() || self.pending.is_some() || self.recovery_manager.active()
     }
 
-    /// What follows any note's bytes reaching the disk (a tab's or a canvas card's).
+    /// What follows bytes reaching the disk when more than one known note may have changed.
     fn after_note_saved(&mut self) {
+        self.after_note_saved_in(None);
+    }
+
+    /// What follows any note's bytes reaching the disk (a tab's or a canvas card's). `note` é a
+    /// nota gravada e a revisão do cofre antes dela.
+    fn after_note_saved_in(&mut self, note: Option<(&Path, u64)>) {
         // Um diálogo aberto (o do histórico, o aviso de restaurar, os de nome e de pasta) mostra o
         // erro da própria ação: o salvamento de outra nota não pode apagá-lo.
         // O aviso de um texto de desenho que não gravou também fica (o Ctrl+S salva logo depois).
@@ -2319,11 +2340,26 @@ impl NotesApp {
             self.error = None;
         }
         if let Some(vault) = &self.vault {
-            self.tree = Tree::from_vault(vault);
-            self.files = rustidian::search::FileMatcher::from_vault(vault);
+            if !self.tree.is_current(vault) {
+                self.tree = Tree::from_vault(vault);
+                #[cfg(test)]
+                {
+                    self.listings_built += 1;
+                }
+            }
+            if !self.files.is_current(vault) {
+                self.files = listagem::Files::from_vault(vault);
+                #[cfg(test)]
+                {
+                    self.listings_built += 1;
+                }
+            }
         }
         self.search_cache.invalidate();
-        self.graph.invalidate();
+        match (&self.vault, note) {
+            (Some(vault), Some((path, before))) => self.graph.note_saved(vault, path, before),
+            _ => self.graph.invalidate(),
+        }
         self.sync.notify_saved();
     }
 
@@ -2352,7 +2388,7 @@ impl NotesApp {
     }
 
     /// What follows a canvas card's note reaching the disk.
-    fn card_saved(&mut self, index: usize) {
+    fn card_saved(&mut self, index: usize, before: Option<u64>) {
         let tab = &mut self.card_tabs[index];
         self.status = format!(
             "{} salvo",
@@ -2362,7 +2398,8 @@ impl NotesApp {
             tab.edited_at = None;
         }
         tab.autosave_failed = false;
-        self.after_note_saved();
+        let path = tab.document.path.clone();
+        self.after_note_saved_in(before.map(|before| (path.as_path(), before)));
     }
 
     /// Saves every note a canvas card edited and nobody saved yet, now.
@@ -2371,12 +2408,13 @@ impl NotesApp {
             if !self.card_tabs[index].document.dirty() {
                 continue;
             }
+            let before = self.vault.as_ref().map(Vault::revision);
             let saved = match (&mut self.vault, self.card_tabs.get_mut(index)) {
                 (Some(vault), Some(tab)) => vault.save(&mut tab.document),
                 _ => continue,
             };
             match saved {
-                Ok(()) => self.card_saved(index),
+                Ok(()) => self.card_saved(index, before),
                 Err(error) => {
                     self.card_tabs[index].autosave_failed = true;
                     self.error = Some(error);
@@ -2608,6 +2646,15 @@ impl NotesApp {
         }
     }
 
+    /// O estado (câmera, desfazer, miniaturas) só fica para as abas que existem ou podem voltar.
+    fn podar_quadros(&mut self) {
+        let tabs = &self.tabs;
+        let closed = &self.closed_tabs;
+        self.canvases.podar(|id| {
+            tabs.iter().any(|tab| tab.id() == id) || closed.iter().any(|(closed, _)| *closed == id)
+        });
+    }
+
     /// O texto que ficou num quadro que a aba deixou vai para o arquivo dele.
     fn recolher_quadros(&mut self) {
         let (sobras, perdidas) = self.canvases.recolher_orfas(&self.tabs);
@@ -2622,8 +2669,13 @@ impl NotesApp {
         let Some(perdida) = perdidas.last() else {
             return false;
         };
+        let onde = self.guardar_nao_gravado(
+            perdidas
+                .iter()
+                .map(|perdida| (perdida.caminho.as_path(), perdida.texto.as_str())),
+        );
         self.error = Some(format!(
-            "{}: {} — «{}»",
+            "{}: {} — «{}»{onde}",
             rustidian::i18n::t("The board changed and the edit was not saved"),
             perdida.caminho.display(),
             perdidas
@@ -2633,6 +2685,46 @@ impl NotesApp {
                 .join("» «")
         ));
         true
+    }
+
+    /// O texto que não pôde ser gravado vai também para um arquivo no estado do app: o aviso some
+    /// com o próximo erro ou salvamento, o arquivo fica. Devolve o trecho do aviso que diz onde
+    /// (vazio se nem isso deu para gravar).
+    fn guardar_nao_gravado<'a>(
+        &self,
+        textos: impl IntoIterator<Item = (&'a Path, &'a str)>,
+    ) -> String {
+        let Some(arquivo) = self.vault.as_ref().and_then(|vault| {
+            rustidian::paths::state_file(&vault.root, "texto-nao-gravado", "txt")
+        }) else {
+            return String::new();
+        };
+        let agora = chrono::Local::now().format("%Y-%m-%d %H:%M:%S");
+        let blocos: String = textos
+            .into_iter()
+            .map(|(caminho, texto)| {
+                format!("==== {agora} · {} ====\n{texto}\n\n", caminho.display())
+            })
+            .collect();
+        // Sempre ao fim: um texto guardado antes nunca é apagado.
+        let gravou = arquivo
+            .parent()
+            .map_or(Ok(()), std::fs::create_dir_all)
+            .and_then(|()| {
+                std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(&arquivo)
+            })
+            .and_then(|mut file| std::io::Write::write_all(&mut file, blocos.as_bytes()));
+        match gravou {
+            Ok(()) => format!(
+                " — {} {}",
+                rustidian::i18n::t("The text was also saved in"),
+                arquivo.display()
+            ),
+            Err(_) => String::new(),
+        }
     }
 
     /// Um campo de texto pendente nunca fica fora de vista: se a gravação o recusou e a aba
@@ -2690,7 +2782,9 @@ impl NotesApp {
             .position(|tab| tab.document.path == sobra.caminho)
         {
             if self.tabs[index].document.text != sobra.antes {
-                self.error = Some(perdido());
+                let onde =
+                    self.guardar_nao_gravado([(sobra.caminho.as_path(), sobra.depois.as_str())]);
+                self.error = Some(format!("{}{onde}", perdido()));
                 return;
             }
             self.tabs[index].document.text = sobra.depois;
@@ -2711,7 +2805,8 @@ impl NotesApp {
                 vault.save(&mut documento)
             });
         if let Err(erro) = gravado {
-            self.error = Some(erro);
+            let onde = self.guardar_nao_gravado([(sobra.caminho.as_path(), sobra.depois.as_str())]);
+            self.error = Some(format!("{erro}{onde}"));
         }
     }
 
@@ -2770,8 +2865,10 @@ impl NotesApp {
     }
 
     fn close_tab(&mut self, index: usize) {
-        if let Some(closed) = self.tabs.remove(index).into_closed() {
-            self.closed_tabs.push(closed);
+        let tab = self.tabs.remove(index);
+        let id = tab.id();
+        if let Some(closed) = tab.into_closed() {
+            self.closed_tabs.push((id, closed));
         }
         if index < self.active {
             self.active -= 1;
@@ -2839,7 +2936,7 @@ impl NotesApp {
     }
 
     fn undo_close_tab(&mut self) {
-        let Some(closed) = self.closed_tabs.pop() else {
+        let Some((_, closed)) = self.closed_tabs.pop() else {
             return;
         };
         self.page_preview.close();
@@ -4311,24 +4408,17 @@ impl NotesApp {
         }
         let outline = document
             .filter(|_| self.right_tab == 0)
-            .map(|document| rustidian::structure::outline(&document.text))
+            .map(|document| self.memos.outline(&document.text))
             .unwrap_or_default();
         let outgoing = document
             .filter(|_| self.right_tab == 2)
             .zip(self.vault.as_ref())
-            .map(|(document, vault)| vault.outgoing_links(&document.path, &document.text))
+            .map(|(document, vault)| self.memos.outgoing(vault, document))
             .unwrap_or_default();
         let backlinks = document
             .filter(|_| self.right_tab == 1)
             .zip(self.vault.as_ref())
-            .map(|(document, vault)| {
-                let open: Vec<_> = self
-                    .tabs
-                    .iter()
-                    .map(|tab| (tab.document.path.as_path(), tab.document.text.as_str()))
-                    .collect();
-                vault.backlink_mentions(&document.path, &open)
-            })
+            .map(|(document, vault)| self.memos.backlinks(vault, &document.path, &self.tabs))
             .unwrap_or_default();
         let now = self.ctx.input(|input| input.time);
         let on_boards = if self.right_tab == 1 {
@@ -7143,7 +7233,7 @@ impl NotesApp {
                         if std::mem::take(&mut self.links_from_rename) {
                             self.start_link_updates(updates);
                         } else {
-                            self.apply_move_links(updates);
+                            self.update_move_links(updates, None);
                         }
                         if let Err(error) = self.write_session() {
                             self.error = Some(error);
@@ -7811,6 +7901,12 @@ impl NotesApp {
     }
 
     fn relocate_tabs(&mut self, source: &Path, destination: &Path) {
+        self.relocate_tabs_with(source, destination, &[]);
+    }
+
+    /// `rewritten`: notas cujo texto a operação já gravou no disco (os links de um renomear); as
+    /// abas limpas delas releem, além das que mudaram de caminho.
+    fn relocate_tabs_with(&mut self, source: &Path, destination: &Path, rewritten: &[PathBuf]) {
         // O histórico segue a nota (ou a pasta) para o nome novo.
         if let Some(historico) = &self.historico
             && source.is_relative()
@@ -7850,14 +7946,21 @@ impl NotesApp {
                 true
             }
         });
-        for closed in &mut self.closed_tabs {
+        for (_, closed) in &mut self.closed_tabs {
             closed.rename_path(source, destination);
         }
         for tab in self.tabs.iter_mut().chain(self.card_tabs.iter_mut()) {
             tab.history.rename_path(source, destination);
-            tab.document.path =
-                rustidian::paths::moved_path(&tab.document.path, source, destination, true);
+            let moved = rustidian::paths::moved_path(&tab.document.path, source, destination, true);
+            // Só relê quem mudou de caminho, quem está onde a origem foi parar (um arquivo posto
+            // por cima) e quem teve o texto reescrito: as outras abas não mudaram.
+            let reread = moved != tab.document.path
+                || moved.starts_with(destination)
+                || rewritten.contains(&moved)
+                || rewritten.contains(&tab.document.path);
+            tab.document.path = moved;
             if let Some(vault) = &self.vault
+                && reread
                 && !tab.document.is_blank()
                 && !tab.document.dirty()
                 && let Ok(document) = vault.open_document(&tab.document.path)
@@ -7946,7 +8049,7 @@ impl NotesApp {
     fn refresh_file_views(&mut self) {
         if let Some(vault) = &self.vault {
             self.tree = Tree::from_vault(vault);
-            self.files = rustidian::search::FileMatcher::from_vault(vault);
+            self.files = listagem::Files::from_vault(vault);
         }
         self.search_cache.invalidate();
         self.graph.invalidate();
@@ -8058,13 +8161,7 @@ impl NotesApp {
                     self.relocate_tabs(from, to);
                 }
                 self.reveal_folder = Some(folder.to_owned());
-                if self.always_update_links || moved.updates.counts().0 == 0 {
-                    self.file_move.moved(None);
-                    self.apply_move_links(moved.updates);
-                } else {
-                    self.file_move.moved(Some(moved.updates));
-                }
-                self.status = format!(
+                let status = format!(
                     "{count} itens movidos para {}",
                     if folder.as_os_str().is_empty() {
                         "/".into()
@@ -8072,6 +8169,13 @@ impl NotesApp {
                         folder.display().to_string()
                     }
                 );
+                if self.always_update_links || moved.updates.counts().0 == 0 {
+                    self.file_move.moved(None);
+                    self.update_move_links(moved.updates, Some(status.clone()));
+                } else {
+                    self.file_move.moved(Some(moved.updates));
+                }
+                self.status = status;
                 self.refresh_file_views();
             }
             Ok(None) => self.file_move.moved(None),
@@ -8202,6 +8306,20 @@ impl NotesApp {
         }
     }
 
+    /// Os links de um mover são gravados como os de um renomear, fora da thread da tela. Sem
+    /// nota a reescrever, não há o que esperar.
+    fn update_move_links(
+        &mut self,
+        updates: rustidian::operations::LinkUpdates,
+        status: Option<String>,
+    ) {
+        if updates.notes().is_empty() {
+            self.apply_move_links(updates);
+        } else {
+            self.start_link_updates_then(updates, status);
+        }
+    }
+
     fn apply_move_links(&mut self, updates: rustidian::operations::LinkUpdates) {
         let Some(vault) = &mut self.vault else {
             return;
@@ -8257,7 +8375,7 @@ impl NotesApp {
                 let automatic = self.always_update_links || updates.counts().0 == 0;
                 self.file_move.moved(None);
                 if automatic {
-                    self.apply_move_links(updates);
+                    self.update_move_links(updates, None);
                 } else {
                     self.file_move.moved(Some(updates));
                 }
@@ -8633,7 +8751,7 @@ impl NotesApp {
             }
             if let Some(vault) = &self.vault {
                 self.tree = Tree::from_vault(vault);
-                self.files = rustidian::search::FileMatcher::from_vault(vault);
+                self.files = listagem::Files::from_vault(vault);
                 self.search_cache.invalidate();
             }
             self.cache = CommonMarkCache::default();
@@ -8681,7 +8799,7 @@ impl NotesApp {
         match vault.save(&mut document) {
             Ok(()) => {
                 self.tree = Tree::from_vault(vault);
-                self.files = rustidian::search::FileMatcher::from_vault(vault);
+                self.files = listagem::Files::from_vault(vault);
                 self.search_cache.invalidate();
                 self.error = None;
                 self.status = format!("{} criado", rustidian::paths::display_path(&document.path));
@@ -9859,7 +9977,7 @@ impl NotesApp {
         match create(&self.note_aids, vault, chrono::Local::now().fixed_offset()) {
             Ok(path) => {
                 self.tree = Tree::from_vault(vault);
-                self.files = rustidian::search::FileMatcher::from_vault(vault);
+                self.files = listagem::Files::from_vault(vault);
                 self.search_cache.invalidate();
                 self.error = None;
                 if other_pane {
@@ -10061,6 +10179,7 @@ impl eframe::App for NotesApp {
         self.encerrar_desenhos(false);
         self.mostrar_campo_oculto();
         self.recolher_quadros();
+        self.podar_quadros();
         self.status_follows_scope(&status_before);
     }
 }
@@ -10275,21 +10394,14 @@ impl NotesApp {
                             .filter(|tab| tab.is_drawing_tab())
                             .and_then(|tab| self.desenhos.textos(tab.id()));
                         let contado = textos.as_deref().unwrap_or(&document.text);
+                        // Marcas de Markdown sozinhas ("-", "#", "[ ]") não são palavras; a
+                        // regra mora em `word_goal`.
+                        let (palavras, caracteres) = self.memos.counts(contado);
                         ui.label(
                             RichText::new(format!(
                                 "{}   {}",
-                                rustidian::i18n::contagem(
-                                    // Marcas de Markdown sozinhas ("-", "#", "[ ]")
-                                    // não são palavras; a regra mora em `word_goal`.
-                                    crate::word_goal::contar_palavras(contado),
-                                    "palavra",
-                                    "palavras"
-                                ),
-                                rustidian::i18n::contagem(
-                                    contado.chars().count(),
-                                    "caractere",
-                                    "caracteres"
-                                )
+                                rustidian::i18n::contagem(palavras, "palavra", "palavras"),
+                                rustidian::i18n::contagem(caracteres, "caractere", "caracteres")
                             ))
                             .size(11.0)
                             .weak(),
@@ -10299,20 +10411,12 @@ impl NotesApp {
                             && matches!(tab.view, View::Live | View::Source | View::Split)
                             && let Some(faixa) = self.editor.selected_chars(tab)
                         {
-                            let trecho: String = tab
-                                .document
-                                .text
-                                .chars()
-                                .skip(faixa.start)
-                                .take(faixa.len())
-                                .collect();
+                            let (palavras, caracteres) =
+                                self.memos.selection(&tab.document.text, faixa);
                             ui.label(
-                                RichText::new(rustidian::i18n::selecionados(
-                                    crate::word_goal::contar_palavras(&trecho),
-                                    trecho.chars().count(),
-                                ))
-                                .size(11.0)
-                                .weak(),
+                                RichText::new(rustidian::i18n::selecionados(palavras, caracteres))
+                                    .size(11.0)
+                                    .weak(),
                             );
                         }
                         // Vários cursores (Alt+clique, Ctrl+D): a barra diz quantos há.
@@ -10573,6 +10677,7 @@ impl NotesApp {
                     .map_or(0, |tab| tab.document.text.len())
             );
         }
+        self.canvases.conferir_grade(&ctx);
         crate::ui_probe::flush(&ctx);
         if self.first_frame {
             eprintln!(

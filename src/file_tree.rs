@@ -709,6 +709,8 @@ pub fn finish_drag(
 pub struct Tree {
     folders: BTreeMap<String, Tree>,
     files: Vec<PathBuf>,
+    /// Na raiz, o resumo dos caminhos de onde a árvore foi montada (ver `is_current`).
+    key: u64,
 }
 
 pub fn file_row(ui: &mut egui::Ui, path: &Path, title: &str, selected: bool) -> egui::Response {
@@ -912,8 +914,29 @@ fn paint_row(
 }
 
 impl Tree {
+    /// Tudo o que a árvore lê do cofre.
+    fn listing_key(vault: &Vault) -> u64 {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut hash = DefaultHasher::new();
+        vault.folders.hash(&mut hash);
+        vault.notes.len().hash(&mut hash);
+        for note in &vault.notes {
+            note.path.hash(&mut hash);
+        }
+        vault.attachments.hash(&mut hash);
+        hash.finish()
+    }
+
+    /// A árvore montada ainda é a deste cofre.
+    pub fn is_current(&self, vault: &Vault) -> bool {
+        self.key == Self::listing_key(vault)
+    }
+
     pub fn from_vault(vault: &Vault) -> Self {
-        let mut tree = Self::default();
+        let mut tree = Self {
+            key: Self::listing_key(vault),
+            ..Self::default()
+        };
         for folder in &vault.folders {
             let mut branch = &mut tree;
             for part in folder.components() {

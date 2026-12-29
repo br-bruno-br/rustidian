@@ -539,6 +539,8 @@ pub fn t(english: &str) -> &str {
         "The board changed and the edit was not saved" => {
             "O quadro mudou e a edição não foi gravada"
         }
+        // Revisão F5c
+        "The text was also saved in" => "O texto também foi guardado em",
         "This card changed on disk; what you typed replaces it when you finish." => {
             "Este cartão mudou no disco; o que você digitou o substitui ao terminar."
         }

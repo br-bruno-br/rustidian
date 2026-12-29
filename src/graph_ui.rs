@@ -6,10 +6,11 @@ use eframe::egui::{
     self, Align, Color32, FontId, Layout, Pos2, Rect, RichText, Sense, Stroke, Vec2,
 };
 use rustidian::{
-    graph::{Graph, Group, Kind, Options, View},
+    graph::{self, Graph, Group, Kind, Options, View},
     graph_filters::{self, Catalog, Facet},
     graph_layout::{Camera, Forces, Geometry},
-    vault::Vault,
+    query::Query,
+    vault::{Note, Vault},
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -181,6 +182,10 @@ struct Pane {
     positions: HashMap<PathBuf, [f32; 2]>,
     drag: Option<Drag>,
     playback: Option<Playback>,
+    /// Houve gravação desde que a cena foi calculada: as datas da linha do tempo podem ser outras.
+    dates_old: bool,
+    /// A linha do tempo refeita ao animar depois de uma gravação; sem ela vale a da cena.
+    timeline: Option<Timeline>,
     /// Qual lista de filtro (pasta, tipo, autor) está aberta no painel, e o que se buscou nela.
     facet_open: [bool; 3],
     facet_search: [String; 3],
@@ -198,6 +203,8 @@ impl Default for Pane {
             positions: HashMap::new(),
             drag: None,
             playback: None,
+            dates_old: false,
+            timeline: None,
             facet_open: [false; 3],
             facet_search: Default::default(),
         }
@@ -216,6 +223,14 @@ pub struct Manager {
     failures: u8,
     generation: u64,
     changed: bool,
+    /// `source` é de antes de gravações que não mudaram o grafo: um cálculo novo copia o cofre
+    /// outra vez.
+    stale: bool,
+    /// A revisão do cofre que `source` e o grafo representam.
+    seen: u64,
+    /// Quantos cálculos foram pedidos à thread.
+    #[cfg(test)]
+    pub computed: usize,
 }
 
 impl Manager {
@@ -251,7 +266,66 @@ impl Manager {
         self.generation = self.generation.wrapping_add(1);
         self.source = None;
         self.graph = None;
+        self.stale = false;
         self.failures = 0;
+    }
+
+    /// Uma nota foi gravada; `before` é a revisão do cofre antes dessa gravação. Sem mudança no
+    /// que o grafo mostra (ligações, tags, filtros), nada é recalculado nem copiado.
+    pub fn note_saved(&mut self, vault: &Vault, path: &std::path::Path, before: u64) {
+        if !self.still_valid(vault, path, before) {
+            self.invalidate();
+            return;
+        }
+        self.seen = vault.revision();
+        self.stale = true;
+        self.global.dates_old = true;
+        self.local.dates_old = true;
+    }
+
+    fn still_valid(&self, vault: &Vault, path: &std::path::Path, before: u64) -> bool {
+        let Some(source) = &self.source else {
+            return false;
+        };
+        // Outra coisa mudou o cofre sem avisar (uma nota criada, por exemplo).
+        if before != self.seen {
+            return false;
+        }
+        if vault.is_guest(path) {
+            return true;
+        }
+        match (source.note(path), vault.note(path)) {
+            (Some(old), Some(new)) => {
+                old.text == new.text
+                    || (graph::note_shape(old) == graph::note_shape(new)
+                        && self.same_matches(old, new))
+            }
+            // Um anexo (um quadro, por exemplo): o grafo só olha se ele existe.
+            (None, None) => {
+                source.attachments.iter().any(|file| file == path)
+                    && vault.attachments.iter().any(|file| file == path)
+            }
+            _ => false,
+        }
+    }
+
+    /// Toda busca em uso (filtro e grupos) responde igual para o texto de antes e o de agora.
+    fn same_matches(&self, old: &Note, new: &Note) -> bool {
+        [&self.global, &self.local].into_iter().all(|pane| {
+            std::iter::once(&pane.preferences.options)
+                .chain(pane.requested.iter().map(|key| &key.options))
+                .chain(pane.ready.iter().map(|ready| &ready.key.options))
+                .flat_map(|options| {
+                    std::iter::once(&options.filter)
+                        .chain(options.groups.iter().map(|group| &group.query))
+                })
+                .filter(|query| !query.trim().is_empty())
+                .all(|query| {
+                    Query::parse(query)
+                        .ok()
+                        .is_none_or(|query| query.matches(old) == query.matches(new))
+                })
+        })
     }
 
     pub fn reset(&mut self) {
@@ -292,9 +366,19 @@ impl Manager {
                 {
                     pane.fit = true;
                 }
-                pane.positions.clear();
+                // Recalcular porque o cofre mudou não desfaz os nós arrastados.
+                let same_view = pane.ready.as_ref().is_some_and(|old| {
+                    old.key.root == ready.key.root
+                        && old.key.options == ready.key.options
+                        && old.key.forces == ready.key.forces
+                });
+                if !same_view {
+                    pane.positions.clear();
+                }
                 pane.drag = None;
                 pane.playback = None;
+                pane.dates_old = false;
+                pane.timeline = None;
                 pane.ready = Some(Arc::new(ready));
             }
         }
@@ -334,9 +418,6 @@ impl Manager {
             ui.ctx().request_repaint();
         }
         theme::menu_style(ui);
-        if self.source.is_none() {
-            self.source = Some(Arc::new(vault.clone()));
-        }
         let mut pane = if local {
             std::mem::take(&mut self.local)
         } else {
@@ -401,6 +482,7 @@ impl Manager {
         );
         ui_probe::record(ui.ctx(), "canvas", rect);
         let panel_width = 240.0_f32.min((rect.width() - 20.0).max(100.0));
+        let was_playing = pane.playback.is_some();
         if pane.preferences.settings && !blocked {
             let panel_height = (rect.height() - 44.0).max(40.0);
             egui::Area::new(ui.scope_id().with(("graph-settings", local)))
@@ -434,6 +516,14 @@ impl Manager {
                         });
                 });
         }
+        if !was_playing
+            && pane.playback.is_some()
+            && pane.dates_old
+            && let Some(ready) = &pane.ready
+            && let Ok(scene) = &ready.result
+        {
+            pane.timeline = Some(chronology(vault, &ready.graph, &scene.view));
+        }
         let key = Key {
             generation: self.generation,
             options: pane.preferences.options.clone(),
@@ -449,8 +539,24 @@ impl Manager {
         // Um cálculo que morre sempre não é repetido sem parar: espera o cofre mudar.
         if pending && self.worker.is_none() && self.failures < MAX_FAILURES {
             if pane.ready.is_none() || pane.changed.elapsed() >= Duration::from_millis(120) {
-                let source = self.source.as_ref().unwrap().clone();
+                // Algo mudou sem aviso depois da última gravação: o grafo é refeito junto.
+                if self.stale && self.seen != vault.revision() {
+                    self.graph = None;
+                }
+                if self.stale || self.source.is_none() {
+                    self.source = None;
+                    self.stale = false;
+                    self.seen = vault.revision();
+                }
+                let source = self
+                    .source
+                    .get_or_insert_with(|| Arc::new(vault.clone()))
+                    .clone();
                 let graph = self.graph.clone();
+                #[cfg(test)]
+                {
+                    self.computed += 1;
+                }
                 let request = key.clone();
                 let ctx = ui.ctx().clone();
                 let (sender, receiver) = mpsc::channel();
@@ -562,12 +668,13 @@ impl Manager {
                         if pane.playback.is_some() { 1.0 } else { 0.0 },
                     );
                     if let Some(playback) = &pane.playback {
+                        let timeline = pane.timeline.as_ref().unwrap_or(&scene.timeline);
                         let count = view
                             .nodes
                             .iter()
-                            .filter(|&&node| scene.timeline.alpha(node, playback.elapsed) > 0.0)
+                            .filter(|&&node| timeline.alpha(node, playback.elapsed) > 0.0)
                             .count();
-                        if let Some(date) = scene.timeline.date(playback.elapsed) {
+                        if let Some(date) = timeline.date(playback.elapsed) {
                             let date: chrono::DateTime<chrono::Local> = date.into();
                             painter.text(
                                 rect.left_bottom() + egui::vec2(12.0, -12.0),
@@ -1086,6 +1193,37 @@ impl Manager {
     pub fn test_filters(&self) -> graph_filters::Filters {
         self.global.preferences.options.filters.clone()
     }
+
+    /// Nada calculando e a cena do grafo local é a do pedido atual.
+    pub fn test_local_idle(&self) -> bool {
+        self.worker.is_none()
+            && self
+                .local
+                .ready
+                .as_ref()
+                .zip(self.local.requested.as_ref())
+                .is_some_and(|(ready, key)| ready.key == *key && key.generation == self.generation)
+    }
+
+    pub fn test_set_local_filter(&mut self, filter: &str) {
+        self.local.preferences.options.filter = filter.to_owned();
+    }
+
+    /// Põe um nó onde o arrasto o deixaria.
+    pub fn test_place(&mut self, path: &std::path::Path, at: [f32; 2]) {
+        self.local.positions.insert(path.to_owned(), at);
+    }
+
+    pub fn test_position(&self, path: &std::path::Path) -> Option<[f32; 2]> {
+        self.local.positions.get(path).copied()
+    }
+
+    /// O grafo guardado é o mesmo que o cofre daria agora?
+    pub fn test_matches(&self, vault: &Vault) -> bool {
+        self.graph
+            .as_deref()
+            .is_some_and(|graph| *graph == Graph::from_vault(vault))
+    }
 }
 
 fn chronology(source: &Vault, graph: &Graph, view: &View) -> Timeline {
@@ -1118,9 +1256,10 @@ fn chronology(source: &Vault, graph: &Graph, view: &View) -> Timeline {
 }
 
 fn node_opacity(pane: &Pane, scene: &Scene, node: usize) -> f32 {
+    let timeline = pane.timeline.as_ref().unwrap_or(&scene.timeline);
     pane.playback
         .as_ref()
-        .map_or(1.0, |playback| scene.timeline.alpha(node, playback.elapsed))
+        .map_or(1.0, |playback| timeline.alpha(node, playback.elapsed))
 }
 
 fn direction_color(ui: &egui::Ui, relation: u8) -> Color32 {

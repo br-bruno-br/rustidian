@@ -43,6 +43,8 @@ pub(super) struct Job {
     /// `None` enquanto o plano não chega: todas as abas ficam travadas.
     locked: Option<Vec<PathBuf>>,
     progress: Option<(usize, usize)>,
+    /// A mensagem do fim, quando não é a de um mover só (vários itens).
+    status: Option<String>,
 }
 
 impl Job {
@@ -173,11 +175,17 @@ impl NotesApp {
             released,
             locked: None,
             progress: None,
+            status: None,
         })
     }
 
-    /// Grava em segundo plano os links que um renomear deixou à espera da resposta.
+    /// Grava em segundo plano os links que um renomear ou um mover deixou por atualizar.
     pub(super) fn start_link_updates(&mut self, updates: LinkUpdates) {
+        self.start_link_updates_then(updates, None);
+    }
+
+    /// Como `start_link_updates`; `status` substitui a mensagem do fim.
+    pub(super) fn start_link_updates_then(&mut self, updates: LinkUpdates, status: Option<String>) {
         let Some(vault) = &self.vault else {
             return;
         };
@@ -191,6 +199,7 @@ impl NotesApp {
             released: false,
             locked,
             progress: None,
+            status,
         });
     }
 
@@ -288,8 +297,11 @@ impl NotesApp {
         let source = job.source.as_deref().unwrap_or(&outcome.path);
         vault.adopt_rename(source, &outcome.path, &copy, &rewritten);
         match &job.source {
-            Some(source) => self.show_renamed(source, outcome, ask),
+            Some(source) => self.show_renamed(source, outcome, ask, &rewritten),
             None => self.show_updated_links(outcome),
+        }
+        if let Some(status) = job.status {
+            self.status = status;
         }
         if let Err(error) = self.write_session() {
             self.error = Some(error);
@@ -297,8 +309,14 @@ impl NotesApp {
         true
     }
 
-    fn show_renamed(&mut self, source: &Path, outcome: RenameOutcome, ask: Option<LinkUpdates>) {
-        self.relocate_tabs(source, &outcome.path);
+    fn show_renamed(
+        &mut self,
+        source: &Path,
+        outcome: RenameOutcome,
+        ask: Option<LinkUpdates>,
+        rewritten: &[PathBuf],
+    ) {
+        self.relocate_tabs_with(source, &outcome.path, rewritten);
         // "· 0 notas atualizadas" não dizia nada: a contagem só aparece com links de fato
         // atualizados, e com o plural certo.
         let nome = rustidian::paths::display_path(&outcome.path);
