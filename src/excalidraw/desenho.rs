@@ -343,6 +343,28 @@ pub fn ler_cor(texto: &str) -> Option<Cor> {
     })
 }
 
+/// O que o campo de cor do painel aceita: `#rgb` ou `#rrggbb` viram `#rrggbb` em minúsculas, o
+/// formato do Excalidraw, e `transparent` passa. O resto é recusado.
+pub fn normalizar_cor(texto: &str) -> Option<String> {
+    let texto = texto.trim().to_ascii_lowercase();
+    if texto == "transparent" {
+        return Some(texto);
+    }
+    let hex = texto.strip_prefix('#')?;
+    if !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    match hex.len() {
+        3 => Some(
+            std::iter::once('#')
+                .chain(hex.chars().flat_map(|c| [c, c]))
+                .collect(),
+        ),
+        6 => Some(texto),
+        _ => None,
+    }
+}
+
 fn cor_hex(hex: &str) -> Option<Cor> {
     if !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
         return None;
@@ -469,7 +491,7 @@ fn prims_do_elemento(elemento: &Elemento, cena: &Cena, modo: ModoTexto) -> Vec<P
             );
         }
         Tipo::Linha | Tipo::Seta => linear(&mut prims, g, fundo, traco),
-        Tipo::TracoLivre => livre(&mut prims, g, traco),
+        Tipo::TracoLivre => livre(&mut prims, g, fundo, traco),
         Tipo::Texto => {
             // O rótulo de uma linha ou seta tapa o traço que passa por baixo dele.
             let rotulo = g
@@ -1001,11 +1023,32 @@ fn ponta_de_seta(
     }
 }
 
-fn livre(prims: &mut Vec<Prim>, g: &Geometria, traco: Option<Cor>) {
+/// Até que distância do começo a ponta final de um traço a lápis o dá por fechado (o mesmo limiar
+/// do Excalidraw).
+const FOLGA_DO_LACO: f64 = 8.0;
+
+/// A área que um traço a lápis fechado cerca, sem o último ponto se ele repete o primeiro.
+fn laco_fechado(pontos: &[Ponto]) -> Option<&[Ponto]> {
+    let (&primeiro, &ultimo) = (pontos.first()?, pontos.last()?);
+    let sobra = distancia(primeiro, ultimo);
+    if sobra > FOLGA_DO_LACO {
+        return None;
+    }
+    let area = &pontos[..pontos.len() - usize::from(sobra < 1.0)];
+    (area.len() >= 3).then_some(area)
+}
+
+fn livre(prims: &mut Vec<Prim>, g: &Geometria, fundo: Option<Cor>, traco: Option<Cor>) {
+    let pontos = pontos_absolutos(g);
+    // Um traço que volta ao começo cerca uma área, que o fundo preenche como no Excalidraw.
+    if let Some(cor) = fundo
+        && let Some(area) = laco_fechado(&pontos)
+    {
+        preencher(prims, area, g, cor);
+    }
     let Some(cor) = traco else {
         return;
     };
-    let pontos = pontos_absolutos(g);
     let base = (g.espessura * 1.5).max(0.5);
     match pontos.len() {
         0 => {}
@@ -1376,6 +1419,70 @@ mod tests {
                 _ => None,
             });
         assert_eq!(fonte, Some(Fonte::Cofre("Anexos/recibo.png".to_owned())));
+    }
+
+    #[test]
+    fn o_campo_de_cor_aceita_hex_e_transparent_e_recusa_o_resto() {
+        for (digitado, gravado) in [
+            ("#2c2858", "#2c2858"),
+            (" #FFF1d0 ", "#fff1d0"),
+            ("#AbC", "#aabbcc"),
+            ("Transparent", "transparent"),
+        ] {
+            assert_eq!(
+                normalizar_cor(digitado).as_deref(),
+                Some(gravado),
+                "{digitado}"
+            );
+        }
+        for recusado in [
+            "",
+            "#",
+            "2c2858",
+            "#12",
+            "#12345",
+            "#1234",
+            "#11223344",
+            "#ggg",
+            "#ééé",
+            "red",
+            "rgb(1, 2, 3)",
+        ] {
+            assert_eq!(normalizar_cor(recusado), None, "{recusado}");
+        }
+    }
+
+    /// As áreas preenchidas de um desenho com um só traço a lápis.
+    fn areas_do_lapis(fundo: &str, pontos: &str) -> Vec<(usize, Cor)> {
+        let texto = format!(
+            "---\n\nexcalidraw-plugin: parsed\n\n---\n\n# Excalidraw Data\n\n## Text Elements\n%%\n## Drawing\n```json\n{{\"type\":\"excalidraw\",\"version\":2,\"elements\":[{{\"id\":\"a\",\"type\":\"freedraw\",\"x\":0,\"y\":0,\"width\":100,\"height\":80,\"strokeColor\":\"transparent\",\"backgroundColor\":\"{fundo}\",\"fillStyle\":\"solid\",\"points\":{pontos}}}],\"appState\":{{}},\"files\":{{}}}}\n```\n%%\n"
+        );
+        let (cena, modo) = cena_do_arquivo(&texto);
+        pintar(&cena, modo, false)
+            .itens
+            .iter()
+            .flat_map(|item| &item.prims)
+            .filter_map(|prim| match prim {
+                Prim::Area { pontos, cor } => Some((pontos.len(), *cor)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn o_lapis_fechado_preenche_como_no_excalidraw() {
+        let vermelho = Cor::rgb(255, 0, 0);
+        // Volta exatamente ao começo: o ponto repetido sai da área.
+        let fechado = "[[0,0],[100,0],[50,80],[0,0]]";
+        assert_eq!(areas_do_lapis("#ff0000", fechado), [(3, vermelho)]);
+        // Perto do começo também fecha.
+        let quase = "[[0,0],[100,0],[50,80],[3,4]]";
+        assert_eq!(areas_do_lapis("#ff0000", quase), [(4, vermelho)]);
+        let aberto = "[[0,0],[100,0],[50,80],[20,20]]";
+        assert!(areas_do_lapis("#ff0000", aberto).is_empty());
+        assert!(areas_do_lapis("transparent", fechado).is_empty());
+        // Dois pontos não cercam nada.
+        assert!(areas_do_lapis("#ff0000", "[[0,0],[1,1]]").is_empty());
     }
 
     #[test]

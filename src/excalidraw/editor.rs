@@ -325,6 +325,8 @@ pub(super) struct Edicao {
     imagens: Option<Imagens>,
     link: Option<CampoDeLink>,
     biblioteca: Option<Biblioteca>,
+    /// O que se digita nos campos de cor do painel (traço e fundo).
+    cores: [Option<estilo::CorDigitada>; 2],
     /// O grupo em que se entrou com o duplo clique: dentro dele o clique pega um elemento só.
     pub(super) dentro: Option<String>,
     pub(super) aviso: Option<String>,
@@ -357,6 +359,7 @@ impl Edicao {
         self.selecao.clone_from(&antiga.selecao);
         // O que está sendo digitado continua no campo.
         self.campo.clone_from(&antiga.campo);
+        self.cores.clone_from(&antiga.cores);
         self.painel = antiga.painel;
     }
 
@@ -553,6 +556,10 @@ impl Edicao {
             {
                 self.teclado(ui, base);
             }
+        }
+        // Antes de o clique mudar a seleção, a cor digitada vale.
+        if resposta.is_pointer_button_down_on() && ui.input(|i| i.pointer.any_pressed()) {
+            self.confirmar_cores(ui.ctx(), base.fonte);
         }
         self.ponteiro(ui, resposta, camera, base, espaco);
 

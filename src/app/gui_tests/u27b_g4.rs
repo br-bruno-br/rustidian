@@ -1090,3 +1090,52 @@ fn trocar_de_cofre_com_o_campo_aberto_pergunta_e_nao_perde_o_texto() {
     session.wait_for(chegou);
     assert_eq!(no_disco(&session, ARQUIVO), AMOSTRA);
 }
+
+/// Clica no campo de cor do painel, digita e confirma com Enter.
+fn digitar_cor(session: &mut Session, campo: &str, texto: &str) {
+    session.click_label(campo);
+    session.type_text(texto);
+    session.key(egui::Modifiers::NONE, egui::Key::Enter);
+}
+
+#[test]
+fn a_cor_digitada_vai_para_a_selecao_e_para_o_arquivo() {
+    const TRACO: &str = "Código da cor do traço";
+    const FUNDO: &str = "Código da cor do fundo";
+    let mut session = cofre();
+    abrir(&mut session);
+    clicar(&mut session, NA_CAIXA);
+    digitar_cor(&mut session, FUNDO, "#2C2858");
+    let um = esperar_gravar(&mut session, ARQUIVO, AMOSTRA);
+    let caixa =
+        |texto: &str, chave: &str| cena(texto).elemento(CAIXA).expect("caixa").bruto[chave].clone();
+    assert_eq!(caixa(&um, "backgroundColor"), "#2c2858");
+
+    // Três dígitos viram seis, e o traço vale também para o texto preso.
+    digitar_cor(&mut session, TRACO, "#abc");
+    let dois = esperar_gravar(&mut session, ARQUIVO, &um);
+    let depois = cena(&dois);
+    for id in [CAIXA, TEXTO_NA_CAIXA] {
+        assert_eq!(
+            depois.elemento(id).expect("elemento").bruto["strokeColor"],
+            "#aabbcc"
+        );
+    }
+    digitar_cor(&mut session, TRACO, "transparent");
+    let tres = esperar_gravar(&mut session, ARQUIVO, &dois);
+    assert_eq!(caixa(&tres, "strokeColor"), "transparent");
+
+    // O que não é cor é recusado: nada muda e a seleção fica.
+    let antes = session.active_text();
+    digitar_cor(&mut session, FUNDO, "#12g");
+    assert_eq!(session.active_text(), antes);
+    assert_eq!(estado(&session).selecao(), [CAIXA]);
+
+    // Clicar no desenho com a cor digitada a aplica em quem estava selecionado.
+    session.click_label(FUNDO);
+    session.type_text("#f5a96c");
+    clicar(&mut session, NO_VAZIO);
+    let quatro = esperar_gravar(&mut session, ARQUIVO, &tres);
+    assert_eq!(caixa(&quatro, "backgroundColor"), "#f5a96c");
+    assert!(estado(&session).selecao().is_empty());
+}

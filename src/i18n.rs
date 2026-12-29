@@ -502,6 +502,10 @@ pub fn t(english: &str) -> &str {
         "End triangle" => "Fim em triângulo",
         "End dot" => "Fim em bolinha",
         "End bar" => "Fim em barra",
+        // Cor livre no Excalidraw
+        "Stroke color code" => "Código da cor do traço",
+        "Background color code" => "Código da cor do fundo",
+        "Not a color" => "Não é uma cor",
         // README paletas
         "Midnight Ice" => "Gelo da meia-noite",
         "Forest" => "Floresta",

@@ -1,14 +1,25 @@
-//! A coluna de estilo ao lado do desenho: cores, preenchimento, traço, tamanho do texto, pontas
-//! de seta, opacidade e cantos.
+//! A coluna de estilo ao lado do desenho: cores (amostras e código), preenchimento, traço, tamanho
+//! do texto, pontas de seta, opacidade e cantos.
 
 use super::*;
 
 /// Uma mudança pedida no painel.
 enum Estilo {
     Valor(&'static str, Value),
+    /// Uma cor digitada: vai para a seleção de quando o campo ganhou o foco.
+    Cor {
+        chave: &'static str,
+        cor: String,
+        ids: Vec<String>,
+        /// Só o Enter devolve o foco ao desenho: sair do campo pode ser ir para o outro.
+        focar: bool,
+    },
     Cantos(bool),
     Fonte(f64),
-    Opacidade { valor: f64, fim: bool },
+    Opacidade {
+        valor: f64,
+        fim: bool,
+    },
 }
 
 /// O que o painel mostra marcado.
@@ -33,6 +44,21 @@ const CORES_DO_FUNDO: [&str; 8] = [
     "#a5d8ff",
     "#b2f2bb",
     "#ffec99",
+];
+
+/// O que se digita num campo de cor enquanto ele tem o foco.
+#[derive(Debug, Clone)]
+pub(super) struct CorDigitada {
+    texto: String,
+    /// O que o campo mostrava ao ganhar o foco.
+    inicial: String,
+    ids: Vec<String>,
+}
+
+/// As duas cores com campo: a chave no arquivo e o nome do campo (para a tela e a acessibilidade).
+const CAMPOS_DE_COR: [(&str, &str); 2] = [
+    ("strokeColor", "Stroke color code"),
+    ("backgroundColor", "Background color code"),
 ];
 
 /// Os textos selecionados e os presos no que está selecionado.
@@ -72,7 +98,7 @@ impl Edicao {
             .find(|e| matches!(e.geo.tipo, Tipo::Linha | Tipo::Seta))
             .map(|e| (e.geo.ponta_inicio.clone(), e.geo.ponta_fim.clone()));
         let atual = Atual { geo, fonte, pontas };
-        if let Some(pedido) = estilos(ui, &atual) {
+        if let Some(pedido) = estilos(ui, &atual, &self.selecao, &mut self.cores) {
             // No meio de um gesto ou com o campo aberto o painel só mostra.
             if self.gesto.is_none() && self.campo.is_none() {
                 self.estilizar(ui.ctx(), pedido, base.fonte);
@@ -81,13 +107,49 @@ impl Edicao {
         }
     }
 
+    /// Aplica o que ficou digitado nos campos de cor: o clique no desenho muda a seleção antes
+    /// de o painel ver o campo perder o foco.
+    pub(in crate::excalidraw) fn confirmar_cores(&mut self, ctx: &egui::Context, fonte: &str) {
+        for (i, (chave, _)) in CAMPOS_DE_COR.into_iter().enumerate() {
+            let Some(digitada) = self.cores[i].take() else {
+                continue;
+            };
+            if digitada.texto != digitada.inicial
+                && let Some(cor) = desenho::normalizar_cor(&digitada.texto)
+                && self.gesto.is_none()
+                && self.campo.is_none()
+            {
+                let pedido = Estilo::Cor {
+                    chave,
+                    cor,
+                    ids: digitada.ids,
+                    focar: false,
+                };
+                self.estilizar(ctx, pedido, fonte);
+            }
+        }
+    }
+
     fn estilizar(&mut self, ctx: &egui::Context, pedido: Estilo, fonte: &str) {
         let ids = self.selecao.clone();
+        let mut focar = true;
         let (feito, fim) = match pedido {
             Estilo::Valor(chave, valor) => (
                 self.aplicar(fonte, |cena| cena.definir_estilo(&refs(&ids), chave, valor)),
                 true,
             ),
+            Estilo::Cor {
+                chave,
+                cor,
+                ids,
+                focar: devolver,
+            } => {
+                focar = devolver;
+                let feito = self.aplicar(fonte, |cena| {
+                    cena.definir_estilo(&refs(&ids), chave, json!(cor))
+                });
+                (feito, true)
+            }
             Estilo::Cantos(redondo) => (
                 self.aplicar(fonte, |cena| cena.arredondar(&refs(&ids), redondo)),
                 true,
@@ -112,7 +174,7 @@ impl Edicao {
         };
         if feito && fim {
             self.concluir();
-            self.focar = true;
+            self.focar |= focar;
         }
     }
 }
@@ -219,6 +281,80 @@ fn cores(ui: &mut egui::Ui, rotulo: &str, lista: &[&str; 8], atual: &str) -> Opt
     escolha
 }
 
+/// O código da cor, abaixo das amostras: mostra a atual e aceita `#rgb`, `#rrggbb` ou
+/// `transparent`. Vale com o Enter ou ao sair do campo; o que não é cor é recusado.
+fn campo_de_cor(
+    ui: &mut egui::Ui,
+    (chave, nome): (&'static str, &str),
+    atual: &str,
+    ids: &[String],
+    digitada: &mut Option<CorDigitada>,
+) -> Option<Estilo> {
+    let id = ui.make_persistent_id(("excalidraw-cor", chave));
+    let mut texto = digitada
+        .as_ref()
+        .map_or_else(|| atual.to_owned(), |d| d.texto.clone());
+    let resposta = ui
+        .add(
+            egui::TextEdit::singleline(&mut texto)
+                .id(id)
+                .hint_text("#rrggbb")
+                .char_limit(16)
+                .desired_width(100.0),
+        )
+        .accessible_name(t(nome));
+    if resposta.gained_focus()
+        && let Some(mut estado) = egui::widgets::text_edit::TextEditState::load(ui.ctx(), id)
+    {
+        // Tudo marcado: o que se digita substitui o código atual.
+        let tudo = egui::text::CCursorRange::two(
+            egui::text::CCursor::new(0),
+            egui::text::CCursor::new(texto.chars().count()),
+        );
+        estado.cursor.set_char_range(Some(tudo));
+        estado.store(ui.ctx(), id);
+    }
+    if resposta.has_focus() {
+        if desenho::normalizar_cor(&texto).is_none() {
+            ui.painter().rect_stroke(
+                resposta.rect,
+                2.0,
+                Stroke::new(1.0, ui.visuals().error_fg_color),
+                egui::StrokeKind::Outside,
+            );
+            resposta.clone().on_hover_text(t("Not a color"));
+        }
+        match digitada {
+            Some(d) => d.texto = texto,
+            None => {
+                *digitada = Some(CorDigitada {
+                    texto,
+                    inicial: atual.to_owned(),
+                    ids: ids.to_vec(),
+                });
+            }
+        }
+        return None;
+    }
+    let saiu = digitada.take()?;
+    let (enter, escape) = ui.input(|i| {
+        (
+            i.key_pressed(egui::Key::Enter),
+            i.key_pressed(egui::Key::Escape),
+        )
+    });
+    if !resposta.lost_focus() || escape || (!enter && saiu.texto == saiu.inicial) {
+        return None;
+    }
+    let cor = desenho::normalizar_cor(&saiu.texto)?;
+    Some(Estilo::Cor {
+        chave,
+        cor,
+        ids: saiu.ids,
+        focar: enter,
+    })
+}
+
 /// Uma fileira de opções exclusivas, cada uma um desenho com o nome na dica.
 fn opcoes<T: Copy>(ui: &mut egui::Ui, lista: &[(&str, Icone, T, bool)]) -> Option<T> {
     let mut escolha = None;
@@ -233,16 +369,28 @@ fn opcoes<T: Copy>(ui: &mut egui::Ui, lista: &[(&str, Icone, T, bool)]) -> Optio
 }
 
 /// Os controles do painel, com o estilo atual marcado.
-fn estilos(ui: &mut egui::Ui, atual: &Atual) -> Option<Estilo> {
+fn estilos(
+    ui: &mut egui::Ui,
+    atual: &Atual,
+    ids: &[String],
+    digitadas: &mut [Option<CorDigitada>; 2],
+) -> Option<Estilo> {
     let g = &atual.geo;
     let mut pedido = None;
     ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
+    let [do_traco, do_fundo] = digitadas;
     if let Some(codigo) = cores(ui, "Stroke", &CORES_DO_TRACO, &g.traco) {
         pedido = Some(Estilo::Valor("strokeColor", json!(codigo)));
+    }
+    if let Some(digitado) = campo_de_cor(ui, CAMPOS_DE_COR[0], &g.traco, ids, do_traco) {
+        pedido = Some(digitado);
     }
     let fundo = g.fundo.as_deref().unwrap_or("transparent");
     if let Some(codigo) = cores(ui, "Background", &CORES_DO_FUNDO, fundo) {
         pedido = Some(Estilo::Valor("backgroundColor", json!(codigo)));
+    }
+    if let Some(digitado) = campo_de_cor(ui, CAMPOS_DE_COR[1], fundo, ids, do_fundo) {
+        pedido = Some(digitado);
     }
     ui.label(t("Fill"));
     let preenchimentos = [
