@@ -222,3 +222,27 @@ fn c11_a_grade_do_quadro_so_e_remontada_quando_muda() {
     session.settle();
     assert!(state(&session).grid_builds > montagens, "zoom remonta");
 }
+
+#[test]
+fn c13_estado_de_quadro_nao_sobra_e_a_aba_reaberta_o_reencontra() {
+    let mut session = Session::open_with(&[("Vazio.canvas", b"{}" as &[u8])]);
+    session
+        .app_mut()
+        .open_note_at(Path::new("Vazio.canvas"), true);
+    session.settle();
+    let aba = super::canvas::tab_id(&session);
+    assert_eq!(session.app().canvases.states_len(), 1);
+    // Fechada, a aba pode voltar: o estado (câmera e desfazer) espera por ela.
+    session.key(CTRL, egui::Key::W);
+    assert_eq!(session.app().canvases.states_len(), 1);
+    session.key(CTRL | egui::Modifiers::SHIFT, egui::Key::T);
+    assert_eq!(super::canvas::tab_id(&session), aba);
+    assert_eq!(session.app().canvases.states_len(), 1);
+    // Sem aba e sem como voltar (como ao trocar de cofre), sai.
+    let app = session.app_mut();
+    app.tabs.retain(|tab| tab.id() != aba);
+    app.active = 0;
+    app.closed_tabs.clear();
+    session.settle();
+    assert_eq!(session.app().canvases.states_len(), 0);
+}

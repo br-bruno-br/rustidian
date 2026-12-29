@@ -155,7 +155,8 @@ pub struct NotesApp {
     pub(crate) vault: Option<Vault>,
     tree: Tree,
     pub(crate) tabs: Vec<Tab>,
-    closed_tabs: Vec<ClosedTab>,
+    /// As abas fechadas que o Ctrl+Shift+T reabre, com o número que tinham (e voltam a ter).
+    closed_tabs: Vec<(u64, ClosedTab)>,
     /// Os comandos que a paleta rodou nesta sessão, o mais recente primeiro: com a busca vazia,
     /// vêm no topo (como no Obsidian), e repetir um comando vira Ctrl+P, Enter.
     pub(crate) recent_commands: Vec<&'static str>,
@@ -2645,6 +2646,15 @@ impl NotesApp {
         }
     }
 
+    /// O estado (câmera, desfazer, miniaturas) só fica para as abas que existem ou podem voltar.
+    fn podar_quadros(&mut self) {
+        let tabs = &self.tabs;
+        let closed = &self.closed_tabs;
+        self.canvases.podar(|id| {
+            tabs.iter().any(|tab| tab.id() == id) || closed.iter().any(|(closed, _)| *closed == id)
+        });
+    }
+
     /// O texto que ficou num quadro que a aba deixou vai para o arquivo dele.
     fn recolher_quadros(&mut self) {
         let (sobras, perdidas) = self.canvases.recolher_orfas(&self.tabs);
@@ -2807,8 +2817,10 @@ impl NotesApp {
     }
 
     fn close_tab(&mut self, index: usize) {
-        if let Some(closed) = self.tabs.remove(index).into_closed() {
-            self.closed_tabs.push(closed);
+        let tab = self.tabs.remove(index);
+        let id = tab.id();
+        if let Some(closed) = tab.into_closed() {
+            self.closed_tabs.push((id, closed));
         }
         if index < self.active {
             self.active -= 1;
@@ -2876,7 +2888,7 @@ impl NotesApp {
     }
 
     fn undo_close_tab(&mut self) {
-        let Some(closed) = self.closed_tabs.pop() else {
+        let Some((_, closed)) = self.closed_tabs.pop() else {
             return;
         };
         self.page_preview.close();
@@ -7880,7 +7892,7 @@ impl NotesApp {
                 true
             }
         });
-        for closed in &mut self.closed_tabs {
+        for (_, closed) in &mut self.closed_tabs {
             closed.rename_path(source, destination);
         }
         for tab in self.tabs.iter_mut().chain(self.card_tabs.iter_mut()) {
@@ -10091,6 +10103,7 @@ impl eframe::App for NotesApp {
         self.encerrar_desenhos(false);
         self.mostrar_campo_oculto();
         self.recolher_quadros();
+        self.podar_quadros();
         self.status_follows_scope(&status_before);
     }
 }

@@ -750,6 +750,11 @@ pub fn is_canvas_tab(tab: &Tab) -> bool {
 
 impl Manager {
     #[cfg(test)]
+    pub fn states_len(&self) -> usize {
+        self.states.len()
+    }
+
+    #[cfg(test)]
     pub fn state(&self, tab_id: u64) -> Option<&CanvasState> {
         self.states.get(&tab_id)
     }
@@ -779,6 +784,13 @@ impl Manager {
         self.states
             .get_mut(&tab.id())
             .filter(|state| state.path == tab.document.path)
+    }
+
+    /// Solta o estado dos quadros de abas que já não existem nem podem ser reabertas. Um campo
+    /// com texto a recolher fica.
+    pub fn podar(&mut self, alive: impl Fn(u64) -> bool) {
+        self.states
+            .retain(|&id, state| state.editing.is_some() || alive(id));
     }
 
     /// Fim do quadro da tela: se o atlas de letras cresceu depois que os pontos do fundo foram
