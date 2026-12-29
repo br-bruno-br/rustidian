@@ -4485,7 +4485,23 @@ mod regua {
         fnv.0
     }
 
-    const ESPERADOS: &[(&str, u64)] = &[];
+    /// Tirados do código de antes (run 52521114340). Nunca regravar para acomodar uma otimização.
+    const ESPERADOS: &[(&str, u64)] = &[
+        ("tabelas", 0x1b9ac580bd7fb96d),
+        ("callouts", 0x3897c812e13eeb6c),
+        ("marca", 0x24dbf5b259ef237a),
+        ("html", 0xd1b67c6fd24e7b2c),
+        ("dolar", 0x026fa84b43c269d6),
+        ("propriedades", 0x33269b84a1daed9b),
+        ("crlf", 0x6a23a7f40b20f4c1),
+        ("emojis", 0x50156688f447ca14),
+        ("rodape", 0x917cbb59843be4a1),
+        ("codigo", 0x90012dd86a395a42),
+        ("listas", 0x74d5e5437e2441f3),
+        ("links", 0x8ac5c7364d85305f),
+        ("vazio", 0x53b6b90ac74d96f1),
+        ("mistura", 0x32c73343d45e18e0),
+    ];
 
     #[test]
     fn a_analise_da_o_mesmo_resultado_de_antes_da_otimizacao() {
