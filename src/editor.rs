@@ -5025,7 +5025,7 @@ mod edicao_completa_tests {
 
     #[test]
     fn a_imagem_entra_dentro_do_embed_vazio() {
-        let (mut text, _) = marked("é\n\n![[]]");
+        let mut text = String::from("é\n\n![[]]");
         let caret = fill_embed(&mut text, 6, "foto ç.png").unwrap();
         assert_eq!(text, "é\n\n![[foto ç.png]]");
         assert_eq!(caret, text.chars().count());
