@@ -1085,11 +1085,60 @@ impl Vault {
         self.rebuild_lookup();
     }
 
+    /// Atalho dos backlinks: o número da nota que `target`, escrito em `from`, nomeia, sem criar
+    /// caminho nem texto (o caminho é montado em `buf`, reaproveitado). `target` vem como
+    /// `resolve_destination` o recebe. Só responde quando é um nome simples de uma nota, na ordem
+    /// de `resolve_note`: ao lado de `from`, a partir da raiz, ou a única com esse nome. `None` não
+    /// diz que o link está quebrado: diz para perguntar a `resolve_destination`.
+    fn resolve_index(&self, from: &Path, target: &str, buf: &mut String) -> Option<u32> {
+        let name = target.split('|').next()?.split('#').next()?.trim();
+        if !is_simple_name(name) {
+            return None;
+        }
+        // Caminho fora de UTF-8, ou pasta com `.` ou `..`, fica com quem sabe tratar.
+        from.to_str()?;
+        let folder = from.parent().unwrap_or(Path::new(""));
+        if !folder
+            .components()
+            .all(|part| matches!(part, Component::Normal(_)))
+        {
+            return None;
+        }
+        let folder = folder.to_str()?;
+        buf.clear();
+        if !folder.is_empty() {
+            buf.push_str(folder);
+            buf.push('/');
+        }
+        let start = buf.len();
+        buf.push_str(name);
+        buf.push_str(".md");
+        let file = &buf[start..];
+        let found = self
+            .paths
+            .get(Path::new(buf.as_str()))
+            // Na raiz, o vizinho e o caminho da raiz são o mesmo.
+            .or_else(|| (start > 0).then(|| self.paths.get(Path::new(file)))?)
+            .or_else(|| match self.names.get(file)?.as_slice() {
+                [only] => Some(only),
+                _ => None,
+            })?;
+        Some(note_number(*found))
+    }
+
     /// The notes `text`, as the text of the note at `from`, links to; never `from` itself.
     fn link_targets(&self, from: &Path, text: &str) -> std::collections::HashSet<PathBuf> {
         let mut targets = std::collections::HashSet::new();
+        let mut buf = String::new();
         for (_, link) in reference_spans(text) {
-            if let Some(target) = self.resolve_destination(from, &link)
+            let found = match self.resolve_index(from, &link, &mut buf) {
+                Some(number) => self
+                    .notes
+                    .get(number as usize)
+                    .map(|note| note.path.clone()),
+                None => self.resolve_destination(from, &link),
+            };
+            if let Some(target) = found
                 && target != from
             {
                 targets.insert(target);
@@ -1618,6 +1667,23 @@ fn may_mention(text: &str, needles: &[String]) -> bool {
         crate::unlinked::lower_same_len(text)
     };
     needles.iter().any(|needle| lower.contains(needle.as_str()))
+}
+
+/// O número de uma nota no índice de backlinks.
+fn note_number(index: usize) -> u32 {
+    u32::try_from(index).expect("um cofre com mais de u32::MAX notas não cabe na memória")
+}
+
+/// Um nome que o atalho dos backlinks resolve sozinho: sem pasta, extensão, `%` nem `:`, e que
+/// não é um dos que `is_text_document` aceita sem extensão.
+fn is_simple_name(name: &str) -> bool {
+    !name.is_empty()
+        && !name
+            .bytes()
+            .any(|byte| matches!(byte, b'/' | b'\\' | b'.' | b'%' | b':'))
+        && !["makefile", "dockerfile", "justfile", "license"]
+            .iter()
+            .any(|known| name.eq_ignore_ascii_case(known))
 }
 
 /// The rules a link finds a note by, over any index of notes: `Vault::resolve` asks the one on
