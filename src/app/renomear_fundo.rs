@@ -288,7 +288,7 @@ impl NotesApp {
         let source = job.source.as_deref().unwrap_or(&outcome.path);
         vault.adopt_rename(source, &outcome.path, &copy, &rewritten);
         match &job.source {
-            Some(source) => self.show_renamed(source, outcome, ask),
+            Some(source) => self.show_renamed(source, outcome, ask, &rewritten),
             None => self.show_updated_links(outcome),
         }
         if let Err(error) = self.write_session() {
@@ -297,8 +297,14 @@ impl NotesApp {
         true
     }
 
-    fn show_renamed(&mut self, source: &Path, outcome: RenameOutcome, ask: Option<LinkUpdates>) {
-        self.relocate_tabs(source, &outcome.path);
+    fn show_renamed(
+        &mut self,
+        source: &Path,
+        outcome: RenameOutcome,
+        ask: Option<LinkUpdates>,
+        rewritten: &[PathBuf],
+    ) {
+        self.relocate_tabs_with(source, &outcome.path, rewritten);
         // "· 0 notas atualizadas" não dizia nada: a contagem só aparece com links de fato
         // atualizados, e com o plural certo.
         let nome = rustidian::paths::display_path(&outcome.path);

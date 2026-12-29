@@ -246,3 +246,33 @@ fn c13_estado_de_quadro_nao_sobra_e_a_aba_reaberta_o_reencontra() {
     session.settle();
     assert_eq!(session.app().canvases.states_len(), 0);
 }
+
+#[test]
+fn c12_renomear_so_rele_as_abas_que_mudaram() {
+    let mut session = Session::open();
+    for name in ["Alpha.md", "Home.md", "Second.md"] {
+        session.app_mut().open_note_at(Path::new(name), true);
+    }
+    session.settle();
+    let lida = |session: &Session, name: &str| {
+        let tab = session
+            .app()
+            .tabs
+            .iter()
+            .find(|tab| tab.document.path == Path::new(name))
+            .expect("aba aberta");
+        (tab.document.saved_revision(), tab.document.text.clone())
+    };
+    let alpha = lida(&session, "Alpha.md");
+    let home = lida(&session, "Home.md");
+    let app = session.app_mut();
+    app.always_update_links = true;
+    assert!(app.start_rename("Second.md".into(), "Terceira.md".into()));
+    session.settle();
+
+    assert_eq!(lida(&session, "Alpha.md"), alpha, "não relida");
+    let novo = lida(&session, "Home.md");
+    assert!(novo.1.contains("[[Terceira]]"), "{}", novo.1);
+    assert_ne!(novo.0, home.0);
+    assert!(lida(&session, "Terceira.md").1.contains("De volta"));
+}

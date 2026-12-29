@@ -7853,6 +7853,12 @@ impl NotesApp {
     }
 
     fn relocate_tabs(&mut self, source: &Path, destination: &Path) {
+        self.relocate_tabs_with(source, destination, &[]);
+    }
+
+    /// `rewritten`: notas cujo texto a operação já gravou no disco (os links de um renomear); as
+    /// abas limpas delas releem, além das que mudaram de caminho.
+    fn relocate_tabs_with(&mut self, source: &Path, destination: &Path, rewritten: &[PathBuf]) {
         // O histórico segue a nota (ou a pasta) para o nome novo.
         if let Some(historico) = &self.historico
             && source.is_relative()
@@ -7897,9 +7903,16 @@ impl NotesApp {
         }
         for tab in self.tabs.iter_mut().chain(self.card_tabs.iter_mut()) {
             tab.history.rename_path(source, destination);
-            tab.document.path =
-                rustidian::paths::moved_path(&tab.document.path, source, destination, true);
+            let moved = rustidian::paths::moved_path(&tab.document.path, source, destination, true);
+            // Só relê quem mudou de caminho, quem está onde a origem foi parar (um arquivo posto
+            // por cima) e quem teve o texto reescrito: as outras abas não mudaram.
+            let reread = moved != tab.document.path
+                || moved.starts_with(destination)
+                || rewritten.contains(&moved)
+                || rewritten.contains(&tab.document.path);
+            tab.document.path = moved;
             if let Some(vault) = &self.vault
+                && reread
                 && !tab.document.is_blank()
                 && !tab.document.dirty()
                 && let Ok(document) = vault.open_document(&tab.document.path)

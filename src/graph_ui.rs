@@ -322,7 +322,8 @@ impl Manager {
                 .filter(|query| !query.trim().is_empty())
                 .all(|query| {
                     Query::parse(query)
-                        .map_or(true, |query| query.matches(old) == query.matches(new))
+                        .ok()
+                        .is_none_or(|query| query.matches(old) == query.matches(new))
                 })
         })
     }
