@@ -1,5 +1,5 @@
 {
- "cpu": "AMD EPYC 9V74 80-Core Processor",
+ "cpu": "Intel(R) Xeon(R) 6975P-C",
  "rodadas": 5,
  "nota_grande_bytes": 564015,
  "falhas": [],
@@ -8,65 +8,69 @@
    "medida": "editor repetido 20 blocos: digitando",
    "unidade": "us/quadro",
    "nosso": {
-    "mediana": 473.5,
-    "min": 470.5,
-    "max": 483.5,
+    "mediana": 436.5,
+    "min": 427.0,
+    "max": 443.5,
     "n": 5
    },
    "original": {
-    "mediana": 867.5,
-    "min": 843.0,
-    "max": 874.5,
+    "mediana": 814.5,
+    "min": 794.5,
+    "max": 1084.5,
     "n": 5
-   }
+   },
+   "rustsidian": null
   },
   {
    "medida": "detalhe editor repetido 20 blocos: digitando ui",
    "unidade": "us/quadro",
    "nosso": {
-    "mediana": 460.0,
-    "min": 459.0,
-    "max": 471.0,
+    "mediana": 423.5,
+    "min": 413.0,
+    "max": 432.0,
     "n": 5
    },
    "original": {
-    "mediana": 854.0,
-    "min": 827.5,
-    "max": 859.0,
+    "mediana": 797.0,
+    "min": 780.5,
+    "max": 1062.5,
     "n": 5
-   }
+   },
+   "rustsidian": null
   },
   {
    "medida": "detalhe editor repetido 20 blocos: digitando tessellate",
    "unidade": "us/quadro",
    "nosso": {
-    "mediana": 12.0,
-    "min": 11.0,
-    "max": 12.0,
+    "mediana": 11.0,
+    "min": 10.0,
+    "max": 11.0,
     "n": 5
    },
    "original": {
-    "mediana": 13.5,
-    "min": 13.0,
-    "max": 15.5,
+    "mediana": 15.0,
+    "min": 14.0,
+    "max": 22.0,
     "n": 5
-   }
+   },
+   "rustsidian": null
   },
   {
    "medida": "editor repetido 20 blocos: parado",
    "unidade": "us/quadro",
    "nosso": {
     "mediana": 30.0,
-    "min": 30.0,
-    "max": 31.0,
+    "min": 29.0,
+    "max": 30.5,
     "n": 5
    },
    "original": {
-    "mediana": 154.5,
-    "min": 152.0,
-    "max": 159.5,
+    "mediana": 138.0,
+    "min": 135.0,
+    "max": 189.5,
     "n": 5
-   }
+   },
+   "rustsidian": null
   },
   {
    "medida": "detalhe editor repetido 20 blocos: parado ui",
@@ -74,733 +78,784 @@
    "nosso": {
     "mediana": 22.0,
     "min": 22.0,
-    "max": 22.0,
+    "max": 23.0,
     "n": 5
    },
    "original": {
-    "mediana": 145.0,
-    "min": 143.0,
-    "max": 149.0,
+    "mediana": 129.0,
+    "min": 127.0,
+    "max": 176.5,
     "n": 5
-   }
+   },
+   "rustsidian": null
   },
   {
    "medida": "detalhe editor repetido 20 blocos: parado tessellate",
    "unidade": "us/quadro",
    "nosso": {
-    "mediana": 8.0,
-    "min": 8.0,
-    "max": 9.0,
+    "mediana": 7.5,
+    "min": 7.0,
+    "max": 8.0,
     "n": 5
    },
    "original": {
-    "mediana": 10.0,
+    "mediana": 9.0,
     "min": 9.0,
-    "max": 10.0,
+    "max": 13.0,
     "n": 5
-   }
+   },
+   "rustsidian": null
   },
   {
    "medida": "editor repetido 20 blocos: 1o quadro frio",
    "unidade": "us",
    "nosso": {
-    "mediana": 22848,
-    "min": 22667,
-    "max": 23560,
+    "mediana": 21043,
+    "min": 20722,
+    "max": 22354,
     "n": 5
    },
    "original": {
-    "mediana": 24880,
-    "min": 24657,
-    "max": 25256,
+    "mediana": 23373,
+    "min": 23290,
+    "max": 23894,
     "n": 5
-   }
+   },
+   "rustsidian": null
   },
   {
    "medida": "editor repetido 200 blocos: digitando",
    "unidade": "us/quadro",
    "nosso": {
-    "mediana": 1327.0,
-    "min": 1319.0,
-    "max": 1333.0,
+    "mediana": 1326.5,
+    "min": 1317.5,
+    "max": 1341.0,
     "n": 5
    },
    "original": {
-    "mediana": 4211.5,
-    "min": 4153.0,
-    "max": 4304.0,
+    "mediana": 3961.5,
+    "min": 3916.0,
+    "max": 4119.0,
     "n": 5
-   }
+   },
+   "rustsidian": null
   },
   {
    "medida": "detalhe editor repetido 200 blocos: digitando ui",
    "unidade": "us/quadro",
    "nosso": {
-    "mediana": 1307.0,
-    "min": 1299.5,
-    "max": 1313.0,
+    "mediana": 1300.0,
+    "min": 1290.5,
+    "max": 1315.0,
     "n": 5
    },
    "original": {
-    "mediana": 4173.5,
-    "min": 4117.0,
-    "max": 4260.0,
+    "mediana": 3911.5,
+    "min": 3863.0,
+    "max": 4076.5,
     "n": 5
-   }
+   },
+   "rustsidian": null
   },
   {
    "medida": "detalhe editor repetido 200 blocos: digitando tessellate",
    "unidade": "us/quadro",
    "nosso": {
-    "mediana": 19.0,
-    "min": 19.0,
-    "max": 20.0,
+    "mediana": 26.0,
+    "min": 23.0,
+    "max": 27.5,
     "n": 5
    },
    "original": {
-    "mediana": 38.5,
-    "min": 37.0,
-    "max": 40.5,
+    "mediana": 49.0,
+    "min": 42.5,
+    "max": 50.5,
     "n": 5
-   }
+   },
+   "rustsidian": null
   },
   {
    "medida": "editor repetido 200 blocos: parado",
    "unidade": "us/quadro",
    "nosso": {
-    "mediana": 89.0,
-    "min": 89.0,
-    "max": 152.0,
+    "mediana": 79.5,
+    "min": 77.0,
+    "max": 81.0,
     "n": 5
    },
    "original": {
-    "mediana": 1306.0,
-    "min": 1292.5,
-    "max": 1351.0,
+    "mediana": 1168.0,
+    "min": 1165.0,
+    "max": 1207.0,
     "n": 5
-   }
+   },
+   "rustsidian": null
   },
   {
    "medida": "detalhe editor repetido 200 blocos: parado ui",
    "unidade": "us/quadro",
    "nosso": {
-    "mediana": 74.0,
-    "min": 74.0,
-    "max": 122.0,
+    "mediana": 65.5,
+    "min": 64.0,
+    "max": 67.0,
     "n": 5
    },
    "original": {
-    "mediana": 1272.5,
-    "min": 1258.5,
-    "max": 1316.0,
+    "mediana": 1129.0,
+    "min": 1124.0,
+    "max": 1171.0,
     "n": 5
-   }
+   },
+   "rustsidian": null
   },
   {
    "medida": "detalhe editor repetido 200 blocos: parado tessellate",
    "unidade": "us/quadro",
    "nosso": {
-    "mediana": 15.0,
-    "min": 15.0,
-    "max": 29.0,
+    "mediana": 14.0,
+    "min": 13.0,
+    "max": 14.0,
     "n": 5
    },
    "original": {
-    "mediana": 34.0,
-    "min": 33.5,
-    "max": 35.0,
+    "mediana": 38.5,
+    "min": 38.0,
+    "max": 40.0,
     "n": 5
-   }
+   },
+   "rustsidian": null
   },
   {
    "medida": "editor repetido 200 blocos: 1o quadro frio",
    "unidade": "us",
    "nosso": {
-    "mediana": 19758,
-    "min": 19333,
-    "max": 22947,
+    "mediana": 16369,
+    "min": 16099,
+    "max": 16535,
     "n": 5
    },
    "original": {
-    "mediana": 31217,
-    "min": 31180,
-    "max": 32224,
+    "mediana": 27183,
+    "min": 27054,
+    "max": 27796,
     "n": 5
-   }
+   },
+   "rustsidian": null
   },
   {
    "medida": "editor repetido 500 blocos: digitando",
    "unidade": "us/quadro",
    "nosso": {
-    "mediana": 3354.5,
-    "min": 3334.0,
-    "max": 3472.5,
+    "mediana": 3369.5,
+    "min": 3329.5,
+    "max": 3453.0,
     "n": 5
    },
    "original": {
-    "mediana": 10986.5,
-    "min": 10753.0,
-    "max": 11115.0,
+    "mediana": 10076.5,
+    "min": 9982.5,
+    "max": 10402.5,
     "n": 5
-   }
+   },
+   "rustsidian": null
   },
   {
    "medida": "detalhe editor repetido 500 blocos: digitando ui",
    "unidade": "us/quadro",
    "nosso": {
-    "mediana": 3306.5,
-    "min": 3292.5,
-    "max": 3419.5,
+    "mediana": 3304.0,
+    "min": 3274.5,
+    "max": 3381.0,
     "n": 5
    },
    "original": {
-    "mediana": 10869.0,
-    "min": 10635.5,
-    "max": 10989.0,
+    "mediana": 9951.0,
+    "min": 9874.5,
+    "max": 10296.0,
     "n": 5
-   }
+   },
+   "rustsidian": null
   },
   {
    "medida": "detalhe editor repetido 500 blocos: digitando tessellate",
    "unidade": "us/quadro",
    "nosso": {
-    "mediana": 46.0,
+    "mediana": 50.0,
     "min": 42.5,
-    "max": 56.0,
+    "max": 66.0,
     "n": 5
    },
    "original": {
-    "mediana": 123.5,
-    "min": 117.5,
-    "max": 124.5,
+    "mediana": 110.0,
+    "min": 104.0,
+    "max": 127.0,
     "n": 5
-   }
+   },
+   "rustsidian": null
   },
   {
    "medida": "editor repetido 500 blocos: parado",
    "unidade": "us/quadro",
    "nosso": {
-    "mediana": 202.0,
-    "min": 200.5,
-    "max": 202.5,
+    "mediana": 234.0,
+    "min": 221.5,
+    "max": 241.5,
     "n": 5
    },
    "original": {
-    "mediana": 3238.0,
-    "min": 3199.0,
-    "max": 3347.5,
+    "mediana": 2948.0,
+    "min": 2947.0,
+    "max": 3037.0,
     "n": 5
-   }
+   },
+   "rustsidian": null
   },
   {
    "medida": "detalhe editor repetido 500 blocos: parado ui",
    "unidade": "us/quadro",
    "nosso": {
-    "mediana": 170.5,
-    "min": 169.5,
-    "max": 172.0,
+    "mediana": 199.5,
+    "min": 188.0,
+    "max": 202.0,
     "n": 5
    },
    "original": {
-    "mediana": 3140.5,
-    "min": 3102.0,
-    "max": 3251.0,
+    "mediana": 2811.5,
+    "min": 2787.5,
+    "max": 2892.0,
     "n": 5
-   }
+   },
+   "rustsidian": null
   },
   {
    "medida": "detalhe editor repetido 500 blocos: parado tessellate",
    "unidade": "us/quadro",
    "nosso": {
-    "mediana": 31.0,
-    "min": 30.0,
-    "max": 32.0,
+    "mediana": 33.5,
+    "min": 33.0,
+    "max": 34.0,
     "n": 5
    },
    "original": {
-    "mediana": 97.0,
-    "min": 96.0,
-    "max": 99.0,
+    "mediana": 149.5,
+    "min": 146.5,
+    "max": 154.5,
     "n": 5
-   }
+   },
+   "rustsidian": null
   },
   {
    "medida": "editor repetido 500 blocos: 1o quadro frio",
    "unidade": "us",
    "nosso": {
-    "mediana": 43434,
-    "min": 42933,
-    "max": 43931,
+    "mediana": 36061,
+    "min": 35468,
+    "max": 37900,
     "n": 5
    },
    "original": {
-    "mediana": 70024,
-    "min": 68913,
-    "max": 70676,
+    "mediana": 61477,
+    "min": 60755,
+    "max": 61619,
     "n": 5
-   }
+   },
+   "rustsidian": null
   },
   {
    "medida": "editor diverso 20 blocos: digitando",
    "unidade": "us/quadro",
    "nosso": {
-    "mediana": 490.5,
-    "min": 480.0,
-    "max": 492.0,
+    "mediana": 453.5,
+    "min": 450.0,
+    "max": 455.5,
     "n": 5
    },
    "original": {
-    "mediana": 860.0,
-    "min": 859.0,
-    "max": 874.5,
+    "mediana": 820.5,
+    "min": 811.0,
+    "max": 824.5,
     "n": 5
-   }
+   },
+   "rustsidian": null
   },
   {
    "medida": "detalhe editor diverso 20 blocos: digitando ui",
    "unidade": "us/quadro",
    "nosso": {
-    "mediana": 479.0,
-    "min": 468.5,
-    "max": 480.5,
+    "mediana": 442.5,
+    "min": 439.0,
+    "max": 444.5,
     "n": 5
    },
    "original": {
-    "mediana": 846.5,
-    "min": 846.0,
-    "max": 861.0,
+    "mediana": 806.5,
+    "min": 797.0,
+    "max": 810.5,
     "n": 5
-   }
+   },
+   "rustsidian": null
   },
   {
    "medida": "detalhe editor diverso 20 blocos: digitando tessellate",
    "unidade": "us/quadro",
    "nosso": {
     "mediana": 11.0,
-    "min": 11.0,
-    "max": 11.5,
+    "min": 10.0,
+    "max": 11.0,
     "n": 5
    },
    "original": {
-    "mediana": 13.0,
-    "min": 13.0,
-    "max": 13.5,
+    "mediana": 14.0,
+    "min": 14.0,
+    "max": 15.0,
     "n": 5
-   }
+   },
+   "rustsidian": null
   },
   {
    "medida": "editor diverso 20 blocos: parado",
    "unidade": "us/quadro",
    "nosso": {
-    "mediana": 30.0,
+    "mediana": 31.0,
     "min": 30.0,
     "max": 31.0,
     "n": 5
    },
    "original": {
-    "mediana": 153.5,
-    "min": 152.0,
-    "max": 154.0,
+    "mediana": 139.0,
+    "min": 137.0,
+    "max": 140.5,
     "n": 5
-   }
+   },
+   "rustsidian": null
   },
   {
    "medida": "detalhe editor diverso 20 blocos: parado ui",
    "unidade": "us/quadro",
    "nosso": {
-    "mediana": 22.0,
+    "mediana": 23.0,
     "min": 22.0,
-    "max": 22.0,
+    "max": 23.0,
     "n": 5
    },
    "original": {
-    "mediana": 144.0,
-    "min": 142.5,
-    "max": 145.0,
+    "mediana": 130.5,
+    "min": 128.5,
+    "max": 131.5,
     "n": 5
-   }
+   },
+   "rustsidian": null
   },
   {
    "medida": "detalhe editor diverso 20 blocos: parado tessellate",
    "unidade": "us/quadro",
    "nosso": {
     "mediana": 8.0,
-    "min": 8.0,
+    "min": 7.5,
     "max": 8.0,
     "n": 5
    },
    "original": {
-    "mediana": 9.5,
+    "mediana": 9.0,
     "min": 9.0,
-    "max": 10.0,
+    "max": 9.0,
     "n": 5
-   }
+   },
+   "rustsidian": null
   },
   {
    "medida": "editor diverso 20 blocos: 1o quadro frio",
    "unidade": "us",
    "nosso": {
-    "mediana": 24705,
-    "min": 24582,
-    "max": 28645,
+    "mediana": 23120,
+    "min": 22778,
+    "max": 23231,
     "n": 5
    },
    "original": {
-    "mediana": 27462,
-    "min": 27104,
-    "max": 27550,
+    "mediana": 26109,
+    "min": 25878,
+    "max": 26282,
     "n": 5
-   }
+   },
+   "rustsidian": null
   },
   {
    "medida": "editor diverso 200 blocos: digitando",
    "unidade": "us/quadro",
    "nosso": {
-    "mediana": 1373.5,
-    "min": 1363.5,
-    "max": 1398.5,
+    "mediana": 1385.0,
+    "min": 1368.0,
+    "max": 1395.0,
     "n": 5
    },
    "original": {
-    "mediana": 4224.0,
-    "min": 4184.0,
-    "max": 4356.5,
+    "mediana": 4010.5,
+    "min": 3991.0,
+    "max": 4185.0,
     "n": 5
-   }
+   },
+   "rustsidian": null
   },
   {
    "medida": "detalhe editor diverso 200 blocos: digitando ui",
    "unidade": "us/quadro",
    "nosso": {
-    "mediana": 1354.0,
-    "min": 1344.5,
-    "max": 1378.5,
+    "mediana": 1358.5,
+    "min": 1339.5,
+    "max": 1361.0,
     "n": 5
    },
    "original": {
-    "mediana": 4186.0,
-    "min": 4148.0,
-    "max": 4314.0,
+    "mediana": 3959.5,
+    "min": 3940.5,
+    "max": 4141.0,
     "n": 5
-   }
+   },
+   "rustsidian": null
   },
   {
    "medida": "detalhe editor diverso 200 blocos: digitando tessellate",
    "unidade": "us/quadro",
    "nosso": {
-    "mediana": 20.0,
-    "min": 19.0,
-    "max": 20.0,
+    "mediana": 27.0,
+    "min": 26.0,
+    "max": 27.0,
     "n": 5
    },
    "original": {
-    "mediana": 38.0,
-    "min": 37.0,
-    "max": 43.5,
+    "mediana": 49.0,
+    "min": 49.0,
+    "max": 51.0,
     "n": 5
-   }
+   },
+   "rustsidian": null
   },
   {
    "medida": "editor diverso 200 blocos: parado",
    "unidade": "us/quadro",
    "nosso": {
-    "mediana": 91.5,
-    "min": 91.0,
-    "max": 92.0,
+    "mediana": 77.0,
+    "min": 75.0,
+    "max": 80.5,
     "n": 5
    },
    "original": {
-    "mediana": 1310.0,
-    "min": 1306.0,
-    "max": 1330.5,
+    "mediana": 1204.0,
+    "min": 1200.5,
+    "max": 1206.0,
     "n": 5
-   }
+   },
+   "rustsidian": null
   },
   {
    "medida": "detalhe editor diverso 200 blocos: parado ui",
    "unidade": "us/quadro",
    "nosso": {
-    "mediana": 76.0,
-    "min": 76.0,
-    "max": 76.0,
+    "mediana": 64.0,
+    "min": 62.0,
+    "max": 66.0,
     "n": 5
    },
    "original": {
-    "mediana": 1275.5,
-    "min": 1272.0,
-    "max": 1296.5,
+    "mediana": 1163.0,
+    "min": 1162.5,
+    "max": 1169.0,
     "n": 5
-   }
+   },
+   "rustsidian": null
   },
   {
    "medida": "detalhe editor diverso 200 blocos: parado tessellate",
    "unidade": "us/quadro",
    "nosso": {
-    "mediana": 15.0,
-    "min": 15.0,
-    "max": 15.5,
+    "mediana": 14.0,
+    "min": 13.0,
+    "max": 14.0,
     "n": 5
    },
    "original": {
-    "mediana": 34.0,
-    "min": 33.0,
-    "max": 34.0,
+    "mediana": 42.0,
+    "min": 41.0,
+    "max": 44.0,
     "n": 5
-   }
+   },
+   "rustsidian": null
   },
   {
    "medida": "editor diverso 200 blocos: 1o quadro frio",
    "unidade": "us",
    "nosso": {
-    "mediana": 40457,
-    "min": 39971,
-    "max": 41193,
+    "mediana": 37216,
+    "min": 37154,
+    "max": 38353,
     "n": 5
    },
    "original": {
-    "mediana": 59746,
-    "min": 59689,
-    "max": 60885,
+    "mediana": 56945,
+    "min": 56666,
+    "max": 60873,
     "n": 5
-   }
+   },
+   "rustsidian": null
   },
   {
    "medida": "editor diverso 500 blocos: digitando",
    "unidade": "us/quadro",
    "nosso": {
-    "mediana": 3514.0,
-    "min": 3497.5,
-    "max": 3621.5,
+    "mediana": 3494.5,
+    "min": 3478.5,
+    "max": 3518.5,
     "n": 5
    },
    "original": {
-    "mediana": 11124.5,
-    "min": 10965.5,
-    "max": 11534.5,
+    "mediana": 10332.0,
+    "min": 10203.0,
+    "max": 10409.5,
     "n": 5
-   }
+   },
+   "rustsidian": null
   },
   {
    "medida": "detalhe editor diverso 500 blocos: digitando ui",
    "unidade": "us/quadro",
    "nosso": {
-    "mediana": 3465.0,
-    "min": 3452.5,
-    "max": 3562.5,
+    "mediana": 3443.5,
+    "min": 3432.0,
+    "max": 3470.5,
     "n": 5
    },
    "original": {
-    "mediana": 10997.0,
-    "min": 10838.5,
-    "max": 11392.5,
+    "mediana": 10220.5,
+    "min": 10090.0,
+    "max": 10286.0,
     "n": 5
-   }
+   },
+   "rustsidian": null
   },
   {
    "medida": "detalhe editor diverso 500 blocos: digitando tessellate",
    "unidade": "us/quadro",
    "nosso": {
-    "mediana": 48.0,
-    "min": 45.0,
-    "max": 57.5,
+    "mediana": 43.0,
+    "min": 41.5,
+    "max": 60.0,
     "n": 5
    },
    "original": {
-    "mediana": 127.0,
-    "min": 124.5,
-    "max": 138.0,
+    "mediana": 104.0,
+    "min": 102.0,
+    "max": 106.5,
     "n": 5
-   }
+   },
+   "rustsidian": null
   },
   {
    "medida": "editor diverso 500 blocos: parado",
    "unidade": "us/quadro",
    "nosso": {
-    "mediana": 214.5,
-    "min": 213.0,
-    "max": 220.0,
+    "mediana": 233.5,
+    "min": 228.5,
+    "max": 236.0,
     "n": 5
    },
    "original": {
-    "mediana": 3293.5,
-    "min": 3286.0,
-    "max": 3567.0,
+    "mediana": 3003.0,
+    "min": 2997.5,
+    "max": 3048.0,
     "n": 5
-   }
+   },
+   "rustsidian": null
   },
   {
    "medida": "detalhe editor diverso 500 blocos: parado ui",
    "unidade": "us/quadro",
    "nosso": {
-    "mediana": 182.5,
-    "min": 181.5,
-    "max": 187.5,
+    "mediana": 198.5,
+    "min": 194.5,
+    "max": 202.5,
     "n": 5
    },
    "original": {
-    "mediana": 3188.5,
-    "min": 3181.5,
-    "max": 3422.5,
+    "mediana": 2905.0,
+    "min": 2899.0,
+    "max": 2930.0,
     "n": 5
-   }
+   },
+   "rustsidian": null
   },
   {
    "medida": "detalhe editor diverso 500 blocos: parado tessellate",
    "unidade": "us/quadro",
    "nosso": {
-    "mediana": 32.0,
-    "min": 31.0,
-    "max": 32.0,
+    "mediana": 34.0,
+    "min": 34.0,
+    "max": 34.5,
     "n": 5
    },
    "original": {
-    "mediana": 103.5,
-    "min": 100.5,
-    "max": 157.5,
+    "mediana": 96.0,
+    "min": 93.0,
+    "max": 98.0,
     "n": 5
-   }
+   },
+   "rustsidian": null
   },
   {
    "medida": "editor diverso 500 blocos: 1o quadro frio",
    "unidade": "us",
    "nosso": {
-    "mediana": 79134,
-    "min": 77324,
-    "max": 82527,
+    "mediana": 73379,
+    "min": 72741,
+    "max": 76964,
     "n": 5
    },
    "original": {
-    "mediana": 116749,
-    "min": 115386,
-    "max": 119033,
+    "mediana": 112140,
+    "min": 111734,
+    "max": 116431,
     "n": 5
-   }
+   },
+   "rustsidian": null
   },
   {
    "medida": "nota grande 564 KB: digitando",
    "unidade": "us/quadro",
    "nosso": {
-    "mediana": 29443,
-    "min": 29056,
-    "max": 29672,
+    "mediana": 28782,
+    "min": 27146,
+    "max": 29198,
     "n": 5
    },
    "original": {
-    "mediana": 99228,
-    "min": 98261,
-    "max": 99725,
+    "mediana": 96386,
+    "min": 95611,
+    "max": 97552,
     "n": 5
-   }
+   },
+   "rustsidian": null
   },
   {
    "medida": "detalhe nota grande 564 KB: digitando ui",
    "unidade": "us/quadro",
    "nosso": {
-    "mediana": 29018,
-    "min": 28644,
-    "max": 29250,
+    "mediana": 28420,
+    "min": 26841,
+    "max": 28868,
     "n": 5
    },
    "original": {
-    "mediana": 98285,
-    "min": 97584,
-    "max": 99066,
+    "mediana": 95360,
+    "min": 94563,
+    "max": 96487,
     "n": 5
-   }
+   },
+   "rustsidian": null
   },
   {
    "medida": "detalhe nota grande 564 KB: digitando tessellate",
    "unidade": "us/quadro",
    "nosso": {
-    "mediana": 412,
-    "min": 411,
-    "max": 419,
+    "mediana": 351,
+    "min": 310,
+    "max": 358,
     "n": 5
    },
    "original": {
-    "mediana": 596,
-    "min": 585,
-    "max": 603,
+    "mediana": 1032,
+    "min": 963,
+    "max": 1056,
     "n": 5
-   }
+   },
+   "rustsidian": null
   },
   {
    "medida": "nota grande 564 KB: parado",
    "unidade": "us/quadro",
    "nosso": {
-    "mediana": 2846.0,
-    "min": 2780.0,
-    "max": 2873.5,
+    "mediana": 4095.0,
+    "min": 4040.5,
+    "max": 4210.5,
     "n": 5
    },
    "original": {
-    "mediana": 32265.0,
-    "min": 32221.5,
-    "max": 32681.0,
+    "mediana": 30492.0,
+    "min": 30204.5,
+    "max": 31019.0,
     "n": 5
-   }
+   },
+   "rustsidian": null
   },
   {
    "medida": "detalhe nota grande 564 KB: parado ui",
    "unidade": "us/quadro",
    "nosso": {
-    "mediana": 2673.0,
-    "min": 2631.5,
-    "max": 2697.5,
+    "mediana": 3900.0,
+    "min": 3864.0,
+    "max": 3982.0,
     "n": 5
    },
    "original": {
-    "mediana": 31318.5,
-    "min": 31308.0,
-    "max": 31650.5,
+    "mediana": 29507.0,
+    "min": 29362.5,
+    "max": 29900.5,
     "n": 5
-   }
+   },
+   "rustsidian": null
   },
   {
    "medida": "detalhe nota grande 564 KB: parado tessellate",
    "unidade": "us/quadro",
    "nosso": {
-    "mediana": 172.0,
-    "min": 151.0,
-    "max": 188.5,
+    "mediana": 171.5,
+    "min": 166.0,
+    "max": 224.5,
     "n": 5
    },
    "original": {
-    "mediana": 960.5,
-    "min": 872.5,
-    "max": 1022.0,
+    "mediana": 981.5,
+    "min": 803.0,
+    "max": 1102.5,
     "n": 5
-   }
+   },
+   "rustsidian": null
   },
   {
    "medida": "nota grande 564 KB: 1o quadro frio",
    "unidade": "us",
    "nosso": {
-    "mediana": 373281,
-    "min": 366597,
-    "max": 375108,
+    "mediana": 317584,
+    "min": 315957,
+    "max": 321165,
     "n": 5
    },
    "original": {
-    "mediana": 583656,
-    "min": 576460,
-    "max": 598372,
+    "mediana": 519339,
+    "min": 517995,
+    "max": 522403,
     "n": 5
-   }
+   },
+   "rustsidian": null
   },
   {
    "medida": "cofre 5000: abrir/indexar",
    "unidade": "ms",
    "nosso": {
-    "mediana": 23.879,
-    "min": 23.052,
-    "max": 29.536,
+    "mediana": 14.813,
+    "min": 13.001,
+    "max": 19.618,
     "n": 25
    },
    "original": {
-    "mediana": 25.641,
-    "min": 24.606,
-    "max": 27.929,
+    "mediana": 16.841,
+    "min": 16.17,
+    "max": 18.287,
+    "n": 25
+   },
+   "rustsidian": {
+    "mediana": 24.276,
+    "min": 17.941,
+    "max": 29.85,
     "n": 25
    }
   },
@@ -808,15 +863,21 @@
    "medida": "cofre: parse de markdown 104 KB",
    "unidade": "ms",
    "nosso": {
-    "mediana": 2.978,
-    "min": 2.95,
-    "max": 5.127,
+    "mediana": 2.529,
+    "min": 2.437,
+    "max": 4.005,
     "n": 25
    },
    "original": {
-    "mediana": 4.091,
-    "min": 3.932,
-    "max": 7.878,
+    "mediana": 3.861,
+    "min": 3.571,
+    "max": 7.38,
+    "n": 25
+   },
+   "rustsidian": {
+    "mediana": 1.778,
+    "min": 1.576,
+    "max": 3.121,
     "n": 25
    }
   },
@@ -824,15 +885,21 @@
    "medida": "cofre 5000: busca \"connected\"",
    "unidade": "ms",
    "nosso": {
-    "mediana": 1.555,
-    "min": 1.489,
-    "max": 2.054,
+    "mediana": 1.507,
+    "min": 1.405,
+    "max": 1.776,
     "n": 25
    },
    "original": {
-    "mediana": 2.603,
-    "min": 2.503,
-    "max": 3.087,
+    "mediana": 2.139,
+    "min": 2.066,
+    "max": 2.463,
+    "n": 25
+   },
+   "rustsidian": {
+    "mediana": 8.578,
+    "min": 6.152,
+    "max": 9.72,
     "n": 25
    }
   },
@@ -840,15 +907,21 @@
    "medida": "cofre 5000: busca \"note 04999\"",
    "unidade": "ms",
    "nosso": {
-    "mediana": 0.306,
-    "min": 0.304,
-    "max": 0.333,
+    "mediana": 0.282,
+    "min": 0.274,
+    "max": 0.302,
     "n": 25
    },
    "original": {
-    "mediana": 0.445,
-    "min": 0.433,
-    "max": 0.47,
+    "mediana": 0.385,
+    "min": 0.363,
+    "max": 0.549,
+    "n": 25
+   },
+   "rustsidian": {
+    "mediana": 0.341,
+    "min": 0.269,
+    "max": 0.376,
     "n": 25
    }
   },
@@ -856,31 +929,38 @@
    "medida": "cofre 5000: busca \"你好\"",
    "unidade": "ms",
    "nosso": {
-    "mediana": 0.097,
-    "min": 0.095,
-    "max": 0.119,
+    "mediana": 0.087,
+    "min": 0.079,
+    "max": 0.104,
     "n": 25
    },
    "original": {
-    "mediana": 0.828,
-    "min": 0.795,
-    "max": 0.843,
+    "mediana": 0.629,
+    "min": 0.586,
+    "max": 0.663,
     "n": 25
-   }
+   },
+   "rustsidian": null
   },
   {
    "medida": "cofre 5000: busca \"absent_query_zzzz\"",
    "unidade": "ms",
    "nosso": {
-    "mediana": 0.101,
-    "min": 0.1,
-    "max": 0.119,
+    "mediana": 0.089,
+    "min": 0.086,
+    "max": 0.107,
     "n": 25
    },
    "original": {
-    "mediana": 0.218,
-    "min": 0.215,
-    "max": 0.274,
+    "mediana": 0.184,
+    "min": 0.176,
+    "max": 0.213,
+    "n": 25
+   },
+   "rustsidian": {
+    "mediana": 0.141,
+    "min": 0.111,
+    "max": 0.411,
     "n": 25
    }
   },
@@ -888,15 +968,21 @@
    "medida": "backlinks 2000: indexar",
    "unidade": "ms",
    "nosso": {
-    "mediana": 8.69,
-    "min": 8.43,
-    "max": 11.088,
+    "mediana": 5.734,
+    "min": 5.312,
+    "max": 7.419,
     "n": 15
    },
    "original": {
-    "mediana": 9.294,
-    "min": 9.033,
-    "max": 11.891,
+    "mediana": 6.185,
+    "min": 5.815,
+    "max": 7.894,
+    "n": 15
+   },
+   "rustsidian": {
+    "mediana": 6.033,
+    "min": 5.759,
+    "max": 9.288,
     "n": 15
    }
   },
@@ -904,15 +990,21 @@
    "medida": "backlinks 2000: primeira consulta",
    "unidade": "ms",
    "nosso": {
-    "mediana": 14.922,
-    "min": 14.798,
-    "max": 14.981,
+    "mediana": 8.56,
+    "min": 8.405,
+    "max": 8.81,
     "n": 15
    },
    "original": {
-    "mediana": 15.162,
-    "min": 15.047,
-    "max": 15.336,
+    "mediana": 13.503,
+    "min": 13.298,
+    "max": 13.749,
+    "n": 15
+   },
+   "rustsidian": {
+    "mediana": 1.268,
+    "min": 1.198,
+    "max": 1.322,
     "n": 15
    }
   },
@@ -922,13 +1014,19 @@
    "nosso": {
     "mediana": 0.0,
     "min": 0,
-    "max": 14981,
+    "max": 8810,
     "n": 90
    },
    "original": {
     "mediana": 0.0,
     "min": 0,
-    "max": 15336,
+    "max": 13749,
+    "n": 90
+   },
+   "rustsidian": {
+    "mediana": 0.0,
+    "min": 0,
+    "max": 1322,
     "n": 90
    }
   },
@@ -936,20 +1034,55 @@
    "medida": "explorador 100 notas: ui",
    "unidade": "us/quadro",
    "nosso": {
-    "mediana": 52.0,
-    "min": 51.5,
-    "max": 52.5,
+    "mediana": 54.5,
+    "min": 54.0,
+    "max": 56.0,
     "n": 5
    },
    "original": {
-    "mediana": 60.0,
-    "min": 59.5,
-    "max": 61.0,
+    "mediana": 62.0,
+    "min": 61.0,
+    "max": 62.0,
     "n": 5
-   }
+   },
+   "rustsidian": null
   },
   {
    "medida": "explorador 100 notas: tessellate",
+   "unidade": "us/quadro",
+   "nosso": {
+    "mediana": 6.0,
+    "min": 6.0,
+    "max": 6.0,
+    "n": 5
+   },
+   "original": {
+    "mediana": 6.0,
+    "min": 6.0,
+    "max": 6.0,
+    "n": 5
+   },
+   "rustsidian": null
+  },
+  {
+   "medida": "explorador 1000 notas: ui",
+   "unidade": "us/quadro",
+   "nosso": {
+    "mediana": 57.0,
+    "min": 57.0,
+    "max": 58.0,
+    "n": 5
+   },
+   "original": {
+    "mediana": 92.5,
+    "min": 89.0,
+    "max": 93.5,
+    "n": 5
+   },
+   "rustsidian": null
+  },
+  {
+   "medida": "explorador 1000 notas: tessellate",
    "unidade": "us/quadro",
    "nosso": {
     "mediana": 6.0,
@@ -962,133 +1095,113 @@
     "min": 6.5,
     "max": 7.0,
     "n": 5
-   }
-  },
-  {
-   "medida": "explorador 1000 notas: ui",
-   "unidade": "us/quadro",
-   "nosso": {
-    "mediana": 55.5,
-    "min": 55.0,
-    "max": 56.0,
-    "n": 5
    },
-   "original": {
-    "mediana": 90.0,
-    "min": 90.0,
-    "max": 91.0,
-    "n": 5
-   }
-  },
-  {
-   "medida": "explorador 1000 notas: tessellate",
-   "unidade": "us/quadro",
-   "nosso": {
-    "mediana": 6.0,
-    "min": 6.0,
-    "max": 7.0,
-    "n": 5
-   },
-   "original": {
-    "mediana": 7.0,
-    "min": 7.0,
-    "max": 7.5,
-    "n": 5
-   }
+   "rustsidian": null
   },
   {
    "medida": "explorador 5000 notas: ui",
    "unidade": "us/quadro",
    "nosso": {
-    "mediana": 71.0,
-    "min": 70.0,
-    "max": 72.5,
+    "mediana": 68.0,
+    "min": 68.0,
+    "max": 69.0,
     "n": 5
    },
    "original": {
-    "mediana": 238.0,
-    "min": 235.0,
-    "max": 243.5,
+    "mediana": 228.5,
+    "min": 222.0,
+    "max": 229.0,
     "n": 5
-   }
+   },
+   "rustsidian": null
   },
   {
    "medida": "explorador 5000 notas: tessellate",
    "unidade": "us/quadro",
    "nosso": {
-    "mediana": 7.0,
-    "min": 7.0,
-    "max": 7.0,
+    "mediana": 6.0,
+    "min": 6.0,
+    "max": 6.0,
     "n": 5
    },
    "original": {
-    "mediana": 8.0,
-    "min": 8.0,
+    "mediana": 7.5,
+    "min": 7.0,
     "max": 8.0,
     "n": 5
-   }
+   },
+   "rustsidian": null
   },
   {
    "medida": "memória de pico: editor_repeated",
    "unidade": "MB",
    "nosso": {
-    "mediana": 54.68359375,
-    "min": 53.8984375,
-    "max": 55.18359375,
+    "mediana": 54.76171875,
+    "min": 53.66015625,
+    "max": 55.21484375,
     "n": 5
    },
    "original": {
-    "mediana": 65.98046875,
-    "min": 65.59375,
-    "max": 67.65234375,
+    "mediana": 66.48828125,
+    "min": 66.03125,
+    "max": 66.82421875,
     "n": 5
-   }
+   },
+   "rustsidian": null
   },
   {
    "medida": "memória de pico: editor_diverse",
    "unidade": "MB",
    "nosso": {
-    "mediana": 63.40234375,
-    "min": 62.5859375,
-    "max": 63.5625,
+    "mediana": 63.6015625,
+    "min": 62.6328125,
+    "max": 63.8984375,
     "n": 5
    },
    "original": {
-    "mediana": 76.15234375,
-    "min": 76.0703125,
-    "max": 76.90625,
+    "mediana": 76.37109375,
+    "min": 76.14453125,
+    "max": 76.54296875,
     "n": 5
-   }
+   },
+   "rustsidian": null
   },
   {
    "medida": "memória de pico: editor_bignote",
    "unidade": "MB",
    "nosso": {
-    "mediana": 190.265625,
-    "min": 189.921875,
-    "max": 190.515625,
+    "mediana": 190.16796875,
+    "min": 189.49609375,
+    "max": 190.41796875,
     "n": 5
    },
    "original": {
-    "mediana": 237.23046875,
-    "min": 237.10546875,
-    "max": 237.43359375,
+    "mediana": 237.76953125,
+    "min": 237.62109375,
+    "max": 237.96484375,
     "n": 5
-   }
+   },
+   "rustsidian": null
   },
   {
    "medida": "memória de pico: vault",
    "unidade": "MB",
    "nosso": {
-    "mediana": 12.171875,
-    "min": 12.06640625,
-    "max": 12.30859375,
+    "mediana": 12.625,
+    "min": 12.51953125,
+    "max": 12.88671875,
     "n": 5
    },
    "original": {
-    "mediana": 16.5703125,
-    "min": 16.53125,
-    "max": 16.66015625,
+    "mediana": 16.59765625,
+    "min": 16.33203125,
+    "max": 16.8359375,
+    "n": 5
+   },
+   "rustsidian": {
+    "mediana": 15.34765625,
+    "min": 15.09375,
+    "max": 15.4765625,
     "n": 5
    }
   },
@@ -1096,15 +1209,21 @@
    "medida": "memória de pico: backlink",
    "unidade": "MB",
    "nosso": {
-    "mediana": 6.25390625,
-    "min": 6.21484375,
-    "max": 6.421875,
+    "mediana": 6.859375,
+    "min": 6.81640625,
+    "max": 7.05859375,
     "n": 5
    },
    "original": {
-    "mediana": 7.25,
-    "min": 7.12890625,
-    "max": 7.34375,
+    "mediana": 7.19921875,
+    "min": 6.97265625,
+    "max": 7.2578125,
+    "n": 5
+   },
+   "rustsidian": {
+    "mediana": 7.0625,
+    "min": 6.9140625,
+    "max": 7.14453125,
     "n": 5
    }
   },
@@ -1112,25 +1231,26 @@
    "medida": "memória de pico: explorer",
    "unidade": "MB",
    "nosso": {
-    "mediana": 15.4921875,
-    "min": 15.15625,
-    "max": 16.015625,
+    "mediana": 15.7734375,
+    "min": 15.16015625,
+    "max": 15.9765625,
     "n": 5
    },
    "original": {
-    "mediana": 21.3046875,
-    "min": 21.08984375,
-    "max": 21.6328125,
+    "mediana": 21.44140625,
+    "min": 20.93359375,
+    "max": 21.52734375,
     "n": 5
-   }
+   },
+   "rustsidian": null
   },
   {
    "medida": "tamanho do binário release",
    "unidade": "MB",
    "nosso": {
-    "mediana": 52.6942,
-    "min": 52.6942,
-    "max": 52.6942,
+    "mediana": 52.879288,
+    "min": 52.879288,
+    "max": 52.879288,
     "n": 1
    },
    "original": {
@@ -1138,7 +1258,71 @@
     "min": 54.121976,
     "max": 54.121976,
     "n": 1
+   },
+   "rustsidian": {
+    "mediana": 20.034464,
+    "min": 20.034464,
+    "max": 20.034464,
+    "n": 1
    }
+  }
+ ],
+ "conferencia": [
+  {
+   "item": "cofre: notas abertas",
+   "nosso": 5000,
+   "original": 5000,
+   "rustsidian": 5000,
+   "iguais": true
+  },
+  {
+   "item": "cofre: resultados de \"connected\"",
+   "nosso": 5000,
+   "original": 5000,
+   "rustsidian": 5000,
+   "iguais": true
+  },
+  {
+   "item": "cofre: resultados de \"note 04999\"",
+   "nosso": 3,
+   "original": 3,
+   "rustsidian": 3,
+   "iguais": true
+  },
+  {
+   "item": "cofre: resultados de \"你好\"",
+   "nosso": 5000,
+   "original": 5000,
+   "rustsidian": "o parser de busca dá panic",
+   "iguais": true
+  },
+  {
+   "item": "cofre: resultados de \"absent_query_zzzz\"",
+   "nosso": 0,
+   "original": 0,
+   "rustsidian": 0,
+   "iguais": true
+  },
+  {
+   "item": "backlinks de Note00000.md",
+   "nosso": 7,
+   "original": 7,
+   "rustsidian": 7,
+   "iguais": true
+  },
+  {
+   "item": "backlinks de Note00997.md",
+   "nosso": 8,
+   "original": 8,
+   "rustsidian": 8,
+   "iguais": true
+  },
+  {
+   "item": "backlinks de Note01999.md",
+   "nosso": 8,
+   "original": 8,
+   "rustsidian": 8,
+   "iguais": true
   }
  ]
 }
