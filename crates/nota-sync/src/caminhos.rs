@@ -10,10 +10,22 @@ const PASTAS_IGNORADAS: [&str; 3] = [".trash", ".rustidian", ".git"];
 /// Prefixo dos temporários do próprio sincronizador.
 pub const PREFIXO_TEMP: &str = ".nota-sync-";
 
+/// Temporário criado pelo próprio app, arquivo OU pasta, em qualquer nível do cofre: cópia em
+/// andamento (`.rustidian-copy-*`), gravação atômica (`.nota-*.tmp`) e o nome padrão da
+/// biblioteca `tempfile` (`.tmp` e 6 letras ou dígitos), usado por versões anteriores.
+pub fn eh_temporario_do_app(nome: &str) -> bool {
+    nome.starts_with(".rustidian-copy-")
+        || (nome.starts_with(".nota-") && nome.ends_with(".tmp"))
+        || nome
+            .strip_prefix(".tmp")
+            .is_some_and(|r| r.len() == 6 && r.bytes().all(|c| c.is_ascii_alphanumeric()))
+}
+
 /// Nome (só o último componente) de arquivo temporário ou de sistema: nunca sincroniza.
 pub fn eh_temporario(nome: &str) -> bool {
     let n = nome.to_lowercase();
-    nome.starts_with(PREFIXO_TEMP)
+    eh_temporario_do_app(nome)
+        || nome.starts_with(PREFIXO_TEMP)
         || n.ends_with(".tmp")
         || n.ends_with('~')
         || n.ends_with(".swp")
@@ -27,7 +39,8 @@ pub fn eh_temporario(nome: &str) -> bool {
 }
 
 /// `true` para o que o sincronizador não toca: `.trash/`, `.rustidian/`, `.git/`,
-/// `.obsidian/workspace*` e temporários. Recebe o caminho já normalizado.
+/// `.obsidian/workspace*`, temporários e tudo dentro de uma pasta temporária do app. Recebe o
+/// caminho já normalizado.
 pub fn eh_ignorado(rel: &str) -> bool {
     let mut partes = rel.split('/');
     let primeira = partes.next().unwrap_or("");
@@ -40,7 +53,7 @@ pub fn eh_ignorado(rel: &str) -> bool {
     {
         return true;
     }
-    rel.rsplit('/').next().is_some_and(eh_temporario)
+    rel.split('/').any(eh_temporario_do_app) || rel.rsplit('/').next().is_some_and(eh_temporario)
 }
 
 fn nome_reservado(componente: &str) -> bool {
@@ -97,8 +110,23 @@ fn limpar_aparelho(aparelho: &str) -> String {
             }
         })
         .collect();
-    let s = s.trim().to_string();
+    let s = cortar(s.trim(), APARELHO_MAXIMO).trim().to_string();
     if s.is_empty() { "aparelho".into() } else { s }
+}
+
+/// Maior nome de cópia de conflito, em bytes. ext4 aceita 255 e o NTFS 255 unidades UTF-16; a
+/// folga é o " 2", " 3"... acrescentado quando o nome já existe.
+const NOME_MAXIMO: usize = 240;
+/// Maior nome de aparelho dentro do nome de conflito, em bytes.
+const APARELHO_MAXIMO: usize = 64;
+
+/// O começo de `s` que cabe em `maximo` bytes, sem partir um caractere.
+fn cortar(s: &str, maximo: usize) -> &str {
+    let mut fim = s.len().min(maximo);
+    while !s.is_char_boundary(fim) {
+        fim -= 1;
+    }
+    &s[..fim]
 }
 
 /// `pasta/nome.md` vira `pasta/nome (conflito <aparelho> <carimbo>).md`. Um conflito de um
@@ -120,10 +148,10 @@ pub fn nome_conflito(caminho: &str, aparelho: &str, carimbo: &str) -> String {
             _ => break,
         }
     }
-    format!(
-        "{dir}{stem} (conflito {} {carimbo}){ext}",
-        limpar_aparelho(aparelho)
-    )
+    let sufixo = format!(" (conflito {} {carimbo})", limpar_aparelho(aparelho));
+    // Nome comprido demais nunca poderia ser gravado: a nota ficaria presa para sempre.
+    let stem = cortar(stem, NOME_MAXIMO.saturating_sub(sufixo.len() + ext.len()));
+    format!("{dir}{stem}{sufixo}{ext}")
 }
 
 #[cfg(test)]
@@ -199,6 +227,47 @@ mod testes {
             nome_conflito(".oculto", "a/b", "T"),
             ".oculto (conflito a_b T)"
         );
+    }
+
+    #[test]
+    fn temporarios_do_app_em_qualquer_nivel() {
+        for c in [
+            ".rustidian-copy-Ab12Cd",
+            ".rustidian-copy-Ab12Cd.tmp",
+            "p/.rustidian-copy-Ab12Cd/nota.md",
+            ".tmpAb12Cd",
+            "p/.tmpAb12Cd",
+            ".tmpAb12Cd/nota.md",
+            "p/.nota-Ab12Cd.tmp/nota.md",
+        ] {
+            assert!(eh_ignorado(c), "{c}");
+            assert!(!caminho_valido(c), "{c}");
+        }
+        for c in [
+            ".tmp-ideias.md",
+            ".tmpfile.md",
+            "tmpAb12Cd",
+            ".nota-ideias.md",
+            "projeto.tmp/nota.md",
+        ] {
+            assert!(!eh_ignorado(c), "{c}");
+        }
+    }
+
+    #[test]
+    fn nome_de_conflito_cabe_no_sistema_de_arquivos() {
+        for stem in ["a".repeat(250), "ç".repeat(125)] {
+            let n = nome_conflito(&format!("p/{stem}.md"), "celular", "2026-11-15 1430");
+            let nome = n.rsplit('/').next().unwrap();
+            assert!(nome.len() <= 240, "{}", nome.len());
+            assert!(
+                nome.ends_with(" (conflito celular 2026-11-15 1430).md"),
+                "{nome}"
+            );
+            assert!(caminho_valido(&n));
+        }
+        let n = nome_conflito("a.md", &"x".repeat(500), "T");
+        assert!(n.len() <= 100, "{n}");
     }
 
     #[test]

@@ -237,6 +237,7 @@ impl Vault {
         let filename = from.file_name().ok_or("Escolha uma pasta.")?;
         let staging = tempfile::Builder::new()
             .prefix(".rustidian-copy-")
+            .suffix(".tmp")
             .tempdir_in(&parent_absolute)
             .map_err(|error| format!("Não foi possível copiar a pasta: {error}"))?;
         let copied = (|| -> Result<(PathBuf, Vault)> {

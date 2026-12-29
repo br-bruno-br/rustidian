@@ -286,7 +286,8 @@ fn publish_copy(root: &Path, source: &Path, folder: &Path) -> std::io::Result<Pa
     let into = root.join(folder);
     let metadata = std::fs::symlink_metadata(&from)?;
     let mut builder = tempfile::Builder::new();
-    builder.prefix(".rustidian-copy-");
+    // Um nome que a sync reconhece e nunca publica (ver `nota_sync::caminhos`).
+    builder.prefix(".rustidian-copy-").suffix(".tmp");
     if metadata.is_dir() {
         let staging = builder.tempdir_in(&into)?;
         copy_tree(&from, staging.path())?;

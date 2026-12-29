@@ -1687,7 +1687,11 @@ fn prepare_file(
     permissions: Option<fs::Permissions>,
 ) -> Result<NamedTempFile> {
     let parent = absolute.parent().ok_or("Caminho de nota inválido")?;
-    let mut temporary = NamedTempFile::new_in(parent)
+    // Um nome que a sync reconhece e nunca publica (ver `nota_sync::caminhos`).
+    let mut temporary = tempfile::Builder::new()
+        .prefix(".nota-")
+        .suffix(".tmp")
+        .tempfile_in(parent)
         .map_err(|e| format!("Não foi possível preparar o salvamento: {e}"))?;
     temporary
         .write_all(bytes)
@@ -2356,5 +2360,23 @@ mod markdown_link_tests {
             vault.outgoing_links(Path::new("Home.md"), text),
             ["Nota x.md#S|Nota x#S", "Nota x.md|Nota x", "Wiki|alias"]
         );
+    }
+}
+
+#[cfg(test)]
+mod temporario_tests {
+    use super::*;
+
+    /// O temporário de uma gravação nunca pode subir como nota na sync.
+    #[test]
+    fn o_temporario_de_uma_gravacao_tem_nome_que_a_sync_ignora() {
+        let cofre = tempfile::tempdir().unwrap();
+        let temporario = prepare_file(&cofre.path().join("Nota.md"), b"x", None).unwrap();
+        let nome = temporario.path().file_name().unwrap().to_str().unwrap();
+        assert!(
+            nome.starts_with(".nota-") && nome.ends_with(".tmp"),
+            "{nome}"
+        );
+        assert!(nota_sync::caminhos::eh_ignorado(nome), "{nome}");
     }
 }
