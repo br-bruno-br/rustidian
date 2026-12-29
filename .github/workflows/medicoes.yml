@@ -1,43 +1,30 @@
 name: Medicoes
 
-# Benchmarks do nosso, do original (MasihMoafi/rustidian) e do RustSidian
-# (siddarth1872004/RustSidian), os dois só compilados e executados, no mesmo runner, em rodadas
-# intercaladas. O job `perfil` só roda com "[perfil]" na mensagem do commit.
+# TEMPORÁRIO (só na branch auxiliar): compara, no mesmo runner e intercalado, cada passo da
+# leitura do Markdown. Não vai para a main.
 on:
   workflow_dispatch:
-  push:
-    branches: ['u27b-g2', 'readme-*']
 
 permissions:
   contents: read
 
 env:
   CARGO_TERM_COLOR: always
-  ORIGINAL_COMMIT: b13bc9d
-  RUSTSIDIAN_COMMIT: 399a900
 
 jobs:
-  medir:
+  ab:
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
       - name: Install build dependencies
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends libx11-dev libxcursor-dev libxi-dev libxrandr-dev libxinerama-dev libxkbcommon-dev libwayland-dev libegl1-mesa-dev time
       - name: Install declared Rust toolchain
         run: rustup toolchain install 1.95.0 --profile minimal
-      - name: Fetch the original (measured only as a compiled binary)
-        run: |
-          git clone -q --filter=blob:none https://github.com/MasihMoafi/rustidian ../original
-          git -C ../original checkout -q "$ORIGINAL_COMMIT"
-          git -C ../original log -1 --format=%H
-      - name: Fetch RustSidian (measured only as compiled binaries)
-        run: |
-          git clone -q --filter=blob:none https://github.com/siddarth1872004/RustSidian ../rustsidian
-          git -C ../rustsidian checkout -q "$RUSTSIDIAN_COMMIT"
-          git -C ../rustsidian log -1 --format=%H
       - name: Restore the Rust build cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         env:
@@ -45,108 +32,74 @@ jobs:
         with:
           cache-on-failure: true
           shared-key: medicoes
-          workspaces: |
-            . -> target
-            ../original -> target
-            ../rustsidian -> target
-      - name: Build ours
-        # The binary is built on its own: built with the examples, the dev-dependencies add
-        # features (wgpu among them) that the shipped one does not have.
+      - name: Build each variant
         run: |
-          cargo +1.95.0 build --release --locked --examples
-          cargo +1.95.0 build --release --locked --bin rustidian
-      - name: Build the original (a benchmark that does not compile shows as "-")
-        working-directory: ../original
+          variante() {
+            git checkout -q HEAD -- src/editor.rs Cargo.toml Cargo.lock
+            git show "$2:src/editor.rs" > src/editor.rs
+            if [ "${3:-}" = simd ]; then
+              sed -i 's/^\(pulldown-cmark = .*default-features = false\) }/\1, features = ["simd"] }/' Cargo.toml
+              grep '^pulldown-cmark' Cargo.toml
+            fi
+            cargo +1.95.0 build --release --example vault_benchmark --example parse_benchmark --example editor_benchmark
+            mkdir -p "$RUNNER_TEMP/bin/$1"
+            cp target/release/examples/{vault_benchmark,parse_benchmark,editor_benchmark} "$RUNNER_TEMP/bin/$1/"
+          }
+          variante base 23662d5
+          variante e2 0106267
+          variante e23 1dea7ff
+          variante e234 758cc20
+          variante e234s 758cc20 simd
+      - name: Measure (7 interleaved rounds)
         run: |
-          for alvo in "--example editor_benchmark" "--example vault_benchmark" \
-                      "--example backlink_benchmark" "--example explorer_benchmark" \
-                      "--bin rustidian"; do
-            cargo +1.95.0 build --release $alvo || echo "::warning::original: $alvo nao compilou"
-          done
-      - name: Build RustSidian with our measuring harness (what does not compile shows as "-")
-        # The harness only calls their public API. It is copied into their app crate, which already
-        # depends on everything it uses, so neither their manifests nor their lock change.
-        run: |
-          mkdir -p ../rustsidian/crates/app/examples
-          cp scripts/medicoes/rustsidian/*.rs ../rustsidian/crates/app/examples/
-          cd ../rustsidian
-          for alvo in "--example vault_benchmark" "--example backlink_benchmark" "--bin rustsidian"; do
-            cargo +1.95.0 build --release --locked -p rustsidian $alvo || echo "::warning::rustsidian: $alvo nao compilou"
-          done
-      - name: Generate the workloads
-        run: python3 -I scripts/medicoes/gerar.py "$RUNNER_TEMP/cargas"
-      - name: Measure (5 interleaved rounds)
-        run: |
-          python3 -I scripts/medicoes/medir.py \
-            --nosso target/release --original ../original/target/release \
-            --rustsidian ../rustsidian/target/release \
-            --cargas "$RUNNER_TEMP/cargas" --saida saida --rodadas 5
-          cat saida/medicoes.md >> "$GITHUB_STEP_SUMMARY"
-          size -A target/release/rustidian ../original/target/release/rustidian ../rustsidian/target/release/rustsidian > saida/secoes.txt || true
-      - name: Draw the charts and count the project numbers
-        run: |
-          python3 -I scripts/readme/graficos.py saida/medicoes.json saida/graficos
-          python3 -I scripts/readme/numeros.py saida/numeros --medicoes saida/medicoes.json
+          python3 -I scripts/medicoes/gerar.py "$RUNNER_TEMP/cargas"
+          cat > "$RUNNER_TEMP/ab.py" <<'PY'
+          import json, re, statistics, subprocess, sys, tempfile
+          bins, cargas = sys.argv[1], sys.argv[2]
+          variantes = ["base", "e2", "e23", "e234", "e234s"]
+          valores = {}
+
+          def anotar(chave, variante, valor):
+              valores.setdefault(chave, {}).setdefault(variante, []).append(valor)
+
+          def rodar(comando):
+              with tempfile.NamedTemporaryFile("r") as tempos:
+                  saida = subprocess.run(["/usr/bin/time", "-f", "%M", "-o", tempos.name, *comando],
+                                         capture_output=True, text=True, check=True).stdout
+                  return saida, int(tempos.read().split()[-1]) / 1024
+
+          for rodada in range(7):
+              for v in variantes:
+                  d = f"{bins}/{v}"
+                  saida, _ = rodar([f"{d}/parse_benchmark", "1000"])
+                  anotar("parse em laco 104 KB (us)", v, int(re.search(r"(\d+) µs", saida).group(1)))
+                  saida, pico = rodar([f"{d}/vault_benchmark", f"{cargas}/cofre"])
+                  for amostra in json.loads(saida):
+                      anotar("vault_benchmark parse 104 KB (ms)", v, amostra["parse_us"] / 1000)
+                  anotar("pico vault (MB)", v, pico)
+                  for nome, extras in (("repeated", []), ("diverse", ["--diverse"]),
+                                       ("bignote", ["--note", f"{cargas}/grande.md", "--edits", "50"])):
+                      saida, pico = rodar([f"{d}/editor_benchmark", *extras])
+                      anotar(f"pico editor_{nome} (MB)", v, pico)
+                      for c in json.loads(saida)["conditions"]:
+                          for amostras, o_que in (("edited", "digitando"), ("stable", "parado")):
+                              soma = [a["ui_us"] + a["tessellate_us"] for a in c[amostras]]
+                              anotar(f"{nome} {c['blocks']}: {o_que} (us)", v, statistics.median(soma))
+                  print(f"rodada {rodada + 1} {v}", flush=True)
+
+          print("| medida | " + " | ".join(variantes) + " |")
+          print("|---" * (len(variantes) + 1) + "|")
+          for chave, por in valores.items():
+              celulas = [f"{statistics.median(por[v]):.4g} ({min(por[v]):.4g}-{max(por[v]):.4g})" for v in variantes]
+              print(f"| {chave} | " + " | ".join(celulas) + " |")
+          PY
+          lscpu | grep 'Model name'
+          mkdir -p saida
+          python3 -I "$RUNNER_TEMP/ab.py" "$RUNNER_TEMP/bin" "$RUNNER_TEMP/cargas" | tee saida/ab.md
       - name: Upload the results
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: medicoes
-          path: saida
-          if-no-files-found: error
-
-  perfil:
-    if: ${{ contains(github.event.head_commit.message, '[perfil]') }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 45
-    env:
-      CARGO_PROFILE_RELEASE_DEBUG: line-tables-only
-      CARGO_PROFILE_RELEASE_STRIP: 'false'
-      RUSTFLAGS: -C force-frame-pointers=yes
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Install build dependencies
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends libx11-dev libxcursor-dev libxi-dev libxrandr-dev libxinerama-dev libxkbcommon-dev libwayland-dev libegl1-mesa-dev
-          sudo apt-get install -y linux-tools-common "linux-tools-$(uname -r)" || sudo apt-get install -y linux-tools-azure
-          sudo sysctl -w kernel.perf_event_paranoid=-1 kernel.kptr_restrict=0
-      - name: Install declared Rust toolchain
-        run: rustup toolchain install 1.95.0 --profile minimal
-      - name: Restore the Rust build cache
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        env:
-          RUSTUP_TOOLCHAIN: '1.95.0'
-        with:
-          cache-on-failure: true
-          shared-key: medicoes-perfil
-      - name: Build the benchmarks with line tables
-        run: cargo +1.95.0 build --release --locked --example vault_benchmark --example backlink_benchmark --example explorer_benchmark --example parse_benchmark
-      - name: Profile the vault, backlink, explorer and parse benchmarks
-        run: |
-          sudo apt-get install -y --no-install-recommends strace
-          python3 -I scripts/medicoes/gerar.py "$RUNNER_TEMP/cargas"
-          mkdir -p saida
-          perfil() {
-            nome=$1; shift
-            perf record -q -F 3999 -e cpu-clock --call-graph=fp -o "$RUNNER_TEMP/$nome.data" "$@" > /dev/null
-            perf report -i "$RUNNER_TEMP/$nome.data" --no-children --percent-limit 1 2>/dev/null > "saida/$nome-proprio.txt" || true
-            perf report -i "$RUNNER_TEMP/$nome.data" --children --percent-limit 4 -g none 2>/dev/null > "saida/$nome-total.txt" || true
-            echo "===== $nome (tempo proprio) ====="; head -60 "saida/$nome-proprio.txt"
-          }
-          perfil cofre target/release/examples/vault_benchmark "$RUNNER_TEMP/cargas/cofre"
-          perfil backlinks target/release/examples/backlink_benchmark
-          perfil explorador target/release/examples/explorer_benchmark
-          perfil analise target/release/examples/parse_benchmark
-          # Por linha do código: separa a cópia e a comparação de `Style` do resto (tudo embutido).
-          perf report -i "$RUNNER_TEMP/analise.data" --no-children --sort sym,srcline --percent-limit 0.5 2>/dev/null > saida/analise-linhas.txt || true
-          head -80 saida/analise-linhas.txt
-          strace -f -c -o saida/backlinks-syscalls.txt target/release/examples/backlink_benchmark > /dev/null
-          cat saida/backlinks-syscalls.txt
-      - name: Upload the profiles
-        if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: perfil
+          name: ab
           path: saida
           if-no-files-found: error
