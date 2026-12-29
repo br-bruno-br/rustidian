@@ -4,6 +4,7 @@ mod conflito;
 pub(crate) mod escritor_ui;
 #[path = "historico_ui.rs"]
 pub(crate) mod historico_ui;
+mod memo;
 mod renomear_fundo;
 #[path = "replace_ui.rs"]
 pub(crate) mod replace_ui;
@@ -327,6 +328,7 @@ pub struct NotesApp {
     pub(crate) export: crate::export_ui::ExportUi,
     page_preview: crate::page_preview::Manager,
     pub(crate) graph: crate::graph_ui::Manager,
+    memos: memo::Memos,
     pub(crate) canvases: crate::canvas_ui::Manager,
     /// As abas de desenho do Excalidraw (só para ver) e a exportação delas.
     pub(crate) desenhos: rustidian::excalidraw::vista::Gerente,
@@ -479,6 +481,7 @@ impl NotesApp {
             export: Default::default(),
             page_preview: Default::default(),
             graph: Default::default(),
+            memos: Default::default(),
             canvases: Default::default(),
             desenhos: Default::default(),
             card_tabs: Vec::new(),
@@ -4327,24 +4330,17 @@ impl NotesApp {
         }
         let outline = document
             .filter(|_| self.right_tab == 0)
-            .map(|document| rustidian::structure::outline(&document.text))
+            .map(|document| self.memos.outline(&document.text))
             .unwrap_or_default();
         let outgoing = document
             .filter(|_| self.right_tab == 2)
             .zip(self.vault.as_ref())
-            .map(|(document, vault)| vault.outgoing_links(&document.path, &document.text))
+            .map(|(document, vault)| self.memos.outgoing(vault, document))
             .unwrap_or_default();
         let backlinks = document
             .filter(|_| self.right_tab == 1)
             .zip(self.vault.as_ref())
-            .map(|(document, vault)| {
-                let open: Vec<_> = self
-                    .tabs
-                    .iter()
-                    .map(|tab| (tab.document.path.as_path(), tab.document.text.as_str()))
-                    .collect();
-                vault.backlink_mentions(&document.path, &open)
-            })
+            .map(|(document, vault)| self.memos.backlinks(vault, &document.path, &self.tabs))
             .unwrap_or_default();
         let now = self.ctx.input(|input| input.time);
         let on_boards = if self.right_tab == 1 {

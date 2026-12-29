@@ -15,16 +15,20 @@ pub fn outline(text: &str) -> Vec<Heading> {
         .map_or(0, |properties| properties.range.end);
     let source = text;
     let text = &source[base..];
-    let base_character = source[..base].chars().count();
+    // Os títulos vêm em ordem: conta-se só o trecho desde o anterior, não o começo de novo.
+    let mut counted = 0;
+    let mut characters = source[..base].chars().count();
     let mut headings = Vec::new();
     let mut current: Option<Heading> = None;
     for (event, range) in Parser::new(text).into_offset_iter() {
         match event {
             Event::Start(Tag::Heading { level, .. }) => {
+                characters += text[counted..range.start].chars().count();
+                counted = range.start;
                 current = Some(Heading {
                     level: level as usize,
                     title: String::new(),
-                    character: base_character + text[..range.start].chars().count(),
+                    character: characters,
                 })
             }
             Event::Text(value) | Event::Code(value) => {
@@ -251,4 +255,34 @@ fn heading_slug(title: &str) -> String {
         .filter(|c| c.is_alphanumeric() || matches!(c, ' ' | '-' | '_'))
         .map(|c| if c == ' ' { '-' } else { c })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A conta incremental dá a mesma posição que contar do começo em cada título.
+    #[test]
+    fn outline_positions_match_counting_from_the_start() {
+        for text in [
+            "",
+            "# A",
+            "---\ntítulo: é\n---\n\n# Ação\n\ntexto ç\n\n## Órgão `código`\n\n> # citado\n\n- # em lista\n\nSetext é\n===\n",
+            "\u{feff}---\na: 1\n---\n# B\r\n\r\n# C\r\n",
+            "```\n# não\n```\n# sim 😀\n### mais\n",
+        ] {
+            for heading in outline(text) {
+                let byte = text
+                    .char_indices()
+                    .nth(heading.character)
+                    .map(|(byte, _)| byte)
+                    .expect("posição dentro do texto");
+                let marks = &text[byte..];
+                assert!(
+                    marks.starts_with('#') || marks.starts_with("Setext"),
+                    "{heading:?} em {text:?}: {marks:?}"
+                );
+            }
+        }
+    }
 }

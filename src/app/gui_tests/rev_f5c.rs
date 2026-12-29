@@ -81,3 +81,69 @@ fn c7_busca_por_texto_do_grafo_continua_recalculando() {
     esperar_grafo(&mut session);
     assert_eq!(session.app().graph.computed, calculos + 1);
 }
+
+#[test]
+fn c8_paineis_so_recalculam_quando_o_texto_ou_o_cofre_mudam() {
+    let mut session = Session::open();
+    session.open_note("Home");
+    session.command("Source editing");
+    session.app_mut().show_right = true;
+    for aba in [0, 2, 1] {
+        session.app_mut().right_tab = aba;
+        session.settle();
+    }
+    let calculos = session.app().memos.runs();
+    assert!(calculos.iter().all(|runs| *runs > 0), "{calculos:?}");
+    for aba in [0, 2, 1] {
+        session.app_mut().right_tab = aba;
+        session.settle();
+    }
+    assert_eq!(session.app().memos.runs(), calculos, "nada mudou");
+
+    // O que está guardado é o que o cálculo direto dá.
+    let conferir = |session: &mut Session| {
+        let app = session.app_mut();
+        let vault = app.vault.clone().expect("cofre");
+        let document = app.tabs[app.active].document.clone();
+        assert_eq!(
+            app.memos.outline(&document.text),
+            rustidian::structure::outline(&document.text)
+        );
+        assert_eq!(
+            app.memos.outgoing(&vault, &document),
+            vault.outgoing_links(&document.path, &document.text)
+        );
+        let open: Vec<_> = app
+            .tabs
+            .iter()
+            .map(|tab| (tab.document.path.clone(), tab.document.text.clone()))
+            .collect();
+        let open: Vec<_> = open
+            .iter()
+            .map(|(path, text)| (path.as_path(), text.as_str()))
+            .collect();
+        let direto = vault.backlink_mentions(&document.path, &open);
+        let guardado = app.memos.backlinks(&vault, &document.path, &app.tabs);
+        assert_eq!(format!("{guardado:?}"), format!("{direto:?}"));
+    };
+    conferir(&mut session);
+
+    let active = session.app().active;
+    session.app_mut().tabs[active]
+        .document
+        .text
+        .push_str("\n## Novo\n\n[[Alpha]]\n");
+    for aba in [0, 2, 1] {
+        session.app_mut().right_tab = aba;
+        session.settle();
+    }
+    let depois = session.app().memos.runs();
+    assert!(
+        depois
+            .iter()
+            .zip(calculos)
+            .all(|(novo, velho)| *novo > velho),
+        "{calculos:?} -> {depois:?}"
+    );
+    conferir(&mut session);
+}
