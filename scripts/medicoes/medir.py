@@ -87,6 +87,9 @@ def vault(medidas, lado, dados):
         medidas.anotar("cofre 5000: abrir/indexar", "ms", lado, amostra["index_us"] / 1000)
         medidas.anotar("cofre: parse de markdown 104 KB", "ms", lado, amostra["parse_us"] / 1000)
         medidas.conferir("cofre: notas abertas", lado, amostra.get("notes"))
+        # Consulta que derruba o parser deles: fica sem tempo ("-") e a conferência diz por quê.
+        for consulta in amostra.get("rejected", []):
+            medidas.conferir(f"cofre: resultados de \"{consulta}\"", lado, "o parser de busca dá panic")
         for busca in amostra["searches"]:
             medidas.anotar(f"cofre 5000: busca \"{busca['query']}\"", "ms", lado, busca["us"] / 1000)
             medidas.conferir(f"cofre: resultados de \"{busca['query']}\"", lado, busca.get("hits"))
@@ -143,7 +146,10 @@ def conferencia(valores):
         for lado in LADOS:
             valor = por_lado.get(lado)
             linha[lado] = len(valor) if isinstance(valor, list) else valor
-        linha["iguais"] = all(valor == por_lado.get("nosso") for valor in por_lado.values())
+        # Quem não respondeu (texto com o motivo) não entra na comparação.
+        linha["iguais"] = all(
+            valor == por_lado.get("nosso") for valor in por_lado.values() if not isinstance(valor, str)
+        )
         saida.append(linha)
     return saida
 
