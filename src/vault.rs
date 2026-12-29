@@ -2101,6 +2101,21 @@ pub(crate) fn wiki_spans_in(
     maths: &[crate::math::Span],
 ) -> Vec<(std::ops::Range<usize>, String)> {
     let mut links = Vec::new();
+    each_wiki_in(text, code, maths, |range, target| {
+        // Markdown tables escape the alias separator: [[Note\|Label]].
+        links.push((range, target.replace("\\|", "|")));
+    });
+    links
+}
+
+/// Chama `found(faixa, alvo)` para cada wiki-link de `text`, em ordem, sem criar texto. O alvo é o
+/// escrito na nota, já aparado: o `\|` de uma tabela ainda não foi trocado por `|`.
+pub(crate) fn each_wiki_in(
+    text: &str,
+    code: &[std::ops::Range<usize>],
+    maths: &[crate::math::Span],
+    mut found: impl FnMut(std::ops::Range<usize>, &str),
+) {
     // Where the code around `at` ends, if `at` is in code.
     let code_end = |at: usize| {
         code.get(code.partition_point(|range| range.end <= at))
@@ -2117,13 +2132,13 @@ pub(crate) fn wiki_spans_in(
         let mut cursor = 0;
         while cursor < bytes.len() {
             // Only `[` and `\` start anything: go straight to the next one.
-            let Some(found) = bytes[cursor..]
+            let Some(skipped) = bytes[cursor..]
                 .iter()
                 .position(|&byte| byte == b'[' || byte == b'\\')
             else {
                 break;
             };
-            cursor += found;
+            cursor += skipped;
             if let Some(end) = code_end(offset + cursor) {
                 cursor = end - offset;
                 continue;
@@ -2153,11 +2168,7 @@ pub(crate) fn wiki_spans_in(
                         math.range.start < offset + end + 2 && math.range.end > offset + cursor
                     })
                 {
-                    // Markdown tables escape the alias separator: [[Note\|Label]].
-                    links.push((
-                        offset + cursor..offset + end + 2,
-                        target.replace("\\|", "|"),
-                    ));
+                    found(offset + cursor..offset + end + 2, target);
                 }
                 cursor = end + 2;
                 continue;
@@ -2165,7 +2176,6 @@ pub(crate) fn wiki_spans_in(
             cursor += 1;
         }
     }
-    links
 }
 
 pub fn wiki_links(text: &str) -> Vec<String> {
