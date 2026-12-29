@@ -650,6 +650,12 @@ fn item_que_o_programa_nao_entende_nao_e_esquecido() {
     assert!(!r.recusados.is_empty(), "{r:?}");
     assert_eq!(ler("m.md").as_deref(), Some("comum"), "o resto continua");
     assert!(ler("n.md").is_none());
+    // O aviso fica no relatório enquanto o item estiver pendente, e no log uma vez só.
+    for _ in 0..3 {
+        assert_eq!(b.ciclo().unwrap().recusados, r.recusados);
+    }
+    assert_eq!(b.estado().log().unwrap(), r.recusados);
+    assert_eq!(b.estado().commits_de_log(), 1);
     // Atualizado o programa, o item é pedido de novo.
     ligado.store(false, Ordering::SeqCst);
     b.ciclo().unwrap();

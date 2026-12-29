@@ -135,6 +135,8 @@ pub struct Sincronizador<R: Remoto> {
     a_anotar: Vec<String>,
     /// As do ciclo anterior: já estão no log e não são gravadas de novo.
     anotadas: HashSet<String>,
+    /// Itens que este programa não entende e que já foram para o log.
+    nao_entendidos: HashSet<String>,
 }
 
 fn io(e: std::io::Error) -> ErroSync {
@@ -171,6 +173,7 @@ impl<R: Remoto> Sincronizador<R> {
             lembrados: cofre::Lembrados::default(),
             a_anotar: Vec::new(),
             anotadas: HashSet::new(),
+            nao_entendidos: HashSet::new(),
         })
     }
 
@@ -588,9 +591,14 @@ impl<R: Remoto> Sincronizador<R> {
                 } else {
                     teto = teto.min(i.seq.saturating_sub(1));
                     let curto: String = i.id.chars().take(8).collect();
-                    self.recusar(format!(
+                    let motivo = format!(
                         "item {curto} do servidor veio num formato que este Rustidian não entende; atualize o Rustidian (fica para depois)"
-                    ));
+                    );
+                    // No log, uma vez por item; no relatório enquanto ele estiver pendente.
+                    if self.nao_entendidos.insert(i.id) {
+                        self.a_anotar.push(motivo.clone());
+                    }
+                    self.rel.recusados.push(motivo);
                 }
             }
             self.estado.guardar_remoto(&itens, m.seq.min(teto))?;
