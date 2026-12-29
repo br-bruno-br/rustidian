@@ -20,9 +20,11 @@ const PNG: [u8; 67] = [
 ];
 
 impl Session {
+    /// Um clique de verdade, um evento por quadro. Passa pelo `raw_input_hook` do app (`frame`):
+    /// é ele que segura o clique direito na seleção para o cursor não sair do lugar.
     fn pointer_click(&mut self, pos: egui::Pos2, button: egui::PointerButton) {
         self.harness.event(egui::Event::PointerMoved(pos));
-        self.harness.step();
+        self.frame();
         for pressed in [true, false] {
             self.harness.event(egui::Event::PointerButton {
                 pos,
@@ -30,7 +32,10 @@ impl Session {
                 pressed,
                 modifiers: NONE,
             });
-            self.harness.step();
+            self.frame();
+        }
+        for _ in 0..3 {
+            self.frame();
         }
         self.settle();
     }
