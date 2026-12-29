@@ -847,3 +847,44 @@ fn recusas_vao_numa_transacao_e_nao_se_repetem_no_log() {
     assert_eq!(a.sinc.estado().commits_de_log(), 2);
     assert_eq!(a.sinc.estado().log().unwrap().len(), 3);
 }
+
+/// A16: um blob recusado de vez não é baixado de novo a cada ciclo; o aviso continua, e um
+/// blob novo no mesmo item é baixado.
+#[test]
+fn blob_recusado_de_vez_nao_e_baixado_de_novo() {
+    let m = Mundo::novo();
+    let mut a = m.aparelho("pc");
+    a.escrever("n.md", "texto");
+    a.ciclo().unwrap();
+    let id_n = m.chave.id_de("n.md").unwrap().0;
+    let id_x = m.chave.id_de("x.md").unwrap().0;
+    let blob = m.central.item(&id_n).unwrap().hash_blob.unwrap();
+    let mut srv = m.central.outro_aparelho();
+    srv.publicar(&id_x, 0, &blob, false).unwrap().unwrap();
+    let mut b = m.aparelho("celular");
+    let baixados = Arc::new(Mutex::new(0));
+    let conta = baixados.clone();
+    b.sinc
+        .remoto()
+        .definir_gancho(Some(Box::new(move |chamada| {
+            if chamada == Chamada::BaixarBlob {
+                *conta.lock().unwrap() += 1;
+            }
+        })));
+    let primeiro = b.ciclo().unwrap();
+    assert!(!primeiro.recusados.is_empty(), "{primeiro:?}");
+    assert_eq!(*baixados.lock().unwrap(), 2);
+    for _ in 0..3 {
+        assert_eq!(b.ciclo().unwrap().recusados, primeiro.recusados);
+    }
+    assert_eq!(*baixados.lock().unwrap(), 2);
+    assert!(b.ler("x.md").is_none());
+    // O item passa a apontar para um blob bom.
+    let bom = srv
+        .enviar_blob(&m.chave.cifrar("x.md", b"agora sim").unwrap())
+        .unwrap();
+    srv.publicar(&id_x, 1, &bom, false).unwrap().unwrap();
+    b.ciclo().unwrap();
+    assert_eq!(*baixados.lock().unwrap(), 3);
+    assert_eq!(b.ler("x.md").as_deref(), Some("agora sim"));
+}

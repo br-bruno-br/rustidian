@@ -47,6 +47,8 @@ enum Recusa {
     Temporario(String),
     /// Adulterado, caminho perigoso, id que não bate etc.: recusa permanente deste blob.
     Outra(String),
+    /// O servidor não tem o blob agora; pode voltar a ter (backup restaurado).
+    Ausente(String),
 }
 
 impl Recusa {
@@ -54,7 +56,7 @@ impl Recusa {
         match self {
             Recusa::MaisNova(f) => format!("blob gravado por uma versão mais nova (formato {f})"),
             Recusa::Temporario(c) => format!("{c}: temporário, não é baixado"),
-            Recusa::Outra(m) => m,
+            Recusa::Outra(m) | Recusa::Ausente(m) => m,
         }
     }
 }
@@ -124,6 +126,9 @@ pub struct Sincronizador<R: Remoto> {
     /// blob, formato). Só na memória: evita baixar o mesmo blob a cada ciclo, e some quando
     /// o programa é atualizado e reiniciado.
     mais_novas: HashMap<String, (String, u8)>,
+    /// Blobs recusados de vez (não abrem, caminho perigoso, id que não bate): id → (hash do
+    /// blob, motivo). Só na memória, como `mais_novas`: o mesmo blob não é baixado de novo.
+    recusas_permanentes: HashMap<String, (String, String)>,
     /// O hash de cada arquivo na última varredura: sem mudança, não é relido.
     lembrados: cofre::Lembrados,
     /// Recusas deste ciclo que vão para o log, numa transação só no fim dele.
@@ -162,6 +167,7 @@ impl<R: Remoto> Sincronizador<R> {
             queda: None,
             gancho_efeito: None,
             mais_novas: HashMap::new(),
+            recusas_permanentes: HashMap::new(),
             lembrados: cofre::Lembrados::default(),
             a_anotar: Vec::new(),
             anotadas: HashSet::new(),
@@ -343,9 +349,15 @@ impl<R: Remoto> Sincronizador<R> {
                 .get(&item.id)
                 .filter(|(hash, _)| *hash == hash_blob)
                 .map(|(_, formato)| *formato);
-            let lido = match ja_sabida {
-                Some(formato) => Err(Recusa::MaisNova(formato)),
-                None => self.conteudo_remoto(&item.id, &hash_blob)?,
+            let ja_recusada = self
+                .recusas_permanentes
+                .get(&item.id)
+                .filter(|(hash, _)| *hash == hash_blob)
+                .map(|(_, motivo)| motivo.clone());
+            let lido = match (ja_sabida, ja_recusada) {
+                (Some(formato), _) => Err(Recusa::MaisNova(formato)),
+                (None, Some(motivo)) => Err(Recusa::Outra(motivo)),
+                (None, None) => self.conteudo_remoto(&item.id, &hash_blob)?,
             };
             match lido {
                 // Dentro de uma pasta que não deu para ler: fica pendente.
@@ -391,7 +403,12 @@ impl<R: Remoto> Sincronizador<R> {
                     };
                     self.estado.gravar_base(&entrada, None)?;
                 }
-                Err(Recusa::Outra(motivo)) => self.recusar(motivo),
+                Err(Recusa::Outra(motivo)) => {
+                    self.recusas_permanentes
+                        .insert(item.id.clone(), (hash_blob, motivo.clone()));
+                    self.recusar(motivo);
+                }
+                Err(Recusa::Ausente(motivo)) => self.recusar(motivo),
             }
         }
 
@@ -597,7 +614,7 @@ impl<R: Remoto> Sincronizador<R> {
             // O índice cita um blob que o servidor não tem (backup antigo, disco trocado):
             // recusa só este item, o resto do cofre continua sincronizando.
             Err(crate::remoto::ErroRemoto::NaoEncontrado) => {
-                return Ok(Err(Recusa::Outra(format!(
+                return Ok(Err(Recusa::Ausente(format!(
                     "blob do item {curto} ausente no servidor"
                 ))));
             }
