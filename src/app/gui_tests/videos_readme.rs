@@ -904,7 +904,7 @@ fn ceu(fundo: &mut Fundo) {
         [667, 20, 4],
         [742, 48, 3],
         [818, 16, 3],
-        [388, 52, 2],
+        [388, 52, 3],
     ] {
         fundo.cheio("ellipse", "#fff1d0", [x, y, lado, lado], 80);
     }
