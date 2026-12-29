@@ -1,0 +1,578 @@
+// Prova o app num emulador Android de verdade (ver .github/workflows/android-emulador.yml).
+//
+//   node --experimental-websocket testes/emulador.mjs <basico|grandes|ciclo> <pasta de saída>
+//
+// Toques e teclas saem do `adb shell input`. O devtools da WebView só LÊ a tela (para saber onde
+// tocar e o que está escrito). O resultado é conferido no arquivo da nota, dentro do aparelho.
+// Notas e imagens são inventadas; nada de servidor nem de token.
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, writeFileSync, readFileSync, appendFileSync } from 'node:fs';
+
+const [grupo, SAIDA] = process.argv.slice(2);
+mkdirSync(SAIDA, { recursive: true });
+const PACOTE = 'dev.rustidian.app';
+const COFRE = `/data/media/0/Android/data/${PACOTE}/files/Cofre`;
+
+const dorme = (ms) => new Promise((ok) => setTimeout(ok, ms));
+const adb = (...a) => execFileSync('adb', a, { maxBuffer: 1 << 28, timeout: 120000 });
+const sh = (c) => adb('shell', c).toString().replace(/\r/g, '');
+const dizer = (...a) => {
+  const linha = a.join(' ');
+  console.log(linha);
+  appendFileSync(`${SAIDA}/roteiro.log`, linha + '\n');
+};
+let fotos = 0;
+const foto = (nome) => {
+  const arq = `${grupo}-${String(++fotos).padStart(2, '0')}-${nome}.png`;
+  try {
+    writeFileSync(`${SAIDA}/${arq}`, adb('exec-out', 'screencap', '-p'));
+  } catch (e) {
+    dizer('sem captura', arq, e.message);
+  }
+  return arq;
+};
+
+async function ate(nome, f, ms = 20000) {
+  const fim = Date.now() + ms;
+  let ultimo;
+  while (Date.now() < fim) {
+    try {
+      const v = await f();
+      if (v) return v;
+    } catch (e) {
+      ultimo = e;
+    }
+    await dorme(250);
+  }
+  throw new Error(`esperei ${ms} ms por: ${nome}${ultimo ? ' (' + ultimo.message + ')' : ''}`);
+}
+
+// ---------- DevTools da WebView (só leitura) ----------
+let ws = null;
+let seq = 0;
+const esperas = new Map();
+const erros = [];
+
+async function ligar() {
+  ws?.close();
+  const porta = 9222;
+  await ate('o soquete de depuração da WebView', async () => {
+    const pid = sh(`pidof ${PACOTE} || true`).trim();
+    if (!pid || !sh('cat /proc/net/unix').includes(`webview_devtools_remote_${pid}`)) return false;
+    adb('forward', `tcp:${porta}`, `localabstract:webview_devtools_remote_${pid}`);
+    return true;
+  }, 60000);
+  const alvo = await ate('a página no devtools', async () => {
+    const l = await (await fetch(`http://127.0.0.1:${porta}/json`)).json();
+    return l.find((p) => p.type === 'page' && p.webSocketDebuggerUrl);
+  });
+  ws = new WebSocket(alvo.webSocketDebuggerUrl);
+  await new Promise((ok, falha) => {
+    ws.onopen = ok;
+    ws.onerror = () => falha(new Error('devtools recusou a ligação'));
+  });
+  ws.onmessage = (ev) => {
+    const m = JSON.parse(ev.data);
+    if (m.id && esperas.has(m.id)) {
+      esperas.get(m.id)(m);
+      esperas.delete(m.id);
+    } else if (m.method === 'Runtime.exceptionThrown') {
+      const d = m.params.exceptionDetails;
+      erros.push((d.exception?.description || d.text || '').split('\n')[0]);
+    } else if (m.method === 'Runtime.consoleAPICalled' && m.params.type === 'error') {
+      erros.push('console: ' + m.params.args.map((a) => a.value ?? a.description).join(' ').slice(0, 300));
+    }
+  };
+  await cdp('Runtime.enable');
+}
+const cdp = (method, params = {}) => new Promise((ok, falha) => {
+  const id = ++seq;
+  const prazo = setTimeout(() => falha(new Error('devtools sem resposta: ' + method)), 30000);
+  esperas.set(id, (m) => {
+    clearTimeout(prazo);
+    m.error ? falha(new Error(JSON.stringify(m.error))) : ok(m.result);
+  });
+  ws.send(JSON.stringify({ id, method, params }));
+});
+async function js(expr) {
+  const r = await cdp('Runtime.evaluate', { expression: expr, returnByValue: true });
+  if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description || expr);
+  return r.result.value;
+}
+
+// ---------- tela ----------
+let webview = null;
+function medirWebview() {
+  for (let i = 0; i < 5; i++) {
+    try {
+      sh('uiautomator dump /sdcard/ui.xml');
+      const xml = sh('cat /sdcard/ui.xml');
+      writeFileSync(`${SAIDA}/${grupo}-ui.xml`, xml);
+      const m = xml.match(/class="android\.webkit\.WebView"[^>]*?bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/);
+      if (m) return { x: +m[1], y: +m[2], l: +m[3] - +m[1], a: +m[4] - +m[2] };
+    } catch (e) {
+      dizer('uiautomator falhou:', e.message.split('\n')[0]);
+    }
+  }
+  throw new Error('não achei a WebView no uiautomator');
+}
+const q = (css) => `document.querySelector(${JSON.stringify(css)})`;
+const comTexto = (css, texto) => `Array.from(document.querySelectorAll(${JSON.stringify(css)})).find((e) => e.textContent.trim() === ${JSON.stringify(texto)})`;
+// O ponto da tela (em pixels) do centro de um elemento visível.
+async function ponto(expr) {
+  const r = await ate(`ver ${expr}`, () => js(`(() => { const e = ${expr}; if (!e) return null; const r = e.getBoundingClientRect();
+    return r.width && r.height ? [r.x + r.width / 2, r.y + r.height / 2, devicePixelRatio] : null; })()`));
+  return [Math.round(webview.x + r[0] * r[2]), Math.round(webview.y + r[1] * r[2])];
+}
+const toque = async (x, y, pausa = 500) => {
+  sh(`input tap ${x} ${y}`);
+  await dorme(pausa);
+};
+const tocar = async (expr, pausa) => toque(...(await ponto(expr)), pausa);
+const botaoBarra = (nome) => q(`.barra [data-cmd="${nome}"], .barra [data-acao="${nome}"]`);
+const itemPainel = (acao) => q(`.painel:not([hidden]) [data-acao="${acao}"]`);
+const digitar = (s) => sh(`input text '${s.replace(/ /g, '%s')}'`);
+const tecla = (codigo) => sh(`input keyevent ${codigo}`);
+const VOLTAR = 4;
+const INICIO = 3;
+const ENTER = 66;
+const tecladoAberto = () => /mInputShown=true/.test(sh('dumpsys input_method'));
+const campo = () => js(`${q('textarea.editor')}?.value ?? null`);
+const estado = () => js(`${q('.estado')}?.textContent ?? null`);
+const painelAberto = () => js(`!!document.querySelector('.painel:not([hidden])')`);
+
+// ---------- cofre ----------
+const notas = () => sh(`ls -t '${COFRE}' 2>/dev/null || true`).split('\n').filter((n) => n.endsWith('.md'));
+const lerBytes = (nome) => adb('exec-out', `cat '${COFRE}/${nome}'`);
+const ler = (nome) => lerBytes(nome).toString('utf8');
+function colocar(local, destino) {
+  adb('push', local, '/data/local/tmp/colocar');
+  sh(`cp /data/local/tmp/colocar '${destino}'`);
+  sh(`chown $(stat -c %u:%g '${COFRE}') '${destino}' && chmod 660 '${destino}' && restorecon '${destino}'`);
+}
+
+// ---------- app ----------
+async function abrirApp() {
+  sh(`am start -W -n ${PACOTE}/dev.dioxus.main.MainActivity`);
+  await dorme(1500);
+  await ligar();
+  await ate('a tela do app', () => js(`!!${q('.tela')}`), 60000);
+  await dorme(800);
+  webview = medirWebview();
+}
+async function reiniciar() {
+  sh(`am force-stop ${PACOTE}`);
+  await dorme(800);
+  await abrirApp();
+}
+async function voltarParaLista() {
+  for (let i = 0; i < 4; i++) {
+    if (await js(`!${q('textarea.editor')} && !!${comTexto('button', 'Nova nota')}`)) return;
+    tecla(VOLTAR);
+    await dorme(900);
+  }
+  await reiniciar();
+}
+async function novaNota() {
+  await voltarParaLista();
+  const antes = new Set(notas());
+  await tocar(comTexto('button', 'Nova nota'), 900);
+  const nome = await ate('o arquivo da nota nova', () => notas().find((n) => !antes.has(n)));
+  await ate('o campo de texto', () => js(`!!${q('textarea.editor')}`));
+  return nome;
+}
+async function abrirNota(titulo) {
+  await voltarParaLista();
+  await tocar(comTexto('.linha .nome', titulo), 1200);
+  await ate('o campo de texto', () => js(`!!${q('textarea.editor')}`));
+}
+async function focarCampo() {
+  if (!tecladoAberto()) await tocar(q('textarea.editor'), 1200);
+  await ate('o teclado abrir', () => tecladoAberto(), 15000);
+}
+// Espera o arquivo ficar como se quer; se não ficar, o erro mostra o que há nele.
+async function arquivoFica(nome, esperado, ms = 8000) {
+  let visto;
+  try {
+    await ate('o arquivo', () => (visto = ler(nome)) === esperado, ms);
+  } catch {
+    throw new Error(`${nome}: esperava ${JSON.stringify(esperado)}, há ${JSON.stringify(visto?.slice(0, 200))}`);
+  }
+}
+const exigir = (cond, msg) => {
+  if (!cond) throw new Error(msg);
+};
+
+// ---------- teclado da tela (Gboard ou o do AOSP) ----------
+let teclas = null;
+// Descobre onde ficam as teclas tocando numa coluna do meio e vendo o que aparece.
+async function acharTeclas() {
+  if (teclas) return teclas;
+  await focarCampo();
+  await dorme(1500);
+  const { largura, altura } = (() => {
+    const m = sh('wm size').match(/(\d+)x(\d+)/);
+    return { largura: +m[1], altura: +m[2] };
+  })();
+  const topo = webview.y + Math.round((await js('innerHeight * devicePixelRatio')));
+  const achados = {};
+  for (let y = topo + 60; y < altura - 130; y += 45) {
+    const antes = await campo();
+    await toque(Math.round(largura * 0.5), y, 450);
+    const depois = await campo();
+    const novo = depois.length === antes.length + 1 ? depois.slice(antes.length).toLowerCase() : null;
+    if (novo) (achados[novo] ||= []).push(y);
+  }
+  const meio = (l) => (l ? l[Math.floor(l.length / 2)] : null);
+  const linha1 = meio(achados.t || achados.y);
+  const linha2 = meio(achados.g);
+  const linha3 = meio(achados.v);
+  const linha4 = meio(achados[' ']);
+  dizer('teclado: topo', topo, 'linhas', JSON.stringify({ linha1, linha2, linha3, linha4 }), 'visto', Object.keys(achados).join(''));
+  foto('teclado-calibrado');
+  exigir(linha1 && linha2 && linha3, 'não consegui mapear o teclado da tela');
+  const col = largura / 10;
+  const mapa = {};
+  [...'qwertyuiop'].forEach((c, i) => (mapa[c] = [Math.round(col * (i + 0.5)), linha1]));
+  [...'asdfghjkl'].forEach((c, i) => (mapa[c] = [Math.round(col * (i + 1)), linha2]));
+  [...'zxcvbnm'].forEach((c, i) => (mapa[c] = [Math.round(col * (i + 2)), linha3]));
+  mapa['\n'] = [Math.round(largura - col * 0.7), linha4 || linha3 + (linha3 - linha2)];
+  teclas = mapa;
+  return mapa;
+}
+async function tocarTeclas(s) {
+  const mapa = await acharTeclas();
+  for (const c of s) await toque(...mapa[c], 350);
+}
+
+// ---------- casos ----------
+const resultados = [];
+async function caso(nome, f) {
+  dizer(`\n=== ${nome}`);
+  const antes = erros.length;
+  try {
+    const obs = (await f()) || '';
+    const novos = erros.slice(antes);
+    exigir(!novos.length, 'erro de JavaScript na tela: ' + novos.join(' | '));
+    resultados.push(['passou', nome, obs]);
+  } catch (e) {
+    resultados.push(['FALHOU', nome, e.message]);
+    foto('falha');
+    try {
+      dizer('tela:', (await js(`document.body.innerText.slice(0, 400)`)).replace(/\n/g, ' / '));
+    } catch {}
+    try {
+      await reiniciar();
+    } catch (e2) {
+      dizer('não consegui reabrir o app:', e2.message);
+    }
+  }
+  dizer(resultados.at(-1).join(' | '));
+}
+
+const grupos = {
+  async basico() {
+    let nota;
+    await caso('criar nota, digitar e conferir o arquivo', async () => {
+      nota = await novaNota();
+      await focarCampo();
+      digitar('ola mundo');
+      await arquivoFica(nota, 'ola mundo');
+      await ate('Salvo', async () => (await estado()) === 'Salvo');
+      foto('digitado');
+      return nota;
+    });
+    await caso('barra acima do teclado aberto', async () => {
+      await voltarParaLista();
+      await abrirNota(nota.replace(/\.md$/, ''));
+      if (tecladoAberto()) tecla(VOLTAR);
+      await dorme(1000);
+      const alto = await js('innerHeight');
+      await focarCampo();
+      await dorme(1500);
+      const [baixo, pe, sob] = await js(`[innerHeight, ${q('.barra')}.getBoundingClientRect().bottom, getComputedStyle(document.documentElement).getPropertyValue('--sob-teclado')]`);
+      const arq = foto('teclado-e-barra');
+      exigir(pe <= baixo + 1, `barra termina em ${pe}, tela visível até ${baixo}`);
+      exigir(alto - baixo > 150, `a tela não encolheu com o teclado: ${alto} -> ${baixo} (sob-teclado ${sob || 'vazio'})`);
+      return `tela ${alto} -> ${baixo} px css, pé da barra ${Math.round(pe)}, --sob-teclado "${sob}"; ver ${arq}`;
+    });
+    await caso('teclado da tela: digitar com composição', async () => {
+      nota = await novaNota();
+      await acharTeclas();
+      nota = await novaNota();
+      await focarCampo();
+      await tocarTeclas('casa');
+      await dorme(1200);
+      const v = await campo();
+      foto('composicao');
+      exigir(v.toLowerCase() === 'casa', `no campo: ${JSON.stringify(v)}`);
+      await arquivoFica(nota, v);
+      return JSON.stringify(v);
+    });
+    await caso('Negrito numa palavra digitada (teclado da tela) e continuar digitando', async () => {
+      const antes = await campo();
+      await tocar(botaoBarra('marcas'));
+      await tocar(botaoBarra('negrito'), 900);
+      foto('negrito');
+      const aberto = tecladoAberto();
+      await tocarTeclas('z');
+      await dorme(1200);
+      const v = await campo();
+      foto('negrito-depois');
+      await arquivoFica(nota, v);
+      exigir(v.toLowerCase() === (antes + '**z**').toLowerCase() || v.toLowerCase() === `**${antes}**z`.toLowerCase(), `antes ${JSON.stringify(antes)}, depois ${JSON.stringify(v)}`);
+      await tocar(botaoBarra('principal'));
+      return `${JSON.stringify(v)}; teclado ${aberto ? 'continuou aberto' : 'FECHOU'} ao tocar no botão`;
+    });
+    await caso('lista com Enter (tecla Enter do adb e do teclado da tela)', async () => {
+      nota = await novaNota();
+      await focarCampo();
+      digitar('- um');
+      await dorme(300);
+      tecla(ENTER);
+      await dorme(500);
+      digitar('dois');
+      await dorme(800);
+      await tocarTeclas('\n');
+      await dorme(800);
+      foto('lista-enter');
+      const meio = await campo();
+      await tocarTeclas('\n');
+      await dorme(800);
+      digitar('fim');
+      await dorme(1500);
+      const v = await campo();
+      await arquivoFica(nota, v);
+      exigir(v === '- um\n- dois\nfim', `no meio ${JSON.stringify(meio)}, no fim ${JSON.stringify(v)}`);
+      return JSON.stringify(v);
+    });
+    await caso('+ e um bloco (Tarefa)', async () => {
+      nota = await novaNota();
+      await focarCampo();
+      digitar('abc');
+      await arquivoFica(nota, 'abc');
+      await tocar(botaoBarra('mais'), 900);
+      foto('painel-mais');
+      await tocar(itemPainel('novo-tarefa'), 900);
+      await arquivoFica(nota, 'abc\n- [ ] ');
+      foto('tarefa');
+    });
+    await caso('Transformar em (Título 1)', async () => {
+      await focarCampo();
+      digitar('x');
+      await arquivoFica(nota, 'abc\n- [ ] x');
+      await tocar(botaoBarra('virar'), 900);
+      foto('painel-virar');
+      await tocar(itemPainel('vira-titulo1'), 900);
+      await arquivoFica(nota, 'abc\n# x');
+      foto('titulo');
+    });
+    await caso('desfazer e refazer pela barra', async () => {
+      await tocar(botaoBarra('desfazer'), 900);
+      await arquivoFica(nota, 'abc\n- [ ] x');
+      await tocar(botaoBarra('refazer'), 900);
+      await arquivoFica(nota, 'abc\n# x');
+    });
+    await caso('Voltar do Android com painel aberto', async () => {
+      await tocar(botaoBarra('mais'), 900);
+      exigir(await painelAberto(), 'o painel não abriu');
+      foto('voltar-painel-aberto');
+      tecla(VOLTAR);
+      await dorme(1200);
+      foto('voltar-depois');
+      exigir(!(await painelAberto()), 'o painel continuou aberto');
+      exigir(await js(`!!${q('textarea.editor')}`), 'saiu da nota junto com o painel');
+      tecla(VOLTAR);
+      await dorme(1200);
+      if (await js(`!!${q('textarea.editor')}`)) {
+        tecla(VOLTAR);
+        await dorme(1200);
+      }
+      exigir(await js(`!${q('textarea.editor')}`), 'o Voltar seguinte não saiu da nota');
+      exigir(ler(nota) === 'abc\n# x', 'o arquivo mudou ao voltar');
+    });
+  },
+
+  async grandes() {
+    const linha = 'coração 🦀 ação — linha de teste número';
+    const tamanhos = [130, 500, 1900];
+    const originais = {};
+    for (const kb of tamanhos) {
+      let t = '';
+      for (let i = 0; Buffer.byteLength(t) < kb * 1024; i++) t += `${linha} ${i}\n`;
+      originais[kb] = t;
+      writeFileSync(`${SAIDA}/original-${kb}.md`, t);
+      colocar(`${SAIDA}/original-${kb}.md`, `${COFRE}/Grande${kb}.md`);
+    }
+    await reiniciar();
+    for (const kb of tamanhos) {
+      const nome = `Grande${kb}.md`;
+      const original = originais[kb];
+      await caso(`nota de ${kb} KB: abrir, digitar no meio e no fim, sair, conferir o arquivo`, async () => {
+        const t0 = Date.now();
+        await abrirNota(`Grande${kb}`);
+        await ate('o texto inteiro no campo, liberado para escrever', () => js(`(() => { const t = ${q('textarea.editor')}; return t && !t.readOnly && t.value.length === ${original.length}; })()`), 60000);
+        const abrir = Date.now() - t0;
+        exigir(ler(nome) === original, 'abrir já mudou o arquivo');
+        foto(`grande-${kb}`);
+        await focarCampo();
+        await dorme(1000);
+        // Um toque no meio do texto visível põe o cursor lá.
+        await tocar(q('textarea.editor'), 900);
+        digitar('QQ');
+        await dorme(2500);
+        sh('input keycombination 113 123'); // Ctrl+End
+        await dorme(1000);
+        digitar('xyz');
+        const t1 = Date.now();
+        await ate('o fim do arquivo mudar', () => ler(nome).endsWith('xyz'), 60000);
+        const gravar = Date.now() - t1;
+        foto(`grande-${kb}-digitado`);
+        await tocar(q('.topo button[aria-label="Voltar"]'), 2000);
+        await ate('a lista', () => js(`!${q('textarea.editor')}`));
+        const depois = ler(nome);
+        writeFileSync(`${SAIDA}/depois-${kb}.md`, depois);
+        exigir(depois.endsWith('xyz'), 'o que foi digitado no fim não está no arquivo');
+        const sem = depois.slice(0, -3);
+        const onde = sem.indexOf('QQ');
+        exigir(onde >= 0, 'o que foi digitado no meio não está no arquivo');
+        exigir(sem.slice(0, onde) + sem.slice(onde + 2) === original, 'o arquivo mudou além do que foi digitado');
+        return `QQ na posição ${onde} de ${original.length}; abrir ${abrir} ms; no arquivo ${gravar} ms depois da última tecla`;
+      });
+    }
+  },
+
+  async ciclo() {
+    await caso('ir para segundo plano logo depois de digitar', async () => {
+      const nota = await novaNota();
+      await focarCampo();
+      digitar('antes');
+      await arquivoFica(nota, 'antes');
+      const t0 = Date.now();
+      digitar('depois');
+      tecla(INICIO);
+      await dorme(150);
+      const lido = ler(nota);
+      const ms = Date.now() - t0;
+      foto('segundo-plano');
+      sh(`am force-stop ${PACOTE}`);
+      const depois = ler(nota);
+      await abrirApp();
+      exigir(depois === 'antesdepois', `depois de matar: ${JSON.stringify(depois)}`);
+      exigir(lido === 'antesdepois', `${ms} ms depois de digitar o arquivo tinha ${JSON.stringify(lido)}`);
+      return `no arquivo ${ms} ms depois de começar a digitar (o salvamento sozinho leva 1000 ms)`;
+    });
+    await caso('nota de 500 KB: segundo plano logo depois de digitar', async () => {
+      let t = '';
+      for (let i = 0; Buffer.byteLength(t) < 500 * 1024; i++) t += `coração 🦀 linha ${i}\n`;
+      writeFileSync(`${SAIDA}/plano-500.md`, t);
+      colocar(`${SAIDA}/plano-500.md`, `${COFRE}/Plano500.md`);
+      await reiniciar();
+      await abrirNota('Plano500');
+      await ate('campo liberado', () => js(`!${q('textarea.editor')}.readOnly`), 60000);
+      await focarCampo();
+      sh('input keycombination 113 123');
+      await dorme(1500);
+      digitar('tchau');
+      tecla(INICIO);
+      await dorme(1500);
+      sh(`am force-stop ${PACOTE}`);
+      const lido = ler('Plano500.md');
+      await abrirApp();
+      exigir(lido === t + 'tchau', `o arquivo termina em ${JSON.stringify(lido.slice(-40))}`);
+    });
+    await caso('matar o app depois do "Salvo"', async () => {
+      const nota = await novaNota();
+      await focarCampo();
+      digitar('guardado');
+      await ate('Salvando ou já salvo com o texto', async () => (await campo()) === 'guardado');
+      await ate('Salvo', async () => (await estado()) === 'Salvo');
+      sh(`am force-stop ${PACOTE}`);
+      const lido = ler(nota);
+      await abrirApp();
+      exigir(lido === 'guardado', `no arquivo: ${JSON.stringify(lido)}`);
+      await abrirNota(nota.replace(/\.md$/, ''));
+      exigir((await campo()) === 'guardado', 'ao reabrir o texto não é o mesmo');
+      foto('reaberta');
+    });
+    for (const [rotulo, arquivo, ext] of [['PNG pouco abaixo de 3 MB', 'a.png', 'png'], ['JPEG acima de 3 MB', 'b.jpg', 'jpg']]) {
+      await caso(`imagem da galeria: ${rotulo}`, () => imagem(arquivo, ext));
+    }
+  },
+};
+
+// O seletor de imagens é do sistema: acha a primeira miniatura (ou o arquivo pelo nome).
+async function escolherNoSistema(arquivo) {
+  const xmlDaTela = () => {
+    sh('uiautomator dump /sdcard/ui.xml');
+    return sh('cat /sdcard/ui.xml');
+  };
+  const nos = (xml) => (xml.match(/<node [^>]*>/g) || []).map((n) => {
+    const a = (nome) => n.match(new RegExp(` ${nome}="([^"]*)"`))?.[1] || '';
+    const b = a('bounds').match(/\d+/g)?.map(Number);
+    return { texto: a('text'), desc: a('content-desc'), id: a('resource-id'), pacote: a('package'), x: b && (b[0] + b[2]) / 2, y: b && (b[1] + b[3]) / 2 };
+  });
+  let xml = '';
+  const achado = await ate('o seletor de imagens do sistema', () => {
+    xml = xmlDaTela();
+    const l = nos(xml).filter((n) => n.pacote !== PACOTE);
+    return l.find((n) => n.texto === arquivo) || l.find((n) => /^(Photo|Media|Image) taken/i.test(n.desc))
+      || l.find((n) => /icon_thumbnail|thumbnail/.test(n.id));
+  }, 30000).catch((e) => {
+    writeFileSync(`${SAIDA}/seletor.xml`, xml);
+    foto('seletor');
+    throw e;
+  });
+  writeFileSync(`${SAIDA}/seletor-${arquivo}.xml`, xml);
+  foto(`seletor-${arquivo}`);
+  await toque(Math.round(achado.x), Math.round(achado.y), 2000);
+  const confirmar = nos(xmlDaTela()).find((n) => n.pacote !== PACOTE && /^(Add|Done|Select|Open)( \(\d+\))?$/i.test(n.texto || n.desc));
+  if (confirmar) await toque(Math.round(confirmar.x), Math.round(confirmar.y), 1500);
+}
+
+async function imagem(arquivo, ext) {
+  const local = `${process.env.FOTOS}/${arquivo}`;
+  const original = readFileSync(local);
+  sh('rm -f /sdcard/Pictures/a.png /sdcard/Pictures/b.jpg');
+  adb('push', local, `/sdcard/Pictures/${arquivo}`);
+  sh('content call --uri content://media/ --method scan_volume --arg external_primary >/dev/null 2>&1 || true');
+  await dorme(3000);
+  const nota = await novaNota();
+  await focarCampo();
+  digitar('foto');
+  await arquivoFica(nota, 'foto');
+  const anexos = () => sh(`ls '${COFRE}'`).split('\n').filter((n) => n.endsWith('.' + ext));
+  const antes = new Set(anexos());
+  await tocar(botaoBarra('imagem'), 2500);
+  await escolherNoSistema(arquivo);
+  const nome = await ate('a imagem no cofre', () => anexos().find((n) => !antes.has(n)), 90000);
+  await arquivoFica(nota, `foto\n![[${nome}]]\n`, 20000);
+  const gravada = lerBytes(nome);
+  foto(`imagem-${ext}-na-nota`);
+  const aviso = await js(`${q('.aviso span')}?.textContent ?? ''`);
+  if (original.length <= 3 * 1024 * 1024) exigir(gravada.equals(original), `a imagem gravada (${gravada.length} bytes) difere da escolhida (${original.length})`);
+  else {
+    exigir(gravada.length <= 3 * 1024 * 1024 && gravada[0] === 0xff && gravada[1] === 0xd8, `a reduzida tem ${gravada.length} bytes`);
+    exigir(aviso.includes('reduzida'), `sem o aviso de redução: ${JSON.stringify(aviso)}`);
+  }
+  await tocar(q('.topo button.alterna'), 2500);
+  await ate('a imagem na Leitura', () => js(`(() => { const i = ${q('.leitura img')}; return !!(i && i.complete && i.naturalWidth > 0); })()`), 30000);
+  foto(`imagem-${ext}-na-leitura`);
+  return `${original.length} bytes escolhidos, ${gravada.length} gravados em "${nome}"${aviso ? `; aviso: ${aviso}` : ''}`;
+}
+
+try {
+  await abrirApp();
+  dizer('app aberto; WebView em', JSON.stringify(webview), await js(`navigator.userAgent`));
+  dizer('cofre:', sh(`ls -la '${COFRE}' || true`));
+  foto('inicio');
+  await grupos[grupo]();
+} catch (e) {
+  resultados.push(['FALHOU', 'preparação do roteiro', e.stack]);
+  foto('preparo');
+}
+ws?.close();
+const resumo = resultados.map((r) => r.join(' | ')).join('\n') + '\nerros de JavaScript vistos: ' + (erros.join(' || ') || 'nenhum') + '\n';
+writeFileSync(`${SAIDA}/resultados-${grupo}.txt`, resumo);
+console.log('\n' + resumo);
+process.exit(resultados.some((r) => r[0] !== 'passou') ? 1 : 0);
