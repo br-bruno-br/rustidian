@@ -836,7 +836,7 @@ mod testes {
                     datar(&c.join(nome), base + Duration::from_secs(passo));
                 }
                 // Gravação recente (dentro da folga do relógio): mesmo tamanho, sem mexer na data.
-                2 => fs::write(c.join(nome), format!("{:08}", passo)).unwrap(),
+                2 => fs::write(c.join(nome), format!("{passo:08}")).unwrap(),
                 3 => {
                     let _ = fs::remove_file(c.join(nome));
                 }

@@ -2462,7 +2462,7 @@ mod backlink_tests {
         fs::create_dir(folder.path().join("p")).unwrap();
         let mut rng = fastrand::Rng::with_seed(4);
         let name = |i: usize| {
-            if i % 3 == 0 {
+            if i.is_multiple_of(3) {
                 format!("p/Nota {i:04}")
             } else {
                 format!("Nota {i:04}")
