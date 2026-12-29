@@ -3815,9 +3815,15 @@ mod slash_tests {
     #[test]
     fn o_filtro_ignora_maiusculas_e_acentos() {
         use SlashItem::*;
-        assert_eq!(slash_items("").len(), 11);
-        assert_eq!(slash_items("tit"), [Heading(1), Heading(2), Heading(3)]);
-        assert_eq!(slash_items("TÍT"), [Heading(1), Heading(2), Heading(3)]);
+        assert_eq!(slash_items("").len(), 17);
+        assert_eq!(
+            slash_items("tit"),
+            [Heading(1), Heading(2), Heading(3), Heading(4)]
+        );
+        assert_eq!(
+            slash_items("TÍT"),
+            [Heading(1), Heading(2), Heading(3), Heading(4)]
+        );
         assert_eq!(slash_items("titulo 2"), [Heading(2)]);
         assert_eq!(slash_items("tab"), [Table]);
         assert_eq!(slash_items("Tabela"), [Table]);
@@ -4934,5 +4940,236 @@ mod regua {
             obtidos == ESPERADOS,
             "a análise mudou de resultado; obtidos:\n{lista}"
         );
+    }
+}
+
+#[cfg(test)]
+mod edicao_completa_tests {
+    //! Plano da edição completa: os blocos novos do menu "/", o sumário e o sublinhado.
+    use super::*;
+
+    /// O texto sem as marcas `¦` e a faixa (em caracteres) que elas apontam.
+    fn marked(source: &str) -> (String, Range<usize>) {
+        let mut marks = Vec::new();
+        let mut text = String::new();
+        for c in source.chars() {
+            if c == '¦' {
+                marks.push(text.chars().count());
+            } else {
+                text.push(c);
+            }
+        }
+        let first = marks[0];
+        (text, first..*marks.last().unwrap())
+    }
+
+    fn shown(text: &str, selection: Range<usize>) -> String {
+        let mut chars: Vec<char> = text.chars().collect();
+        chars.insert(selection.end, '¦');
+        if selection.start != selection.end {
+            chars.insert(selection.start, '¦');
+        }
+        chars.into_iter().collect()
+    }
+
+    fn slash(source: &str, item: SlashItem) -> String {
+        let (mut text, cursor) = marked(source);
+        let query = slash_query(&text, cursor.end).expect("a barra abre o menu");
+        let caret = apply_slash(&mut text, &query, item).expect("aplica");
+        shown(&text, caret..caret)
+    }
+
+    fn insert(source: &str, item: SlashItem) -> String {
+        let (mut text, selection) = marked(source);
+        let caret = insert_block(&mut text, selection, item).expect("insere");
+        shown(&text, caret..caret)
+    }
+
+    #[test]
+    fn o_filtro_acha_os_blocos_novos_sem_acento() {
+        let found = |filter: &str| slash_items(filter);
+        assert_eq!(found("").len(), 17);
+        assert_eq!(
+            found("titulo"),
+            [1, 2, 3, 4].map(SlashItem::Heading).to_vec()
+        );
+        assert_eq!(found("equacao"), [SlashItem::Equation]);
+        assert_eq!(found("sumario"), [SlashItem::Contents]);
+        assert_eq!(found("mermaid"), [SlashItem::Mermaid]);
+        assert_eq!(found("imagem"), [SlashItem::Image]);
+        assert_eq!(found("incorporada"), [SlashItem::NoteEmbed]);
+    }
+
+    #[test]
+    fn titulo_4_equacao_mermaid_e_incorporada() {
+        assert_eq!(slash("/¦", SlashItem::Heading(4)), "#### ¦");
+        assert_eq!(
+            slash("antes\n/¦\ndepois", SlashItem::Equation),
+            "antes\n\n$$\n¦\n$$\n\ndepois"
+        );
+        assert_eq!(
+            slash("antes\r\n/¦\r\ndepois", SlashItem::Equation),
+            "antes\r\n\r\n$$\r\n¦\r\n$$\r\n\r\ndepois"
+        );
+        assert_eq!(slash("/¦", SlashItem::Equation), "$$\n¦\n$$");
+        assert_eq!(
+            slash("/¦", SlashItem::Mermaid),
+            "```mermaid\nflowchart LR\n    A[Início] --> B[Fim]¦\n```"
+        );
+        assert_eq!(
+            slash("ação 🎉\n\n/¦", SlashItem::NoteEmbed),
+            "ação 🎉\n\n![[¦]]"
+        );
+        assert_eq!(slash("/ima¦", SlashItem::Image), "![[¦]]");
+    }
+
+    #[test]
+    fn a_imagem_entra_dentro_do_embed_vazio() {
+        let (mut text, _) = marked("é\n\n![[]]");
+        let caret = fill_embed(&mut text, 6, "foto ç.png").unwrap();
+        assert_eq!(text, "é\n\n![[foto ç.png]]");
+        assert_eq!(caret, text.chars().count());
+        assert_eq!(fill_embed(&mut text, 0, "x.png"), None);
+    }
+
+    #[test]
+    fn o_sumario_ignora_codigo_e_propriedades_e_recua_pelos_niveis() {
+        let note = "---\ntitle: x # não\n---\n# Um\n\n```\n# código\n```\n\n\
+                    ### Três: a | b\n\n## Dois [[x]] #tag\n\n## C# e [link](a.md) ^id\n";
+        assert_eq!(
+            table_of_contents(note).unwrap(),
+            "- [[#Um]]\n  - [[#Três a b]]\n  - [[#Dois x tag]]\n  - [[#C e link (a.md)]]"
+        );
+        assert_eq!(table_of_contents("sem título\n\n```\n# nada\n```\n"), None);
+        let (mut text, cursor) = marked("texto\n\n/¦");
+        let query = slash_query(&text, cursor.end).unwrap();
+        assert_eq!(apply_slash(&mut text, &query, SlashItem::Contents), None);
+        assert_eq!(text, "texto\n\n/");
+    }
+
+    #[test]
+    fn cada_link_do_sumario_abre_o_titulo_certo() {
+        let note = "# Um\n\n## Preço: R$ 10 | [novo]\n\n## C# na prática\n\n## `código` e **forte**\n\n\
+                    ## [[Alpha|apelido]] aqui\n\n## <u>Sub</u> linhado\n\n## Ação 🎉 %%x%%\n";
+        let headings = crate::structure::outline(note);
+        let list = table_of_contents(note).unwrap();
+        let links: Vec<&str> = list
+            .lines()
+            .map(|line| {
+                let start = line.find("[[#").unwrap() + 3;
+                &line[start..line.len() - 2]
+            })
+            .collect();
+        assert_eq!(links.len(), headings.len(), "{list}");
+        for (link, heading) in links.iter().zip(&headings) {
+            assert!(!link.contains(['#', '|', '[', ']']), "{link}");
+            assert_eq!(
+                crate::structure::find_anchor(note, link),
+                Some(heading.character),
+                "{link} em {list}"
+            );
+        }
+    }
+
+    #[test]
+    fn inserir_pelo_menu_nao_apaga_a_selecao_nem_cai_dentro_de_bloco() {
+        assert_eq!(
+            insert("um ¦dois¦ três", SlashItem::Rule),
+            "um dois três\n\n---\n¦"
+        );
+        assert_eq!(
+            insert("um¦\ndois", SlashItem::NoteEmbed),
+            "um\n\n![[¦]]\n\ndois"
+        );
+        assert_eq!(insert("um\n\n¦", SlashItem::NoteEmbed), "um\n\n![[¦]]");
+        // Dentro de código, o bloco vai para depois da cerca.
+        assert_eq!(
+            insert("```\nco¦digo\n```\nfim", SlashItem::Equation),
+            "```\ncodigo\n```\n\n$$\n¦\n$$\n\nfim"
+        );
+        // No front matter, vai para o começo do corpo.
+        assert_eq!(
+            insert("---\na: ¦1\n---\ncorpo", SlashItem::NoteEmbed),
+            "---\na: 1\n---\ncorpo\n\n![[¦]]"
+        );
+        // Uma seleção que termina no começo da linha seguinte fica na de cima.
+        assert_eq!(
+            insert("¦um\n¦dois", SlashItem::NoteEmbed),
+            "um\n\n![[¦]]\n\ndois"
+        );
+        // CRLF continua CRLF.
+        assert_eq!(
+            insert("ação¦\r\nfim", SlashItem::NoteEmbed),
+            "ação\r\n\r\n![[¦]]\r\n\r\nfim"
+        );
+        let (mut text, _) = marked("sem título¦");
+        assert_eq!(insert_block(&mut text, 10..10, SlashItem::Contents), None);
+        assert_eq!(text, "sem título");
+    }
+
+    #[test]
+    fn transformar_uma_linha_vazia_poe_a_marca() {
+        let turn = |source: &str, kind| {
+            let (mut text, selection) = marked(source);
+            let range = turn_into(&mut text, selection, kind).expect("transforma");
+            shown(&text, range)
+        };
+        assert_eq!(turn("a\n\n¦", BlockKind::Heading(4)), "a\n\n#### ¦");
+        assert_eq!(turn("¦\nb", BlockKind::Task), "- [ ] ¦\nb");
+        assert_eq!(turn("ti¦tulo", BlockKind::Heading(4)), "¦#### titulo¦");
+    }
+
+    #[test]
+    fn sublinhar_marca_cada_linha_e_repetir_desfaz() {
+        let toggle = |source: &str| {
+            let (mut text, selection) = marked(source);
+            let range = toggle_underline(&mut text, selection).expect("sublinha");
+            shown(&text, range)
+        };
+        let once = toggle("um ¦texto¦ aqui");
+        assert_eq!(once, "um <u>¦texto¦</u> aqui");
+        assert_eq!(toggle(&once), "um ¦texto¦ aqui");
+        // As marcas selecionadas junto também saem.
+        assert_eq!(toggle("um ¦<u>texto</u>¦ aqui"), "um ¦texto¦ aqui");
+        // Várias linhas, uma marca por linha, depois da marca do bloco; CRLF, acento e emoji.
+        let once = toggle("- ¦ação\r\n\r\n## Órgão 🎉\r\n> três¦");
+        assert_eq!(
+            once,
+            "- <u>¦ação</u>\r\n\r\n## <u>Órgão 🎉</u>\r\n> <u>três¦</u>"
+        );
+        assert_eq!(toggle(&once), "- ¦ação\r\n\r\n## Órgão 🎉\r\n> três¦");
+        assert_eq!(
+            toggle("> [!note] ¦Aviso\n> corpo¦"),
+            "> [!note] <u>¦Aviso</u>\n> <u>corpo¦</u>"
+        );
+        // Sem seleção, o par vazio com o cursor dentro; de novo, some.
+        assert_eq!(toggle("ab¦"), "ab<u>¦</u>");
+        assert_eq!(toggle("ab<u>¦</u>"), "ab¦");
+    }
+
+    #[test]
+    fn sublinhar_nao_mexe_em_codigo_nem_em_propriedades() {
+        for source in [
+            "```\n¦a¦\n```",
+            "`a ¦b¦ c`",
+            "antes ¦x\n```\ny¦\n```",
+            "---\na: ¦b¦\n---\n",
+            "¦\n\n¦",
+        ] {
+            let (mut text, selection) = marked(source);
+            let original = text.clone();
+            assert_eq!(toggle_underline(&mut text, selection), None, "{source:?}");
+            assert_eq!(text, original, "{source:?}");
+        }
+    }
+
+    #[test]
+    fn limpar_formatacao_tira_o_sublinhado() {
+        let (mut text, selection) = marked("um <u>¦**dois**¦</u> <mark>três</mark>");
+        let range = clear_inline_formatting(&mut text, selection);
+        assert_eq!(shown(&text, range), "um ¦dois¦ <mark>três</mark>");
+        let (mut text, selection) = marked("¦<u>a</u> e <u>b</u>¦");
+        clear_inline_formatting(&mut text, selection);
+        assert_eq!(text, "a e b");
     }
 }

@@ -11,10 +11,11 @@ use std::collections::HashMap;
 const MODES: [&str; 2] = ["Source editing", "Live preview"];
 /// A nota termina numa linha vazia: o cursor (Ctrl+End) já fica onde se digita a barra.
 const BASE: &str = "# Menu\n\nUm parágrafo.\n\n";
-const ITENS: [&str; 11] = [
+const ITENS: [&str; 17] = [
     "heading-1",
     "heading-2",
     "heading-3",
+    "heading-4",
     "bulleted-list",
     "numbered-list",
     "task",
@@ -23,20 +24,25 @@ const ITENS: [&str; 11] = [
     "table",
     "divider",
     "callout",
+    "equation-block",
+    "mermaid-diagram",
+    "image",
+    "embedded-note",
+    "table-of-contents",
 ];
 
 impl Session {
     /// Os retângulos que o menu registrou no último quadro (vazio se ele não foi desenhado).
-    fn menu_rects(&self) -> HashMap<String, egui::Rect> {
+    pub(super) fn menu_rects(&self) -> HashMap<String, egui::Rect> {
         crate::slash_menu_ui::test_rects(&self.harness.ctx)
     }
 
-    fn menu_visible(&self) -> bool {
+    pub(super) fn menu_visible(&self) -> bool {
         self.menu_rects().contains_key("slash-menu")
     }
 
     /// A nota `Menu` com `text` aberta no modo pedido, o cursor no fim.
-    fn menu_note(text: &str, mode: &str) -> Session {
+    pub(super) fn menu_note(text: &str, mode: &str) -> Session {
         let mut session = Session::open_with(&[("Menu.md", text.as_bytes())]);
         session.edit("Menu", mode);
         session
@@ -44,7 +50,7 @@ impl Session {
 
     /// Clica no item `key` do menu com o ponteiro, um evento por quadro. O menu tem de
     /// continuar na tela entre o apertar e o soltar.
-    fn click_item(&mut self, key: &str) {
+    pub(super) fn click_item(&mut self, key: &str) {
         let rect = self
             .menu_rects()
             .get(&format!("slash-menu:{key}"))
@@ -191,12 +197,12 @@ fn o_filtro_acha_sem_acento_e_sem_diferenciar_maiusculas() {
 }
 
 #[test]
-fn tit_acha_os_tres_titulos() {
+fn tit_acha_os_quatro_titulos() {
     for mode in MODES {
         let mut session = Session::menu_note(BASE, mode);
         session.type_chars("/tit");
         let rects = session.menu_rects();
-        for item in ["heading-1", "heading-2", "heading-3"] {
+        for item in ["heading-1", "heading-2", "heading-3", "heading-4"] {
             assert!(rects.contains_key(&format!("slash-menu:{item}")), "{mode}");
         }
         assert_eq!(
@@ -204,7 +210,7 @@ fn tit_acha_os_tres_titulos() {
                 .keys()
                 .filter(|key| key.starts_with("slash-menu:"))
                 .count(),
-            3,
+            4,
             "{mode}"
         );
     }
@@ -432,27 +438,27 @@ fn o_popup_fica_dentro_do_editor_e_nao_cobre_a_linha_nem_a_aba() {
                     "{what}: o popup {popup:?} cobre {rect:?}, acima do editor {area:?}"
                 );
             }
-            let ultimo = rects["slash-menu:callout"];
+            let ultimo = rects["slash-menu:table-of-contents"];
             if altura < 600.0 {
-                // Sem espaço para os 11 itens: a lista rola e o último fica fora da vista...
+                // Sem espaço para os 17 itens: a lista rola e o último fica fora da vista...
                 assert!(
                     !popup.contains_rect(ultimo),
                     "{what}: com pouco espaço a lista tem de rolar"
                 );
                 // ...até as setas chegarem a ele: o item escolhido continua visível.
-                for _ in 0..10 {
+                for _ in 0..16 {
                     session.key(NONE, egui::Key::ArrowDown);
                 }
                 let rects = session.menu_rects();
                 assert!(
                     rects["slash-menu"]
                         .expand(0.5)
-                        .contains_rect(rects["slash-menu:callout"]),
+                        .contains_rect(rects["slash-menu:table-of-contents"]),
                     "{what}: o item escolhido saiu da parte visível"
                 );
                 session.key(NONE, egui::Key::Enter);
                 assert!(
-                    session.active_text().ends_with("> [!note]\n> "),
+                    session.active_text().ends_with("- [[#Menu]]"),
                     "{what}: {:?}",
                     session.active_text()
                 );
