@@ -3,6 +3,7 @@
 
 use super::canvas::{click, double_click, move_to, rect_of, state};
 use super::*;
+use egui_kittest::kittest::NodeT;
 use rustidian::tab::View;
 
 const QUADRO: &str = r##"{
@@ -291,12 +292,15 @@ fn dois_paineis() -> Session {
     session
 }
 
-/// Clica no título grande da nota `nome` (o rótulo alto, não o da aba).
+/// Clica no título da nota `nome` no painel da esquerda (um rótulo, não o botão da aba).
 fn clicar_no_titulo(session: &mut Session, nome: &str) {
+    let limite = session.app().pane_rects[0].right();
     session
         .harness
         .query_all_by_label(nome)
-        .find(|node| node.rect().height() > 30.0)
+        .find(|node| {
+            node.accesskit_node().role() == egui::Role::Label && node.rect().center().x < limite
+        })
         .unwrap_or_else(|| panic!("sem o título de {nome}"))
         .click();
     session.settle();
@@ -310,7 +314,17 @@ fn c6_renomear_pelo_titulo_vale_na_tela_dividida() {
     session.key(egui::Modifiers::NONE, egui::Key::Enter);
     session.wait_for(|app| !app.renaming() && app.error.is_none());
     session.settle();
-    assert!(session.path("Novo.md").exists());
+    assert!(
+        session.path("Novo.md").exists(),
+        "{:?} {:?}",
+        session
+            .app()
+            .tabs
+            .iter()
+            .map(Tab::title)
+            .collect::<Vec<_>>(),
+        session.app().panes.focus()
+    );
     assert!(!session.path("Um.md").exists());
 }
 
