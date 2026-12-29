@@ -330,9 +330,10 @@ struct Renderizador<'a> {
     /// Dentro do primeiro parágrafo de um callout: onde a linha do título acaba.
     cabecalho: Option<usize>,
     corpo_no_cabecalho: bool,
-    /// `<u>` e `<mark>` abertos, fechados no fim do bloco se sobrarem.
+    /// `<u>` abertos, fechados no fim do bloco se sobrarem.
     sublinhados: usize,
-    marcando: bool,
+    /// Os `==` que têm par: posição na nota -> abre (`true`) ou fecha.
+    marcas: HashMap<usize, bool>,
     literal: bool,
 }
 
@@ -359,7 +360,7 @@ impl<'a> Renderizador<'a> {
             cabecalho: None,
             corpo_no_cabecalho: false,
             sublinhados: 0,
-            marcando: false,
+            marcas: HashMap::new(),
             literal: false,
         }
     }
@@ -458,55 +459,26 @@ impl<'a> Renderizador<'a> {
         }
     }
 
-    /// Texto da nota, com os `==marca-texto==`. Fora de código, e só quando o texto do evento é
-    /// o mesmo da nota (entidade e `\=` ficam como estão).
+    /// Texto da nota, com os `==marca-texto==` que têm par (ver `achar_marcas`).
     fn texto_da_nota(&mut self, s: &str, faixa: Range<usize>) {
-        if self.literal || !s.contains("==") || self.fonte.get(faixa.clone()) != Some(s) {
+        if self.literal || self.marcas.is_empty() || self.fonte.get(faixa.clone()) != Some(s) {
             self.texto(s);
             return;
         }
         let mut feito = 0;
-        let mut i = 0;
-        while let Some(achado) = s[i..].find("==") {
-            let p = i + achado;
-            i = p + 2;
-            let na_nota = faixa.start + p;
-            if self.fonte[..na_nota].ends_with('\\') {
+        for (p, _) in s.match_indices("==") {
+            let Some(&abre) = self.marcas.get(&(faixa.start + p)) else {
                 continue;
-            }
-            let colado_antes = self.fonte[..na_nota]
-                .chars()
-                .next_back()
-                .is_some_and(|c| !c.is_whitespace() && c != '=');
-            let linha = self.fonte[na_nota + 2..].split('\n').next().unwrap_or("");
-            let abre = !self.marcando
-                && linha
-                    .chars()
-                    .next()
-                    .is_some_and(|c| !c.is_whitespace() && c != '=')
-                && linha.match_indices("==").any(|(j, _)| {
-                    linha[..j]
-                        .chars()
-                        .next_back()
-                        .is_some_and(|c| !c.is_whitespace())
-                });
-            let fecha = self.marcando && colado_antes;
-            if !abre && !fecha {
-                continue;
-            }
+            };
             self.texto(&s[feito..p]);
             self.saida.push_str(if abre { "<mark>" } else { "</mark>" });
-            self.marcando = abre;
-            feito = i;
+            feito = p + 2;
         }
         self.texto(&s[feito..]);
     }
 
     /// Fecha o que um bloco deixou aberto (`<u>` sem par, por exemplo).
     fn fechar_soltos(&mut self) {
-        if std::mem::take(&mut self.marcando) {
-            self.saida.push_str("</mark>");
-        }
         for _ in 0..std::mem::take(&mut self.sublinhados) {
             self.saida.push_str("</u>");
         }
@@ -540,9 +512,20 @@ impl<'a> Renderizador<'a> {
     }
 
     /// Só o que é de dentro da linha: um título nunca abre bloco nem cria caixa de tarefa.
+    /// A letra posta na frente faz do título um parágrafo: `1. a`, `- x`, `---` e HTML no
+    /// começo aparecem como foram escritos.
     fn titulo_do_callout(&mut self, titulo: &str) {
         let opcoes = Options::ENABLE_STRIKETHROUGH | Options::ENABLE_WIKILINKS;
-        for (evento, _) in Parser::new_ext(titulo, opcoes).into_offset_iter() {
+        let mut sobra = 2;
+        let paragrafo = format!("x {titulo}");
+        for (mut evento, _) in Parser::new_ext(&paragrafo, opcoes).into_offset_iter() {
+            if sobra > 0
+                && let Event::Text(t) = &evento
+            {
+                let corte = sobra.min(t.len());
+                sobra -= corte;
+                evento = Event::Text(t[corte..].to_string().into());
+            }
             let de_linha = matches!(
                 evento,
                 Event::Text(_)
@@ -831,6 +814,73 @@ impl<'a> Renderizador<'a> {
     }
 }
 
+/// Os `==` que abrem e fecham um marca-texto: só em texto corrido (não em código), os dois na
+/// mesma linha e no mesmo nível (dentro ou fora do mesmo negrito, link ou `<u>`).
+fn achar_marcas(fonte: &str, eventos: &[(Event<'_>, Range<usize>)]) -> HashMap<usize, bool> {
+    let mut marcas = HashMap::new();
+    // Um nível por marcação aberta; cada um guarda o `==` que espera o par.
+    let mut niveis: Vec<Option<usize>> = vec![None];
+    let mut literal = false;
+    for (evento, faixa) in eventos {
+        match evento {
+            Event::Start(
+                Tag::Emphasis
+                | Tag::Strong
+                | Tag::Strikethrough
+                | Tag::Link { .. }
+                | Tag::Image { .. },
+            ) => niveis.push(None),
+            Event::End(
+                TagEnd::Emphasis
+                | TagEnd::Strong
+                | TagEnd::Strikethrough
+                | TagEnd::Link
+                | TagEnd::Image,
+            ) => {
+                niveis.pop();
+            }
+            Event::InlineHtml(s) if &**s == "<u>" => niveis.push(None),
+            Event::InlineHtml(s) if &**s == "</u>" && niveis.len() > 1 => {
+                niveis.pop();
+            }
+            Event::SoftBreak | Event::HardBreak => niveis.iter_mut().for_each(|n| *n = None),
+            Event::Start(tag) => {
+                literal = matches!(tag, Tag::CodeBlock(_) | Tag::MetadataBlock(_));
+                niveis = vec![None];
+            }
+            Event::End(_) => {
+                literal = false;
+                niveis = vec![None];
+            }
+            Event::Text(s) if !literal && fonte.get(faixa.clone()) == Some(&**s) => {
+                for (p, _) in s.match_indices("==") {
+                    let p = faixa.start + p;
+                    let antes = fonte[..p].chars().next_back();
+                    if antes == Some('\\') {
+                        continue;
+                    }
+                    let colado =
+                        |c: Option<char>| c.is_some_and(|c| !c.is_whitespace() && c != '=');
+                    let Some(nivel) = niveis.last_mut() else {
+                        continue;
+                    };
+                    match *nivel {
+                        Some(abertura) if colado(antes) => {
+                            marcas.insert(abertura, true);
+                            marcas.insert(p, false);
+                            *nivel = None;
+                        }
+                        None if colado(fonte[p + 2..].chars().next()) => *nivel = Some(p),
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    marcas
+}
+
 /// Converte a nota em HTML seguro. `de` é o caminho da nota (para resolver links e imagens
 /// relativos).
 pub fn renderizar(texto: &str, de: &str, mundo: &dyn Mundo) -> Pagina {
@@ -841,7 +891,9 @@ pub fn renderizar(texto: &str, de: &str, mundo: &dyn Mundo) -> Pagina {
         | Options::ENABLE_WIKILINKS
         | Options::ENABLE_YAML_STYLE_METADATA_BLOCKS;
     let mut r = Renderizador::novo(texto, de, mundo);
-    for (evento, faixa) in Parser::new_ext(texto, opcoes).into_offset_iter() {
+    let eventos: Vec<_> = Parser::new_ext(texto, opcoes).into_offset_iter().collect();
+    r.marcas = achar_marcas(texto, &eventos);
+    for (evento, faixa) in eventos {
         r.evento(evento, faixa);
     }
     r.terminar()
@@ -1174,6 +1226,55 @@ mod testes {
         let html = certo("a <u onclick=\"x\">b</u> </u>");
         assert!(!html.contains("<u onclick"), "{html}");
         assert!(!html.contains("<u>"), "{html}");
+    }
+
+    #[test]
+    fn marca_so_com_o_par_na_mesma_linha_no_mesmo_nivel_e_fora_de_codigo() {
+        for texto in [
+            "==a e `b==` depois",
+            "==a `==` b",
+            "==a **b== c**",
+            "**==a** b==",
+            "==a [link==](b) c",
+            "==a\nb==",
+            "==a <u>b==</u> c",
+        ] {
+            let html = certo(texto);
+            assert!(!html.contains("<mark>"), "{texto:?} -> {html}");
+            assert!(!html.contains("</mark>"), "{texto:?} -> {html}");
+        }
+        assert_eq!(
+            certo("==a `b==` c== e ==d=="),
+            "<p><mark>a <code>b==</code> c</mark> e <mark>d</mark></p>\n"
+        );
+        assert_eq!(certo("==a ==b=="), "<p><mark>a ==b</mark></p>\n");
+        assert_eq!(
+            certo("**==forte==** fim"),
+            "<p><strong><mark>forte</mark></strong> fim</p>\n"
+        );
+    }
+
+    #[test]
+    fn titulo_de_callout_que_parece_bloco_aparece_inteiro() {
+        for (titulo, visto) in [
+            ("1. Contexto", "1. Contexto"),
+            ("- x", "- x"),
+            ("---", "---"),
+            ("# um", "# um"),
+            ("> dois", "&gt; dois"),
+            ("<div>a</div>", "&lt;div&gt;a&lt;/div&gt;"),
+            ("<b>a</b> fim", "&lt;b&gt;a&lt;/b&gt; fim"),
+            ("**forte** e x", "<strong>forte</strong> e x"),
+            ("&amp; fim", "&amp; fim"),
+            ("[ ] caixa", "[ ] caixa"),
+        ] {
+            let html = certo(&format!("> [!note] {titulo}\n> corpo\n"));
+            assert!(
+                html.contains(&format!("<div class=\"callout-titulo\">{visto}</div>")),
+                "{titulo:?} -> {html}"
+            );
+            assert!(html.contains("<p>corpo</p>"), "{titulo:?} -> {html}");
+        }
     }
 
     // ---------- 2. URLs perigosas ----------
