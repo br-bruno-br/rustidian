@@ -1302,7 +1302,11 @@ fn matches_anchor(block: &Block, anchor: &str) -> bool {
             .any(|block| matches_anchor(block, anchor));
     }
     let content: String = block.parts.iter().map(|part| part.text.as_str()).collect();
-    (block.heading > 0 && content.to_lowercase() == anchor.to_lowercase())
+    // Um link do sumário escreve o título sem a pontuação que quebraria o `[[#…]]`.
+    let linked = |title: &str| rustidian::structure::link_heading(title).to_lowercase();
+    (block.heading > 0
+        && (content.to_lowercase() == anchor.to_lowercase()
+            || !anchor.starts_with('^') && linked(&content) == linked(anchor)))
         || (anchor.starts_with('^') && content.split_whitespace().last() == Some(anchor))
 }
 
