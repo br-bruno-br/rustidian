@@ -130,6 +130,8 @@ struct Modelo {
     contador: u64,
     escritos: BTreeSet<String>,
     superados: BTreeSet<String>,
+    /// O que aconteceu, na ordem (sai na mensagem quando um texto some).
+    historia: Vec<String>,
 }
 
 type Compartilhado = Arc<Mutex<Modelo>>;
@@ -143,7 +145,11 @@ fn user_escrever(dir: &Path, modelo: &Compartilhado, dev: usize, rel: &str) {
         m.superados.insert(velho);
     }
     std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+    let antes = std::fs::read_to_string(&p).unwrap_or_default();
     std::fs::write(&p, &token).unwrap();
+    m.historia.push(format!(
+        "  usuario ap{dev} escreve {rel} {token} (antes {antes})"
+    ));
     m.escritos.insert(token);
 }
 
@@ -212,10 +218,12 @@ fn ciclo_com_falhas(
             chamadas += 1;
         })));
     }
-    if let Some((k, m)) = efeito {
+    {
         let dir: PathBuf = ap.cofre.path().to_path_buf();
         let modelo = modelo.clone();
         ap.sinc.definir_gancho_efeito(Some(Box::new(move |n, i| {
+            anotar(&dir, &modelo, dev, n, i);
+            let Some((k, m)) = efeito else { return };
             if n != k {
                 return;
             }
@@ -229,6 +237,11 @@ fn ciclo_com_falhas(
     }
     let r = ap.ciclo();
     ap.sinc.definir_gancho_efeito(None);
+    modelo
+        .lock()
+        .unwrap()
+        .historia
+        .push(format!("  fim do ciclo de ap{dev}: {r:?}"));
     ap.sinc.remoto().definir_gancho(None);
     ap.sinc.remoto().injetar(vec![]);
     ap.sinc.limpar_queda();
@@ -238,12 +251,34 @@ fn ciclo_com_falhas(
     }
 }
 
+/// Uma linha da história: a intenção que vai ser executada e o que está no caminho dela.
+fn anotar(dir: &Path, modelo: &Compartilhado, dev: usize, n: usize, i: &Intencao) {
+    let tipo = format!("{i:?}");
+    let tipo = tipo.split_whitespace().next().unwrap_or_default();
+    let c = caminho_da(i).unwrap_or_default();
+    let atual = std::fs::read_to_string(dir.join(c)).unwrap_or_default();
+    let nome = match i {
+        Intencao::GravarConflito { nome, .. } => nome.as_str(),
+        _ => "",
+    };
+    modelo
+        .lock()
+        .unwrap()
+        .historia
+        .push(format!("  ap{dev} #{n} {tipo} {c} [{atual}] {nome}"));
+}
+
 fn rodar(n: usize, ops: &[Op]) -> Result<(), TestCaseError> {
     let mundo = Mundo::novo();
     let mut aps: Vec<Aparelho> = (0..n).map(|i| mundo.aparelho(&format!("ap{i}"))).collect();
     let modelo: Compartilhado = Arc::new(Mutex::new(Modelo::default()));
 
-    for o in ops {
+    for (k, o) in ops.iter().enumerate() {
+        modelo
+            .lock()
+            .unwrap()
+            .historia
+            .push(format!("op {k}: {o:?}"));
         match o {
             Op::Criar { d, p } | Op::Editar { d, p } => {
                 let dir = aps[*d].cofre.path().to_path_buf();
@@ -315,7 +350,8 @@ fn rodar(n: usize, ops: &[Op]) -> Result<(), TestCaseError> {
     for t in m.escritos.difference(&m.superados) {
         prop_assert!(
             presentes.contains(t),
-            "(b) o texto {t} sumiu (nem arquivo vivo nem .trash)"
+            "(b) o texto {t} sumiu (nem arquivo vivo nem .trash)\n{}",
+            m.historia.join("\n")
         );
     }
     Ok(())
