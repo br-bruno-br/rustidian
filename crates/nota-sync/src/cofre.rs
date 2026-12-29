@@ -379,8 +379,9 @@ pub fn gravar_unico(cofre: &Path, rel: &str, bytes: &[u8]) -> io::Result<String>
 }
 
 /// `true` se já existe, na mesma pasta, uma cópia de conflito do mesmo arquivo que `nome` (de
-/// qualquer aparelho ou hora) com exatamente `bytes`. Evita duplicar a cópia ao repetir o efeito.
-pub fn tem_copia(cofre: &Path, nome: &str, bytes: &[u8]) -> bool {
+/// qualquer aparelho ou hora) com exatamente `bytes` e que `vale` aceita (recebe o caminho
+/// normalizado). Evita duplicar a cópia ao repetir o efeito.
+pub fn tem_copia(cofre: &Path, nome: &str, bytes: &[u8], vale: impl Fn(&str) -> bool) -> bool {
     let (dir, arq) = match nome.rfind('/') {
         Some(i) => (&nome[..i], &nome[i + 1..]),
         None => ("", nome),
@@ -402,7 +403,11 @@ pub fn tem_copia(cofre: &Path, nome: &str, bytes: &[u8]) -> bool {
         e.file_name()
             .to_str()
             .and_then(|n| nota_cripto::normalizar(n).ok())
-            .is_some_and(|n| n.starts_with(comeco) && n.ends_with(extensao))
+            .filter(|n| n.starts_with(comeco) && n.ends_with(extensao))
+            .is_some_and(|n| match dir {
+                "" => vale(&n),
+                _ => vale(&format!("{dir}/{n}")),
+            })
             && e.file_type().is_ok_and(|t| t.is_file())
             && e.metadata().is_ok_and(|m| m.len() == bytes.len() as u64)
             && fs::read(e.path()).is_ok_and(|b| b == bytes)

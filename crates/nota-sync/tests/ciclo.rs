@@ -703,3 +703,31 @@ fn temporario_que_ja_esta_na_base_e_no_disco_nao_vira_exclusao() {
     assert!(!m.central.item(&id).unwrap().apagado);
     assert_eq!(a.ler(".tmpAb12Cd").as_deref(), Some("resto de uma queda"));
 }
+
+/// O arquivo trocado também pode ser uma cópia de conflito: ele mesmo não vale como "cópia já
+/// guardada" (achado pelo teste de propriedade).
+#[test]
+fn baixar_sobre_uma_copia_de_conflito_editada_no_meio_guarda_a_edicao() {
+    let m = Mundo::novo();
+    let mut a = m.aparelho("pc");
+    let mut b = m.aparelho("celular");
+    let nome = "n (conflito pc 2026-11-15 0800).md";
+    a.escrever(nome, "do pc");
+    a.ciclo().unwrap();
+    let alvo = b.caminho(nome);
+    b.sinc.definir_gancho_efeito(Some(Box::new(move |_, i| {
+        if matches!(i, Intencao::Baixar { .. }) {
+            std::fs::write(&alvo, "do celular, no meio do ciclo").unwrap();
+        }
+    })));
+    b.ciclo().unwrap();
+    b.sinc.definir_gancho_efeito(None);
+    assert_eq!(b.ler(nome).as_deref(), Some("do pc"));
+    assert!(
+        b.vivos()
+            .into_values()
+            .any(|t| t == "do celular, no meio do ciclo"),
+        "{:?}",
+        b.vivos()
+    );
+}

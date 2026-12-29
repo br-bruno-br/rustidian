@@ -24,7 +24,7 @@ use std::path::PathBuf;
 use chrono::NaiveDateTime;
 use nota_cripto::{ChaveCofre, Erro as ErroCripto, IdArquivo, VERSAO_BLOB};
 
-use crate::caminhos::{caminho_valido, eh_ignorado, eh_temporario_do_app, nome_conflito};
+use crate::caminhos::{caminho_valido, dobrar, eh_ignorado, eh_temporario_do_app, nome_conflito};
 use crate::cofre::{self, hash_de};
 use crate::erro::ErroSync;
 use crate::estado::{Estado, FaseEnvio, Intencao};
@@ -987,7 +987,18 @@ impl<R: Remoto> Sincronizador<R> {
     /// gravou um instante antes, ou uma nova).
     fn garantir_copia(&mut self, caminho: &str, bytes: &[u8]) -> Result<(), ErroSync> {
         let nome = nome_conflito(caminho, &self.opcoes.aparelho, &self.carimbo());
-        if cofre::tem_copia(&self.opcoes.cofre, &nome, bytes) {
+        // Só vale uma cópia que ainda não foi sincronizada: uma já conhecida do servidor pode
+        // ser sobrescrita neste mesmo plano. E nunca o próprio arquivo que vai ser trocado
+        // (ele também pode ser uma cópia de conflito).
+        let ja_tem = cofre::tem_copia(&self.opcoes.cofre, &nome, bytes, |copia| {
+            dobrar(copia) != dobrar(caminho)
+                && self.chave.id_de(copia).is_ok_and(|id| {
+                    self.estado
+                        .entrada(&id.0)
+                        .is_ok_and(|e| e.is_none_or(|e| e.hash.is_none()))
+                })
+        });
+        if ja_tem {
             return Ok(());
         }
         self.gravar_conflito(caminho, &nome, bytes)
