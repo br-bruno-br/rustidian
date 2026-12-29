@@ -502,11 +502,12 @@ impl Vault {
         for plan in plans {
             let from = plan.from.clone();
             let to = plan.to.clone();
-            let step = self.begin_rename(plan);
-            #[cfg(test)]
-            let step = match MOVE_FAILS.with(|fails| fails.borrow().contains(&to)) {
-                true => Err("falha de teste".to_owned()),
-                false => step,
+            let step = match () {
+                #[cfg(test)]
+                () if MOVE_FAILS.with(|fails| fails.borrow().contains(&to)) => {
+                    Err("falha de teste".to_owned())
+                }
+                () => self.begin_rename(plan),
             };
             if let Err(error) = step {
                 let mut rollback_errors = Vec::new();
