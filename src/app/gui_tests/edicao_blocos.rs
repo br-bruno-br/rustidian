@@ -425,6 +425,7 @@ fn prints_readme_edicao_completa() {
             ("Formatar", "Sublinhado", "formatar"),
             ("Inserir", "Sumário", "inserir"),
         ] {
+            session.select_chars(2, 3, 5);
             session.botao_direito_na_selecao();
             session.abrir_submenu(menu, item);
             gravar(
