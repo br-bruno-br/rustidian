@@ -721,7 +721,8 @@ struct Styles {
     /// May hold a style twice (`intern` only looks at the latest ones), so two
     /// bytes differ only if their styles do, not merely their indices.
     palette: Vec<Style>,
-    edge: Vec<bool>,
+    /// One bit for each of the `len + 1` offsets: set where a patch began or ended.
+    edge: Vec<u64>,
 }
 
 impl Styles {
@@ -729,8 +730,22 @@ impl Styles {
         Self {
             ids: vec![0; len],
             palette: vec![Style::default()],
-            edge: vec![false; len + 1],
+            edge: vec![0; len / 64 + 1],
         }
+    }
+
+    fn mark(&mut self, offset: usize) {
+        self.edge[offset / 64] |= 1 << (offset % 64);
+    }
+
+    /// The marked offsets, in order.
+    fn edges(&self) -> impl Iterator<Item = usize> + '_ {
+        self.edge.iter().enumerate().flat_map(|(word, &bits)| {
+            // Cada passo apaga o bit mais baixo; a palavra zerada termina.
+            std::iter::successors(Some(bits), |bits| Some(bits & bits.wrapping_sub(1)))
+                .take_while(|bits| *bits != 0)
+                .map(move |bits| word * 64 + bits.trailing_zeros() as usize)
+        })
     }
 
     fn get(&self, index: usize) -> Option<&Style> {
@@ -754,8 +769,8 @@ impl Styles {
     /// `f` must depend only on the style it receives: it runs once for each run
     /// of bytes that share one, not once per byte.
     fn patch(&mut self, range: Range<usize>, f: impl Fn(&mut Style)) {
-        self.edge[range.start] = true;
-        self.edge[range.end] = true;
+        self.mark(range.start);
+        self.mark(range.end);
         let mut last = None;
         for id in &mut self.ids[range] {
             *id = match last {
@@ -791,19 +806,32 @@ impl Styles {
     /// touched any byte, so the style is constant there.
     fn spans(&self, text: &str, maths: &[crate::math::Span]) -> Vec<Span> {
         // Every span ends at an edge, so the list is sized once instead of grown.
-        let mut spans = Vec::with_capacity(self.edge.iter().filter(|edge| **edge).count() + 1);
+        let marked: usize = self
+            .edge
+            .iter()
+            .map(|bits| bits.count_ones() as usize)
+            .sum();
+        let mut spans = Vec::with_capacity(marked + 1);
         let mut start = 0;
         let mut math_boundaries = maths
             .iter()
             .flat_map(|math| [math.range.start, math.range.end])
             .peekable();
-        let mut pending = false;
-        for index in 1..text.len() {
-            pending |= self.edge[index];
-            if !pending || !text.is_char_boundary(index) {
+        let mut visited = 0;
+        for edge in self.edges() {
+            // Offset 0, or an edge the previous visit already covered.
+            if edge <= visited {
                 continue;
             }
-            pending = false;
+            // An edge inside a character waits for the next character boundary.
+            let mut index = edge;
+            while index < text.len() && !text.is_char_boundary(index) {
+                index += 1;
+            }
+            if index >= text.len() {
+                break;
+            }
+            visited = index;
             while math_boundaries
                 .peek()
                 .is_some_and(|boundary| *boundary < index)
