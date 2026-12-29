@@ -44,6 +44,6 @@ jobs:
           PROPTEST_CASES: '64'
         run: |
           cargo +1.95.0 test --locked -p nota-sync -p nota-cripto --no-fail-fast
-          cargo +1.95.0 test --locked --no-default-features --lib --no-fail-fast -- copias:: paths:: temporario_tests
+          cargo +1.95.0 test --locked --no-default-features --lib --no-fail-fast -- copias:: paths:: temporario_tests backlink_tests::
       - name: Testes do nota (CLI, HTTP e MCP)
         run: cargo +1.95.0 test --locked --no-default-features --test nota_cli --test nota_http --test nota_mcp --no-fail-fast
