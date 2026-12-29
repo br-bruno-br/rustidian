@@ -7,7 +7,7 @@ use std::io::{self, Write};
 use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-use crate::caminhos::{PREFIXO_TEMP, caminho_valido, eh_ignorado};
+use crate::caminhos::{PREFIXO_TEMP, caminho_valido, eh_ignorado, eh_temporario_do_app};
 use crate::motor::Hash;
 
 /// Um arquivo achado na varredura.
@@ -26,6 +26,37 @@ pub struct Varredura {
     pub arquivos: Vec<ArquivoLocal>,
     /// O que ficou de fora e por quê (sem conteúdo de nota).
     pub recusados: Vec<String>,
+    /// Caminhos que existem (ou existiam há um instante) e não foram lidos: recusados, ilegíveis,
+    /// atalhos, sumidos no meio da varredura. Uma pasta vale por tudo dentro dela. **Não é
+    /// exclusão**: quem sincroniza não pode mandar lápide deles.
+    pub retidos: Vec<String>,
+}
+
+impl Varredura {
+    /// `true` se o caminho (normalizado) está retido, ele mesmo ou por uma pasta acima.
+    pub fn retem(&self, caminho: &str) -> bool {
+        self.retidos.iter().any(|r| {
+            caminho
+                .strip_prefix(r.as_str())
+                .is_some_and(|resto| resto.is_empty() || resto.starts_with('/'))
+        })
+    }
+
+    fn reter(&mut self, real: &str) {
+        if let Ok(caminho) = nota_cripto::normalizar(real) {
+            self.retidos.push(caminho);
+        }
+    }
+
+    /// Uma entrada que não deu para ler. Some no meio da varredura é normal (gravação atômica,
+    /// renomeação): fica retida em silêncio e o próximo ciclo decide. O resto é avisado.
+    fn falhou(&mut self, real: &str, erro: &io::Error) {
+        self.reter(real);
+        if erro.kind() != io::ErrorKind::NotFound {
+            self.recusados
+                .push(format!("não consegui ler {real}: {}", erro.kind()));
+        }
+    }
 }
 
 pub fn hash_de(bytes: &[u8]) -> Hash {
@@ -35,24 +66,51 @@ pub fn hash_de(bytes: &[u8]) -> Hash {
 /// Temporário do sincronizador mais velho que isto é resto de uma queda.
 const IDADE_TEMP_ORFAO: Duration = Duration::from_secs(10 * 60);
 
-/// Varre o cofre. Não segue symlink, não entra em `.trash/`, `.rustidian/`, `.git/`, e
-/// ignora `.obsidian/workspace*` e temporários. Nunca falha por causa de um arquivo
-/// ruim: ele vai para `recusados`.
+/// Varre o cofre. Não segue symlink, não entra em `.trash/`, `.rustidian/`, `.git/` nem nas
+/// pastas temporárias do app, e ignora `.obsidian/workspace*` e temporários. Nunca falha por
+/// causa de um arquivo ou subpasta ruim: ele vai para `retidos` (e `recusados`). Só a raiz
+/// ilegível é erro.
 pub fn varrer(cofre: &Path) -> io::Result<Varredura> {
+    varrer_com(cofre, &mut |_| {})
+}
+
+/// `varrer` chamando `antes` com o caminho de cada entrada antes de olhar para ela (os testes
+/// mexem no cofre no meio da varredura).
+fn varrer_com(cofre: &Path, antes: &mut dyn FnMut(&str)) -> io::Result<Varredura> {
     let mut v = Varredura::default();
-    varrer_dir(cofre, "", &mut v)?;
+    varrer_dir(cofre, "", &mut v, antes)?;
     v.arquivos.sort_by(|a, b| a.caminho.cmp(&b.caminho));
     Ok(v)
 }
 
-fn varrer_dir(cofre: &Path, rel_dir: &str, v: &mut Varredura) -> io::Result<()> {
+fn varrer_dir(
+    cofre: &Path,
+    rel_dir: &str,
+    v: &mut Varredura,
+    antes: &mut dyn FnMut(&str),
+) -> io::Result<()> {
     let dir = if rel_dir.is_empty() {
         cofre.to_path_buf()
     } else {
         cofre.join(rel_dir)
     };
-    for entrada in fs::read_dir(&dir)? {
-        let entrada = entrada?;
+    let leitura = match fs::read_dir(&dir) {
+        Ok(l) => l,
+        Err(e) if rel_dir.is_empty() => return Err(e),
+        Err(e) => {
+            v.falhou(rel_dir, &e);
+            return Ok(());
+        }
+    };
+    for entrada in leitura {
+        let entrada = match entrada {
+            Ok(e) => e,
+            Err(e) if rel_dir.is_empty() => return Err(e),
+            Err(e) => {
+                v.falhou(rel_dir, &e);
+                return Ok(());
+            }
+        };
         let Some(nome) = entrada.file_name().to_str().map(str::to_owned) else {
             v.recusados
                 .push(format!("nome que não é UTF-8 em '{rel_dir}'"));
@@ -63,21 +121,32 @@ fn varrer_dir(cofre: &Path, rel_dir: &str, v: &mut Varredura) -> io::Result<()> 
         } else {
             format!("{rel_dir}/{nome}")
         };
-        let tipo = entrada.file_type()?;
+        antes(&real);
+        let tipo = match entrada.file_type() {
+            Ok(t) => t,
+            Err(e) => {
+                v.falhou(&real, &e);
+                continue;
+            }
+        };
         if tipo.is_symlink() {
+            v.reter(&real);
             v.recusados
                 .push(format!("atalho (symlink) ignorado: {real}"));
             continue;
         }
         if tipo.is_dir() {
-            // Podar a pasta inteira cedo: `.trash/`, `.rustidian/`, `.git/`.
-            if rel_dir.is_empty() && eh_ignorado(&format!("{nome}/x")) {
+            // Podar a pasta inteira cedo: `.trash/`, `.rustidian/`, `.git/`, temporárias.
+            if eh_temporario_do_app(&nome)
+                || (rel_dir.is_empty() && eh_ignorado(&format!("{nome}/x")))
+            {
                 continue;
             }
-            varrer_dir(cofre, &real, v)?;
+            varrer_dir(cofre, &real, v, antes)?;
             continue;
         }
         if !tipo.is_file() {
+            v.reter(&real);
             continue;
         }
         if eh_temp_nosso(&nome) {
@@ -92,13 +161,21 @@ fn varrer_dir(cofre: &Path, rel_dir: &str, v: &mut Varredura) -> io::Result<()> 
             continue;
         }
         if !caminho_valido(&caminho) {
+            v.reter(&real);
             v.recusados.push(format!(
                 "nome que não cabe em todos os aparelhos: {caminho}"
             ));
             continue;
         }
-        let tamanho = entrada.metadata()?.len();
+        let tamanho = match entrada.metadata() {
+            Ok(m) => m.len(),
+            Err(e) => {
+                v.falhou(&real, &e);
+                continue;
+            }
+        };
         if tamanho > nota_cripto::TAMANHO_MAXIMO as u64 {
+            v.reter(&real);
             v.recusados
                 .push(format!("arquivo acima de 50 MiB: {caminho}"));
             continue;
@@ -109,9 +186,7 @@ fn varrer_dir(cofre: &Path, rel_dir: &str, v: &mut Varredura) -> io::Result<()> 
                 real,
                 hash: hash_de(&bytes),
             }),
-            Err(e) => v
-                .recusados
-                .push(format!("não consegui ler {caminho}: {}", e.kind())),
+            Err(e) => v.falhou(&real, &e),
         }
     }
     Ok(())
@@ -303,6 +378,37 @@ pub fn gravar_unico(cofre: &Path, rel: &str, bytes: &[u8]) -> io::Result<String>
     ))
 }
 
+/// `true` se já existe, na mesma pasta, uma cópia de conflito do mesmo arquivo que `nome` (de
+/// qualquer aparelho ou hora) com exatamente `bytes`. Evita duplicar a cópia ao repetir o efeito.
+pub fn tem_copia(cofre: &Path, nome: &str, bytes: &[u8]) -> bool {
+    let (dir, arq) = match nome.rfind('/') {
+        Some(i) => (&nome[..i], &nome[i + 1..]),
+        None => ("", nome),
+    };
+    let Some(marca) = arq.rfind(" (conflito ") else {
+        return false;
+    };
+    let comeco = &arq[..marca + " (conflito ".len()];
+    let extensao = arq.rsplit_once(')').map_or("", |(_, e)| e);
+    let pasta = if dir.is_empty() {
+        cofre.to_path_buf()
+    } else {
+        cofre.join(achar_real(cofre, dir))
+    };
+    let Ok(entradas) = fs::read_dir(pasta) else {
+        return false;
+    };
+    entradas.filter_map(Result::ok).any(|e| {
+        e.file_name()
+            .to_str()
+            .and_then(|n| nota_cripto::normalizar(n).ok())
+            .is_some_and(|n| n.starts_with(comeco) && n.ends_with(extensao))
+            && e.file_type().is_ok_and(|t| t.is_file())
+            && e.metadata().is_ok_and(|m| m.len() == bytes.len() as u64)
+            && fs::read(e.path()).is_ok_and(|b| b == bytes)
+    })
+}
+
 fn com_sufixo(rel: &str, n: u32) -> String {
     let (dir, arq) = match rel.rfind('/') {
         Some(i) => (&rel[..=i], &rel[i + 1..]),
@@ -388,6 +494,73 @@ mod testes {
         let v = varrer(c).unwrap();
         let nomes: Vec<&str> = v.arquivos.iter().map(|a| a.caminho.as_str()).collect();
         assert_eq!(nomes, vec![".obsidian/app.json", "a.md", "pasta/b.md"]);
+    }
+
+    #[test]
+    fn varredura_pula_temporarios_do_app_em_qualquer_nivel() {
+        let d = dir();
+        let c = d.path();
+        for p in [
+            "a.md",
+            "p/.tmpAb12Cd",
+            "p/.rustidian-copy-Ab12Cd.tmp",
+            "p/.rustidian-copy-Ef34Gh/nota.md",
+            ".tmpZz99Yy/x.md",
+        ] {
+            let alvo = c.join(p);
+            fs::create_dir_all(alvo.parent().unwrap()).unwrap();
+            fs::write(alvo, "1").unwrap();
+        }
+        let v = varrer(c).unwrap();
+        let nomes: Vec<&str> = v.arquivos.iter().map(|a| a.caminho.as_str()).collect();
+        assert_eq!(nomes, vec!["a.md"]);
+        assert!(v.retidos.is_empty() && v.recusados.is_empty(), "{v:?}");
+    }
+
+    #[test]
+    fn entrada_que_some_no_meio_da_varredura_e_pulada_e_retida() {
+        let d = dir();
+        let c = d.path();
+        for p in ["a.md", "some.md", "pasta/b.md", "outra/c.md"] {
+            let alvo = c.join(p);
+            fs::create_dir_all(alvo.parent().unwrap()).unwrap();
+            fs::write(alvo, "1").unwrap();
+        }
+        let v = varrer_com(c, &mut |real| match real {
+            "some.md" => fs::remove_file(c.join(real)).unwrap(),
+            "pasta" => fs::rename(c.join(real), c.join(".trash")).unwrap(),
+            _ => {}
+        })
+        .unwrap();
+        let nomes: Vec<&str> = v.arquivos.iter().map(|a| a.caminho.as_str()).collect();
+        assert_eq!(nomes, vec!["a.md", "outra/c.md"]);
+        assert!(v.retem("some.md") && v.retem("pasta/b.md"), "{v:?}");
+        assert!(!v.retem("pasta2/b.md") && !v.retem("a.md"));
+        assert!(v.recusados.is_empty(), "{v:?}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn subpasta_ilegivel_e_recusada_sem_derrubar_a_varredura() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = dir();
+        let c = d.path();
+        fs::create_dir_all(c.join("fechada")).unwrap();
+        fs::write(c.join("fechada/a.md"), "1").unwrap();
+        fs::write(c.join("b.md"), "2").unwrap();
+        let modo = |m| fs::set_permissions(c.join("fechada"), fs::Permissions::from_mode(m));
+        modo(0o000).unwrap();
+        // Como root a permissão não vale nada: aí não há o que testar.
+        let vale = fs::read_dir(c.join("fechada")).is_err();
+        let v = varrer(c);
+        modo(0o755).unwrap();
+        if !vale {
+            return;
+        }
+        let v = v.unwrap();
+        assert_eq!(v.arquivos.len(), 1);
+        assert!(v.retem("fechada/a.md"));
+        assert_eq!(v.recusados.len(), 1, "{v:?}");
     }
 
     #[test]
