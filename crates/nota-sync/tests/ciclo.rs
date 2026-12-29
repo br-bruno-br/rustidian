@@ -650,6 +650,12 @@ fn item_que_o_programa_nao_entende_nao_e_esquecido() {
     assert!(!r.recusados.is_empty(), "{r:?}");
     assert_eq!(ler("m.md").as_deref(), Some("comum"), "o resto continua");
     assert!(ler("n.md").is_none());
+    // O aviso fica no relatório enquanto o item estiver pendente, e no log uma vez só.
+    for _ in 0..3 {
+        assert_eq!(b.ciclo().unwrap().recusados, r.recusados);
+    }
+    assert_eq!(b.estado().log().unwrap(), r.recusados);
+    assert_eq!(b.estado().commits_de_log(), 1);
     // Atualizado o programa, o item é pedido de novo.
     ligado.store(false, Ordering::SeqCst);
     b.ciclo().unwrap();
@@ -729,5 +735,218 @@ fn baixar_sobre_uma_copia_de_conflito_editada_no_meio_guarda_a_edicao() {
             .any(|t| t == "do celular, no meio do ciclo"),
         "{:?}",
         b.vivos()
+    );
+}
+
+/// Põe a data do arquivo uma hora atrás (fora do tique do relógio: o hash dele é lembrado).
+fn datar(a: &comum::Aparelho, rel: &str, quando: std::time::SystemTime) {
+    std::fs::File::options()
+        .write(true)
+        .open(a.caminho(rel))
+        .unwrap()
+        .set_modified(quando)
+        .unwrap();
+}
+
+fn uma_hora_atras() -> std::time::SystemTime {
+    std::time::SystemTime::now() - std::time::Duration::from_secs(3600)
+}
+
+/// A10: o ciclo sem mudança não relê o cofre; o editado é relido e enviado.
+#[test]
+fn ciclo_sem_mudanca_nao_rele_o_cofre() {
+    let m = Mundo::novo();
+    let mut a = m.aparelho("pc");
+    for p in ["a.md", "p/b.md"] {
+        a.escrever(p, p);
+        datar(&a, p, uma_hora_atras());
+    }
+    assert_eq!(a.ciclo().unwrap().enviados, 2);
+    assert_eq!(a.sinc.arquivos_lidos(), 2);
+    assert_eq!(a.ciclo().unwrap(), Default::default());
+    assert_eq!(a.sinc.arquivos_lidos(), 0);
+    a.escrever("a.md", "editada");
+    assert_eq!(a.ciclo().unwrap().enviados, 1);
+    assert_eq!(a.sinc.arquivos_lidos(), 1);
+    a.sinc.conferir_tudo();
+    a.ciclo().unwrap();
+    assert_eq!(a.sinc.arquivos_lidos(), 2);
+}
+
+/// A10: mesmo que a memória não veja uma edição (mesmo tamanho e data), o que vem do servidor
+/// não passa por cima dela sem cópia de conflito.
+#[test]
+fn edicao_que_a_memoria_nao_viu_vira_conflito_quando_o_servidor_manda_outra() {
+    let m = Mundo::novo();
+    let mut a = m.aparelho("pc");
+    let mut b = m.aparelho("celular");
+    a.escrever("n.md", "base");
+    estabilizar(&mut [&mut a, &mut b]);
+    let antes = uma_hora_atras();
+    datar(&b, "n.md", antes);
+    b.ciclo().unwrap(); // lembra o hash
+    b.escrever("n.md", "daqu");
+    datar(&b, "n.md", antes);
+    a.escrever("n.md", "do pc");
+    a.ciclo().unwrap();
+    b.ciclo().unwrap();
+    assert_eq!(b.ler("n.md").as_deref(), Some("do pc"));
+    assert!(
+        b.vivos().into_values().any(|t| t == "daqu"),
+        "{:?}",
+        b.vivos()
+    );
+}
+
+/// A12: o relatório lista o que o ciclo gravou, copiou ou tirou do lugar, e só isso.
+#[test]
+fn relatorio_lista_os_caminhos_que_o_ciclo_mexeu() {
+    let m = Mundo::novo();
+    let mut a = m.aparelho("pc");
+    let mut b = m.aparelho("celular");
+    a.escrever("p/fica.md", "fica");
+    a.escrever("p/muda.md", "um");
+    a.escrever("sai.md", "sai");
+    estabilizar(&mut [&mut a, &mut b]);
+    a.escrever("p/muda.md", "dois");
+    a.escrever("novo.md", "novo");
+    a.apagar("sai.md");
+    // Quem envia não mexe no próprio disco.
+    assert!(a.ciclo().unwrap().alterados.is_empty());
+    b.escrever("p/muda.md", "do celular");
+    let mut alterados = b.ciclo().unwrap().alterados;
+    alterados.sort();
+    let copia = b.conflitos().remove(0);
+    let mut esperado = vec![
+        "novo.md".to_owned(),
+        copia,
+        "p/muda.md".to_owned(),
+        "sai.md".to_owned(),
+    ];
+    esperado.sort();
+    assert_eq!(alterados, esperado);
+}
+
+/// A13: as recusas do ciclo vão numa transação só, e a mesma recusa do ciclo anterior não é
+/// gravada de novo; o relatório continua a trazê-las em todo ciclo.
+#[cfg(unix)]
+#[test]
+fn recusas_vao_numa_transacao_e_nao_se_repetem_no_log() {
+    let m = Mundo::novo();
+    let mut a = m.aparelho("pc");
+    // Nomes que não cabem no Windows.
+    a.escrever("x:y.md", "x");
+    a.escrever("CON.md", "x");
+    a.escrever("boa.md", "x");
+    let primeiro = a.ciclo().unwrap().recusados;
+    assert_eq!(primeiro.len(), 2, "{primeiro:?}");
+    assert_eq!(a.sinc.estado().commits_de_log(), 1);
+    assert_eq!(a.sinc.estado().log().unwrap(), primeiro);
+    for _ in 0..3 {
+        assert_eq!(a.ciclo().unwrap().recusados, primeiro);
+    }
+    assert_eq!(a.sinc.estado().commits_de_log(), 1);
+    assert_eq!(a.sinc.estado().log().unwrap(), primeiro);
+    // Uma recusa nova entra; as antigas não se repetem.
+    a.escrever("outra|.md", "x");
+    assert_eq!(a.ciclo().unwrap().recusados.len(), 3);
+    assert_eq!(a.sinc.estado().commits_de_log(), 2);
+    assert_eq!(a.sinc.estado().log().unwrap().len(), 3);
+}
+
+/// A16: um blob recusado de vez não é baixado de novo a cada ciclo; o aviso continua, e um
+/// blob novo no mesmo item é baixado.
+#[test]
+fn blob_recusado_de_vez_nao_e_baixado_de_novo() {
+    let m = Mundo::novo();
+    let mut a = m.aparelho("pc");
+    a.escrever("n.md", "texto");
+    a.ciclo().unwrap();
+    let id_n = m.chave.id_de("n.md").unwrap().0;
+    let id_x = m.chave.id_de("x.md").unwrap().0;
+    let blob = m.central.item(&id_n).unwrap().hash_blob.unwrap();
+    let mut srv = m.central.outro_aparelho();
+    srv.publicar(&id_x, 0, &blob, false).unwrap().unwrap();
+    let mut b = m.aparelho("celular");
+    let baixados = Arc::new(Mutex::new(0));
+    let conta = baixados.clone();
+    b.sinc
+        .remoto()
+        .definir_gancho(Some(Box::new(move |chamada| {
+            if chamada == Chamada::BaixarBlob {
+                *conta.lock().unwrap() += 1;
+            }
+        })));
+    let primeiro = b.ciclo().unwrap();
+    assert!(!primeiro.recusados.is_empty(), "{primeiro:?}");
+    assert_eq!(*baixados.lock().unwrap(), 2);
+    for _ in 0..3 {
+        assert_eq!(b.ciclo().unwrap().recusados, primeiro.recusados);
+    }
+    assert_eq!(*baixados.lock().unwrap(), 2);
+    assert!(b.ler("x.md").is_none());
+    // O item passa a apontar para um blob bom.
+    let bom = srv
+        .enviar_blob(&m.chave.cifrar("x.md", b"agora sim").unwrap())
+        .unwrap();
+    srv.publicar(&id_x, 1, &bom, false).unwrap().unwrap();
+    b.ciclo().unwrap();
+    assert_eq!(*baixados.lock().unwrap(), 3);
+    assert_eq!(b.ler("x.md").as_deref(), Some("agora sim"));
+}
+
+/// A1: a cópia de conflito falha e o processo cai antes de recusar a ida para a lixeira: ao
+/// voltar, o arquivo continua no lugar (o diário lembra que não há cópia).
+#[test]
+fn queda_depois_da_copia_que_falhou_nao_leva_o_arquivo_para_a_lixeira() {
+    let m = Mundo::novo();
+    let cofre_b = tempfile::tempdir().unwrap();
+    let estado = tempfile::tempdir().unwrap();
+    std::fs::write(cofre_b.path().join("a.md"), "unico").unwrap();
+    // Um arquivo no lugar da pasta da cópia: gravá-la falha.
+    std::fs::write(cofre_b.path().join("b.md"), "outro").unwrap();
+    let banco = estado.path().join("sync.redb");
+    nota_sync::estado::Estado::abrir(&banco)
+        .unwrap()
+        .gravar_plano(&[
+            Intencao::GravarConflito {
+                caminho: "a.md".into(),
+                nome: "b.md/a (conflito pc 2026-11-15 0800).md".into(),
+                esperado: cofre::hash_de(b"unico"),
+            },
+            Intencao::ApagarLocal {
+                id: m.chave.id_de("a.md").unwrap().0,
+                caminho: "a.md".into(),
+                rv: None,
+                esperado: cofre::hash_de(b"unico"),
+                sem_copia: false,
+            },
+        ])
+        .unwrap();
+    let abrir = || {
+        Sincronizador::novo(
+            Opcoes {
+                cofre: cofre_b.path().to_path_buf(),
+                estado: banco.clone(),
+                aparelho: "celular".into(),
+            },
+            clone_chave(&m.chave),
+            m.central.outro_aparelho(),
+        )
+        .unwrap()
+    };
+    let mut sinc = abrir();
+    sinc.injetar_queda(0, true);
+    assert!(matches!(sinc.ciclo(), Err(ErroSync::Interrompido)));
+    drop(sinc);
+    let r = abrir().ciclo().unwrap();
+    assert!(
+        r.recusados.iter().any(|x| x.contains("sem a cópia")),
+        "{r:?}"
+    );
+    assert_eq!(r.apagados_local, 0);
+    assert_eq!(
+        std::fs::read_to_string(cofre_b.path().join("a.md")).unwrap(),
+        "unico"
     );
 }

@@ -76,17 +76,73 @@ pub fn state_file(root: &Path, group: &str, extension: &str) -> Option<PathBuf> 
 ///
 /// The name is a fixed hash of the vault path, so it survives a new Rust toolchain. A file left
 /// under the name an earlier version gave it is moved to the new one the first time it is asked
-/// for (or used where it is when it cannot be moved).
+/// for (or used where it is when it cannot be moved). The sync files are not moved: see
+/// [`dos_dois_nomes`].
 pub fn state_file_in(base: &Path, root: &Path, group: &str, extension: &str) -> PathBuf {
     let folder = app_directory(base).join(group);
     let file = folder.join(format!("{}.{extension}", vault_key(root)));
-    if !file.exists() {
-        let old = folder.join(format!("{}.{extension}", chave_antiga(root)));
-        if old.is_file() && std::fs::rename(&old, &file).is_err() && !file.exists() {
-            return old;
-        }
+    let old = folder.join(format!("{}.{extension}", chave_antiga(root)));
+    if group == "sync" {
+        return dos_dois_nomes(file, old);
+    }
+    if !file.exists() && old.is_file() && std::fs::rename(&old, &file).is_err() && !file.exists() {
+        return old;
     }
     file
+}
+
+/// The sync files stay under the old name too, so that an earlier version (a window still open,
+/// or a downgrade) does not find the vault disconnected. The new name starts as a hard link to
+/// the old file (a copy where linking is not possible); once the two go their own ways, the one
+/// written last counts.
+fn dos_dois_nomes(novo: PathBuf, antigo: PathBuf) -> PathBuf {
+    if !antigo.is_file() {
+        return novo;
+    }
+    if !novo.exists() {
+        let adotado = std::fs::hard_link(&antigo, &novo).is_ok() || copiar(&antigo, &novo);
+        return if adotado || novo.exists() {
+            novo
+        } else {
+            antigo
+        };
+    }
+    let data = |p: &Path| p.metadata().and_then(|m| m.modified()).ok();
+    if data(&antigo) > data(&novo) {
+        antigo
+    } else {
+        novo
+    }
+}
+
+/// `de` copiado para `para` sem que um meio arquivo apareça com o nome final.
+fn copiar(de: &Path, para: &Path) -> bool {
+    let mut temporario = para.as_os_str().to_owned();
+    temporario.push(".adotando");
+    let temporario = PathBuf::from(temporario);
+    let copiado = std::fs::copy(de, &temporario)
+        .and_then(|_| std::fs::rename(&temporario, para))
+        .is_ok();
+    if !copiado {
+        let _ = std::fs::remove_file(&temporario);
+    }
+    copiado
+}
+
+/// Os dois nomes (o de agora e o antigo) do arquivo de estado `file` do cofre `root`; só `file`
+/// quando ele não tem um deles.
+pub(crate) fn state_file_names(file: &Path, root: &Path) -> Vec<PathBuf> {
+    let nomes = [vault_key(root), chave_antiga(root)];
+    match (
+        file.file_stem().and_then(|s| s.to_str()),
+        file.extension().and_then(|e| e.to_str()),
+    ) {
+        (Some(nome), Some(extensao)) if nomes.iter().any(|n| n == nome) => nomes
+            .iter()
+            .map(|n| file.with_file_name(format!("{n}.{extensao}")))
+            .collect(),
+        _ => vec![file.to_owned()],
+    }
 }
 
 /// 16 hex digits of the SHA-256 of the path's components, so `a/b` and `a/b/` are one vault.
@@ -361,18 +417,65 @@ mod tests {
     fn o_arquivo_de_estado_com_o_nome_antigo_e_adotado() {
         let base = tempfile::tempdir().unwrap();
         let cofre = Path::new("cofres/notas");
+        let pasta = base.path().join("rustidian").join("workspaces");
+        std::fs::create_dir_all(&pasta).unwrap();
+        let antigo = pasta.join(format!("{}.json", chave_antiga(cofre)));
+        std::fs::write(&antigo, "guardado").unwrap();
+        let novo = state_file_in(base.path(), cofre, "workspaces", "json");
+        assert_eq!(novo, pasta.join("e0c983bc5d664ea5.json"));
+        assert_eq!(std::fs::read_to_string(&novo).unwrap(), "guardado");
+        assert!(!antigo.exists());
+        // Com o novo no lugar, um antigo que apareça depois não passa por cima.
+        std::fs::write(&antigo, "velho").unwrap();
+        state_file_in(base.path(), cofre, "workspaces", "json");
+        assert_eq!(std::fs::read_to_string(&novo).unwrap(), "guardado");
+    }
+
+    /// A9: o arquivo da sync continua também no nome antigo, e vale o escrito por último.
+    #[test]
+    fn o_arquivo_da_sync_fica_nos_dois_nomes_e_vale_o_mais_recente() {
+        let base = tempfile::tempdir().unwrap();
+        let cofre = Path::new("cofres/notas");
         let pasta = base.path().join("rustidian").join("sync");
         std::fs::create_dir_all(&pasta).unwrap();
         let antigo = pasta.join(format!("{}.json", chave_antiga(cofre)));
         std::fs::write(&antigo, "conectado").unwrap();
-        let novo = state_file_in(base.path(), cofre, "sync", "json");
+        let perguntar = || state_file_in(base.path(), cofre, "sync", "json");
+        let novo = perguntar();
         assert_eq!(novo, pasta.join("e0c983bc5d664ea5.json"));
         assert_eq!(std::fs::read_to_string(&novo).unwrap(), "conectado");
-        assert!(!antigo.exists());
-        // Com o novo no lugar, um antigo que apareça depois não passa por cima.
-        std::fs::write(&antigo, "velho").unwrap();
-        state_file_in(base.path(), cofre, "sync", "json");
-        assert_eq!(std::fs::read_to_string(&novo).unwrap(), "conectado");
+        assert_eq!(std::fs::read_to_string(&antigo).unwrap(), "conectado");
+        assert_eq!(perguntar(), novo);
+        // Trocado por inteiro (como `SyncConfig::save`) por um lado e depois pelo outro.
+        let trocar = |alvo: &Path, texto: &str, segundos: u64| {
+            let temporario = pasta.join("t");
+            std::fs::write(&temporario, texto).unwrap();
+            std::fs::File::options()
+                .write(true)
+                .open(&temporario)
+                .unwrap()
+                .set_modified(
+                    std::time::SystemTime::now() + std::time::Duration::from_secs(segundos),
+                )
+                .unwrap();
+            std::fs::rename(&temporario, alvo).unwrap();
+        };
+        trocar(&antigo, "a versão antiga desconectou", 60);
+        assert_eq!(perguntar(), antigo);
+        trocar(&novo, "a nova conectou de novo", 120);
+        assert_eq!(perguntar(), novo);
+        // Sem o antigo (desconectado pela versão antiga), o novo segue.
+        std::fs::remove_file(&antigo).unwrap();
+        assert_eq!(perguntar(), novo);
+        assert_eq!(
+            super::state_file_names(&novo, cofre),
+            [novo.clone(), antigo.clone()]
+        );
+        let fora = pasta.join("sync.json");
+        assert_eq!(
+            super::state_file_names(&fora, cofre),
+            std::slice::from_ref(&fora)
+        );
     }
 
     #[test]

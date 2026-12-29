@@ -98,6 +98,7 @@ fn plano() -> Vec<Intencao> {
             caminho: "notas/e.md".into(),
             rv: Some(5),
             esperado: hash(6),
+            sem_copia: false,
         },
         Intencao::GravarConflito {
             caminho: "notas/f.md".into(),

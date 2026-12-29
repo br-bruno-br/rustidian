@@ -153,16 +153,15 @@ pub fn connect_vault(
         .map_err(ConnectError::Local)?;
     // A new connection starts from a clean sync state: the old one belongs to whatever server
     // the vault was connected to before.
-    forget_sync_state(files);
-    SyncConfig {
+    forget_sync_state(files, vault);
+    let settings = SyncConfig {
         server: nota_sync::http::base_do_servidor(&config.servidor)
             .map_err(ConnectError::Settings)?,
         device: config.aparelho,
         connected: true,
         enabled: true,
-    }
-    .save(&files.config)
-    .map_err(ConnectError::Local)?;
+    };
+    save_settings(&settings, files, vault).map_err(ConnectError::Local)?;
     Ok(outcome)
 }
 
@@ -175,16 +174,30 @@ pub fn disconnect_vault(
 ) -> Result<(), String> {
     store.delete(&account(vault, Secret::Key))?;
     store.delete(&account(vault, Secret::Token))?;
-    forget_sync_state(files);
+    forget_sync_state(files, vault);
     let mut config = SyncConfig::load(&files.config).unwrap_or_default();
     config.connected = false;
     config.enabled = false;
+    save_settings(&config, files, vault)
+}
+
+/// Writes the settings, also under the file's other name when an earlier version left one, so
+/// that it sees the same connection.
+fn save_settings(config: &SyncConfig, files: &SyncFiles, vault: &Path) -> Result<(), String> {
+    for other in crate::paths::state_file_names(&files.config, vault) {
+        if other != files.config && other.is_file() {
+            config.save(&other)?;
+        }
+    }
     config.save(&files.config)
 }
 
-fn forget_sync_state(files: &SyncFiles) {
-    // The state database is only a cache of "what was synced"; the notes are not in it.
-    let _ = std::fs::remove_file(&files.database);
+fn forget_sync_state(files: &SyncFiles, vault: &Path) {
+    // The state database is only a cache of "what was synced"; the notes are not in it. Both
+    // names go: a database left under the old one would come back at the next opening.
+    for database in crate::paths::state_file_names(&files.database, vault) {
+        let _ = std::fs::remove_file(database);
+    }
 }
 
 /// K and the token of a connected vault, from the credential store.

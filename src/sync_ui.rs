@@ -12,6 +12,15 @@ use rustidian::sync::{
     status::{Phase, SyncStatus, Tone},
 };
 
+/// `root` plus a vault path written with `/`, one folder at a time (`\\?\` roots on Windows do
+/// not read `/` as a separator).
+fn in_vault(root: &Path, path: &str) -> PathBuf {
+    path.split('/').fold(root.to_owned(), |mut joined, part| {
+        joined.push(part);
+        joined
+    })
+}
+
 #[derive(Default)]
 struct Form {
     server: String,
@@ -141,10 +150,18 @@ impl NotesApp {
                 self.historico_ui.sync_ate = Some(Instant::now() + Duration::from_secs(20));
             }
             if status.vault_changed != self.sync.reloaded {
-                // A cycle wrote to the vault: reload through the same path an outside edit
-                // takes. Tabs with unsaved text keep their buffer.
+                // A cycle changed files of the vault: re-read them through the same path an
+                // outside edit takes. Tabs with unsaved text keep their buffer. Without the
+                // watcher (or with too many files) the whole vault is indexed again.
                 self.sync.reloaded = status.vault_changed;
-                self.refresh_required = true;
+                match (runner.take_changes(), self.sync.root.as_deref()) {
+                    (Some(paths), Some(root)) if self.watcher.is_some() => {
+                        self.refresh_paths
+                            .extend(paths.iter().map(|path| in_vault(root, path)));
+                        self.conflict.check = true;
+                    }
+                    _ => self.refresh_required = true,
+                }
                 self.refresh_due = Some(Instant::now() + Duration::from_millis(150));
             }
             self.sync.status = status;

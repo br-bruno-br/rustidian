@@ -681,3 +681,57 @@ fn the_credential_store_is_a_trait_the_tests_replace() {
     store.delete("a").unwrap();
     assert_eq!(store.get("a").unwrap(), None);
 }
+
+/// A12: the runner names what its cycles changed, and re-reading only those paths leaves the
+/// index as a full one.
+#[test]
+fn a_cycle_names_what_it_changed_and_re_reading_only_that_equals_a_full_index() {
+    let server = Server::start();
+    let mut a = Device::new("desk", &server);
+    let mut b = Device::new("laptop", &server);
+    a.connect(&server, PHRASE).unwrap();
+    b.connect(&server, PHRASE).unwrap();
+    a.start(quick());
+    b.start(quick());
+    a.write("Notes/a.md", "alpha [[b]]");
+    a.write("b.md", "bee");
+    a.write("untouched.md", "[[b]]");
+    a.sync();
+    b.sync();
+    let _ = b.runner().take_changes();
+    let mut vault = Vault::open(b.root()).unwrap();
+    assert_eq!(vault.backlinks(Path::new("b.md")).len(), 2);
+
+    a.write("Notes/a.md", "beta #tag");
+    a.write("b.md", "bee [[Notes/a]]");
+    a.sync();
+    b.sync();
+    let changes = b.runner().take_changes().unwrap();
+    assert_eq!(changes, ["Notes/a.md", "b.md"]);
+    let changes: Vec<PathBuf> = changes.iter().map(PathBuf::from).collect();
+    assert_eq!(vault.refresh_changed(&changes), Some(changes.clone()));
+    let full = Vault::open(b.root()).unwrap();
+    let index = |vault: &Vault| {
+        vault
+            .notes
+            .iter()
+            .map(|note| {
+                let backlinks: Vec<_> = vault
+                    .backlinks(&note.path)
+                    .into_iter()
+                    .map(|source| source.path.clone())
+                    .collect();
+                (
+                    note.path.clone(),
+                    note.text.clone(),
+                    note.tags.clone(),
+                    backlinks,
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(index(&vault), index(&full));
+
+    b.sync();
+    assert_eq!(b.runner().take_changes(), Some(Vec::new()));
+}

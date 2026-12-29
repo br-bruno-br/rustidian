@@ -1483,11 +1483,19 @@ impl Vault {
                 sources.insert(from.to_owned(), text);
             }
         }
+        let needles: Vec<String> = names
+            .iter()
+            .map(|name| crate::unlinked::lower_same_len(name.trim()))
+            .filter(|name| !name.is_empty())
+            .collect();
         let mut mentions = Vec::new();
         for (from, text) in sources {
-            if from == path {
+            // Sem o nome no texto não há menção, e nada a analisar.
+            if from == path || !may_mention(text, &needles) {
                 continue;
             }
+            #[cfg(test)]
+            MENTION_PARSES.with(|count| count.set(count.get() + 1));
             let (references, definitions) = reference_parse(text);
             let links: Vec<_> = references
                 .into_iter()
@@ -1557,16 +1565,60 @@ impl Vault {
         targets
     }
 
-    pub fn backlinks(&self, path: &Path) -> Vec<&Note> {
-        let incoming = self.incoming.get_or_init(|| {
-            let mut incoming: HashMap<PathBuf, Vec<usize>> = HashMap::new();
-            for (index, note) in self.notes.iter().enumerate() {
-                for target in self.link_targets(&note.path, &note.text) {
+    /// Para cada nota, as notas (por índice, em ordem) que têm link para ela. Num cofre grande a
+    /// extração é repartida entre várias linhas: é o que a primeira consulta espera.
+    fn incoming_links(&self) -> HashMap<PathBuf, Vec<usize>> {
+        use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+        /// Notas que uma linha pega por vez.
+        const SHARE: usize = 32;
+        let threads = if self.notes.len() < PARALLEL_READS {
+            1
+        } else {
+            std::thread::available_parallelism().map_or(1, |count| count.get().min(8))
+        };
+        let next = AtomicUsize::new(0);
+        // Um mapa só: o destino repetido é solto logo, como na extração numa linha.
+        let shared = std::sync::Mutex::new(HashMap::<PathBuf, Vec<usize>>::new());
+        let work = || {
+            let mut found: Vec<(PathBuf, usize)> = Vec::new();
+            loop {
+                let start = next.fetch_add(SHARE, Relaxed);
+                if start >= self.notes.len() {
+                    return;
+                }
+                let end = self.notes.len().min(start + SHARE);
+                for (index, note) in (start..end).zip(&self.notes[start..end]) {
+                    for target in self.link_targets(&note.path, &note.text) {
+                        found.push((target, index));
+                    }
+                }
+                let mut incoming = shared
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                for (target, index) in found.drain(..) {
                     incoming.entry(target).or_default().push(index);
                 }
             }
-            incoming
+        };
+        std::thread::scope(|scope| {
+            for _ in 1..threads {
+                scope.spawn(work);
+            }
+            work();
         });
+        let mut incoming = shared
+            .into_inner()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if threads > 1 {
+            for sources in incoming.values_mut() {
+                sources.sort_unstable();
+            }
+        }
+        incoming
+    }
+
+    pub fn backlinks(&self, path: &Path) -> Vec<&Note> {
+        let incoming = self.incoming.get_or_init(|| self.incoming_links());
         incoming
             .get(path)
             .into_iter()
@@ -1574,6 +1626,23 @@ impl Vault {
             .map(|&index| &self.notes[index])
             .collect()
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Notes `unlinked_mentions` parsed on this thread (a cost counter).
+    static MENTION_PARSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Whether `unlinked::spans` can find anything in `text`: every hit is one of `needles` (already
+/// lowered by `lower_same_len`) inside a line of `text` lowered the same way, char by char.
+fn may_mention(text: &str, needles: &[String]) -> bool {
+    let lower = if text.is_ascii() {
+        text.to_ascii_lowercase()
+    } else {
+        crate::unlinked::lower_same_len(text)
+    };
+    needles.iter().any(|needle| lower.contains(needle.as_str()))
 }
 
 /// The rules a link finds a note by, over any index of notes: `Vault::resolve` asks the one on
@@ -1963,7 +2032,7 @@ fn reference_spans(text: &str) -> Vec<(std::ops::Range<usize>, String)> {
 
 /// A Markdown link or image is written inline (`](`), by a label that some `[label]:` defines, or
 /// between `<` and `>`.
-fn may_hold_markdown_links(text: &str) -> bool {
+pub(crate) fn may_hold_markdown_links(text: &str) -> bool {
     text.contains("](") || text.contains("]:") || text.contains('<')
 }
 
@@ -1971,7 +2040,7 @@ fn may_hold_markdown_links(text: &str) -> bool {
 /// the ranges of the `[label]: destination` definitions that Markdown links by label use.
 fn reference_parse(text: &str) -> (Vec<Reference>, Vec<std::ops::Range<usize>>) {
     use pulldown_cmark::{Event, Options, Parser, Tag};
-    let maths = crate::math::spans(text);
+    let maths = math_spans(text);
     let mut links: Vec<Reference> = wiki_spans_outside(text, &maths)
         .into_iter()
         .map(|(range, target)| Reference {
@@ -2041,7 +2110,16 @@ fn is_external_target(target: &str) -> bool {
 }
 
 pub fn wiki_spans(text: &str) -> Vec<(std::ops::Range<usize>, String)> {
-    wiki_spans_outside(text, &crate::math::spans(text))
+    wiki_spans_outside(text, &math_spans(text))
+}
+
+/// `math::spans` sem o parse quando não pode haver fórmula: toda fórmula se escreve com `$`.
+fn math_spans(text: &str) -> Vec<crate::math::Span> {
+    if text.contains('$') {
+        crate::math::spans(text)
+    } else {
+        Vec::new()
+    }
 }
 
 /// `wiki_spans` for a caller that already parsed `text`'s math.
@@ -2378,5 +2456,211 @@ mod temporario_tests {
             "{nome}"
         );
         assert!(nota_sync::caminhos::eh_ignorado(nome), "{nome}");
+    }
+}
+
+#[cfg(test)]
+mod backlink_tests {
+    use super::*;
+
+    /// Equivalência do atalho: texto sem `$` não tem fórmula.
+    #[test]
+    fn sem_cifrao_nao_ha_formula() {
+        const PIECES: [&str; 20] = [
+            "\\(", "\\)", "\\[", "\\]", "&dollar;", "&#36;", "`", "```", "\n", "\n\n", " ", "x",
+            "^", "_", "{", "}", "<math>", "\\", "[[", "]]",
+        ];
+        let mut rng = fastrand::Rng::with_seed(36);
+        for _ in 0..50_000 {
+            let text: String = (0..rng.usize(..12))
+                .map(|_| PIECES[rng.usize(..PIECES.len())])
+                .collect();
+            assert!(!text.contains('$'));
+            assert!(crate::math::spans(&text).is_empty(), "{text:?}");
+        }
+    }
+
+    /// Equivalência: num cofre grande (várias linhas), os backlinks são os da conta de antes,
+    /// uma nota por vez, na ordem das notas.
+    #[test]
+    fn backlinks_repartidos_sao_os_mesmos_que_um_a_um() {
+        let folder = tempfile::tempdir().unwrap();
+        let count = PARALLEL_READS * 3;
+        fs::create_dir(folder.path().join("p")).unwrap();
+        let mut rng = fastrand::Rng::with_seed(4);
+        let name = |i: usize| {
+            if i.is_multiple_of(3) {
+                format!("p/Nota {i:04}")
+            } else {
+                format!("Nota {i:04}")
+            }
+        };
+        for i in 0..count {
+            let mut text = String::from("# t\n\n");
+            for _ in 0..rng.usize(..10) {
+                let other = name(rng.usize(..count));
+                let encoded = other.replace(' ', "%20");
+                text.push_str(&match rng.usize(..8) {
+                    0 => format!("[[{other}]] "),
+                    1 => format!("[[{other}|x]] e [x]({encoded}.md)\n"),
+                    2 => format!("`[[{other}]]` "),
+                    3 => format!("$[[{other}]]$ "),
+                    4 => format!("R$ 5 [[{other}]] "),
+                    5 => format!("![i]({encoded}.md)\n"),
+                    6 => format!("\n[r]: {encoded}.md\n\n[a][r]\n"),
+                    _ => format!("\n```\n[[{other}]]\n```\n"),
+                });
+            }
+            fs::write(folder.path().join(format!("{}.md", name(i))), text).unwrap();
+        }
+        let vault = Vault::open_with_photo(folder.path(), IndexPhoto::Off).unwrap();
+        assert_eq!(vault.notes.len(), count);
+        let mut expected: HashMap<PathBuf, Vec<PathBuf>> = HashMap::new();
+        for note in &vault.notes {
+            for target in vault.link_targets(&note.path, &note.text) {
+                expected.entry(target).or_default().push(note.path.clone());
+            }
+        }
+        assert!(expected.len() > count / 2);
+        for note in &vault.notes {
+            let found: Vec<PathBuf> = vault
+                .backlinks(&note.path)
+                .into_iter()
+                .map(|source| source.path.clone())
+                .collect();
+            assert_eq!(
+                found,
+                expected.remove(&note.path).unwrap_or_default(),
+                "{}",
+                note.path.display()
+            );
+        }
+    }
+}
+
+/// A14: o pré-filtro das menções sem link não muda o resultado.
+#[cfg(test)]
+mod mention_tests {
+    use super::*;
+
+    #[test]
+    fn um_texto_que_o_filtro_pula_nao_tem_mencao() {
+        const PIECES: [&str; 24] = [
+            "João",
+            "joão",
+            "JOÃO",
+            "jo",
+            "ão",
+            "İ",
+            "i",
+            "Σ",
+            "σ",
+            "ς",
+            "K",
+            "\u{212A}",
+            " ",
+            "_",
+            "\n",
+            "\r\n",
+            "`",
+            "[[",
+            "]]",
+            "$",
+            "---\n",
+            "Loja Replay",
+            "a",
+            "é",
+        ];
+        let mut rng = fastrand::Rng::with_seed(14);
+        let mut skipped = 0;
+        for _ in 0..100_000 {
+            let mut pick = |most: usize| -> String {
+                (0..rng.usize(1..most))
+                    .map(|_| PIECES[rng.usize(..PIECES.len())])
+                    .collect()
+            };
+            let (name, text) = (pick(3), pick(12));
+            let needles = [crate::unlinked::lower_same_len(name.trim())];
+            if needles[0].is_empty() || !may_mention(&text, &needles) {
+                skipped += 1;
+                let found = crate::unlinked::spans(&text, std::slice::from_ref(&name), &[]);
+                assert!(found.is_empty(), "{name:?} {text:?}");
+            }
+        }
+        assert!(skipped > 10_000, "{skipped}");
+    }
+
+    #[test]
+    fn mencoes_iguais_as_de_analisar_todas_as_notas() {
+        let folder = tempfile::tempdir().unwrap();
+        let notes = [
+            (
+                "João Silva.md",
+                "---\naliases: [Zé, Σοφία]\n---\nEu, João Silva.\n",
+            ),
+            ("a.md", "Falei com JOÃO SILVA e com o zé ontem.\n"),
+            (
+                "b.md",
+                "[[João Silva]] e [João Silva](Jo%C3%A3o%20Silva.md)\n",
+            ),
+            ("c.md", "`João Silva`\n```\nzé\n```\n$Zé$\n"),
+            ("d.md", "ΣΟΦΊΑ? σοφία, Σοφία.\r\nzézinho\n"),
+            ("e.md", "nada aqui\n"),
+            ("f.md", "João\nSilva\n"),
+            ("g.md", "[r]: <João Silva.md>\n\n[zé][r] e joão silva\n"),
+        ];
+        for (name, text) in notes {
+            fs::write(folder.path().join(name), text).unwrap();
+        }
+        let vault = Vault::open(folder.path()).unwrap();
+        let path = Path::new("João Silva.md");
+        let draft = "um rascunho com Zé\n";
+        let open = [(Path::new("e.md"), draft)];
+        let tuple = |m: &LinkedMention| {
+            (
+                m.path.clone(),
+                m.range.clone(),
+                m.line,
+                m.before.clone(),
+                m.link.clone(),
+                m.after.clone(),
+            )
+        };
+        let mut names = vec![file_title(path)];
+        names.extend(vault.note(path).unwrap().aliases.clone());
+        let mut expected = Vec::new();
+        let mut sources: Vec<(&Path, &str)> = vault
+            .notes
+            .iter()
+            .map(|note| (note.path.as_path(), note.text.as_str()))
+            .collect();
+        sources.sort();
+        for (from, mut text) in sources {
+            if from == path {
+                continue;
+            }
+            if from == open[0].0 {
+                text = draft;
+            }
+            let (references, definitions) = reference_parse(text);
+            let links: Vec<_> = references
+                .into_iter()
+                .map(|link| link.range)
+                .chain(definitions)
+                .collect();
+            for range in crate::unlinked::spans(text, &names, &links) {
+                expected.push(tuple(&LinkedMention::at(from, text, range)));
+            }
+        }
+        assert!(expected.len() >= 6, "{expected:?}");
+        MENTION_PARSES.with(|count| count.set(0));
+        let found: Vec<_> = vault
+            .unlinked_mentions(path, &open)
+            .iter()
+            .map(tuple)
+            .collect();
+        assert_eq!(found, expected);
+        // `f.md` tem o nome partido em duas linhas: só ele e os sem nome ficam sem análise.
+        assert_eq!(MENTION_PARSES.with(std::cell::Cell::get), 6);
     }
 }

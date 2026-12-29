@@ -12,6 +12,7 @@
 
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use redb::{
     Database, ReadOnlyDatabase, ReadableDatabase, ReadableTable, ReadableTableMetadata,
@@ -88,6 +89,10 @@ pub enum Intencao {
         /// Versão remota que a lápide incorpora (`None`: não veio do servidor).
         rv: Option<u64>,
         esperado: Hash,
+        /// A cópia de conflito deste arquivo não foi gravada: ele não vai para a lixeira.
+        /// (Só é escrito quando vale; uma versão antiga ignora o campo.)
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        sem_copia: bool,
     },
     GravarConflito {
         caminho: String,
@@ -106,6 +111,8 @@ pub enum Intencao {
 
 pub struct Estado {
     db: Database,
+    /// Quantas transações de log já foram gravadas (contador de custo, para os testes).
+    commits_de_log: AtomicU64,
 }
 
 fn est(e: impl std::fmt::Display) -> ErroSync {
@@ -154,7 +161,10 @@ impl Estado {
             w.open_table(LOG).map_err(est)?;
         }
         w.commit().map_err(est)?;
-        Ok(Self { db })
+        Ok(Self {
+            db,
+            commits_de_log: AtomicU64::new(0),
+        })
     }
 
     /// Lê a marca `formato` sem escrever. Sem tabela `meta` ou sem a chave: formato 1.
@@ -351,20 +361,67 @@ impl Estado {
         w.commit().map_err(est)
     }
 
-    /// Registra uma recusa (sem conteúdo de nota). Guarda só as últimas `LOG_MAXIMO`.
-    pub fn registrar(&self, linha: &str) -> Result<(), ErroSync> {
+    /// Termina uma `GravarConflito` que falhou e, na mesma transação, marca no diário as
+    /// `ApagarLocal` pendentes do mesmo caminho: nem depois de uma queda o arquivo sai do lugar.
+    pub fn concluir_sem_copia(&self, chave: u64, caminho: &str) -> Result<(), ErroSync> {
         let w = self.db.begin_write().map_err(est)?;
         {
-            let mut m = w.open_table(META).map_err(est)?;
-            let prox = m.get(META_LOG_PROX).map_err(est)?.map_or(0, |v| v.value());
-            m.insert(META_LOG_PROX, prox + 1).map_err(est)?;
-            let mut l = w.open_table(LOG).map_err(est)?;
-            l.insert(prox, linha).map_err(est)?;
-            if prox >= LOG_MAXIMO {
-                l.remove(prox - LOG_MAXIMO).map_err(est)?;
+            let mut d = w.open_table(DIARIO).map_err(est)?;
+            d.remove(chave).map_err(est)?;
+            let mut marcadas = Vec::new();
+            for linha in d.iter().map_err(est)? {
+                let (k, v) = linha.map_err(est)?;
+                let mut intencao: Intencao = ler_json(v.value())?;
+                if let Intencao::ApagarLocal {
+                    caminho: c,
+                    sem_copia,
+                    ..
+                } = &mut intencao
+                    && c == caminho
+                {
+                    *sem_copia = true;
+                    marcadas.push((k.value(), intencao));
+                }
+            }
+            for (k, intencao) in marcadas {
+                d.insert(k, json(&intencao)?.as_slice()).map_err(est)?;
             }
         }
         w.commit().map_err(est)
+    }
+
+    /// Registra uma recusa (sem conteúdo de nota). Guarda só as últimas `LOG_MAXIMO`.
+    pub fn registrar(&self, linha: &str) -> Result<(), ErroSync> {
+        self.registrar_varias(&[linha])
+    }
+
+    /// `registrar` de várias linhas numa transação só (um `fsync`, não um por linha).
+    pub fn registrar_varias(&self, linhas: &[&str]) -> Result<(), ErroSync> {
+        if linhas.is_empty() {
+            return Ok(());
+        }
+        let w = self.db.begin_write().map_err(est)?;
+        {
+            let mut m = w.open_table(META).map_err(est)?;
+            let mut prox = m.get(META_LOG_PROX).map_err(est)?.map_or(0, |v| v.value());
+            let mut l = w.open_table(LOG).map_err(est)?;
+            for linha in linhas {
+                l.insert(prox, *linha).map_err(est)?;
+                if prox >= LOG_MAXIMO {
+                    l.remove(prox - LOG_MAXIMO).map_err(est)?;
+                }
+                prox += 1;
+            }
+            m.insert(META_LOG_PROX, prox).map_err(est)?;
+        }
+        w.commit().map_err(est)?;
+        self.commits_de_log.fetch_add(1, Ordering::Relaxed);
+        Ok(())
+    }
+
+    #[doc(hidden)]
+    pub fn commits_de_log(&self) -> u64 {
+        self.commits_de_log.load(Ordering::Relaxed)
     }
 
     pub fn log(&self) -> Result<Vec<String>, ErroSync> {
@@ -528,6 +585,26 @@ mod testes {
         let p = d.path().join("s.redb");
         marcar_formato(&p, FORMATO_ESTADO);
         assert!(Estado::abrir(&p).is_ok());
+    }
+
+    /// A13, equivalência: várias linhas de uma vez deixam o log como uma a uma, também na
+    /// volta do limite.
+    #[test]
+    fn registrar_varias_e_o_mesmo_que_uma_a_uma() {
+        let d = tempfile::tempdir().unwrap();
+        let uma = Estado::abrir(&d.path().join("uma.redb")).unwrap();
+        let juntas = Estado::abrir(&d.path().join("juntas.redb")).unwrap();
+        let linhas: Vec<String> = (0..LOG_MAXIMO + 37).map(|n| format!("l{n}")).collect();
+        for l in &linhas {
+            uma.registrar(l).unwrap();
+        }
+        let refs: Vec<&str> = linhas.iter().map(String::as_str).collect();
+        for parte in refs.chunks(91) {
+            juntas.registrar_varias(parte).unwrap();
+        }
+        juntas.registrar_varias(&[]).unwrap();
+        assert_eq!(uma.log().unwrap(), juntas.log().unwrap());
+        assert_eq!(juntas.commits_de_log(), refs.chunks(91).count() as u64);
     }
 
     #[test]

@@ -18,7 +18,7 @@
 //! - todo caminho que sai de `decifrar` passa de novo por `caminho_valido` e o id tem de bater;
 //! - nenhum componente do caminho pode ser symlink.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 
 use chrono::NaiveDateTime;
@@ -47,6 +47,8 @@ enum Recusa {
     Temporario(String),
     /// Adulterado, caminho perigoso, id que não bate etc.: recusa permanente deste blob.
     Outra(String),
+    /// O servidor não tem o blob agora; pode voltar a ter (backup restaurado).
+    Ausente(String),
 }
 
 impl Recusa {
@@ -54,7 +56,7 @@ impl Recusa {
         match self {
             Recusa::MaisNova(f) => format!("blob gravado por uma versão mais nova (formato {f})"),
             Recusa::Temporario(c) => format!("{c}: temporário, não é baixado"),
-            Recusa::Outra(m) => m,
+            Recusa::Outra(m) | Recusa::Ausente(m) => m,
         }
     }
 }
@@ -93,6 +95,9 @@ pub struct Relatorio {
     pub lapides: usize,
     /// O que foi recusado ou deixado para depois, e por quê (sem conteúdo de nota).
     pub recusados: Vec<String>,
+    /// Caminhos (relativos ao cofre, com `/`, como estão no disco) que o ciclo gravou, copiou
+    /// ou levou para a lixeira.
+    pub alterados: Vec<String>,
 }
 
 /// Função chamada logo antes de cada efeito (número da execução, intenção). Só para testes.
@@ -121,6 +126,17 @@ pub struct Sincronizador<R: Remoto> {
     /// blob, formato). Só na memória: evita baixar o mesmo blob a cada ciclo, e some quando
     /// o programa é atualizado e reiniciado.
     mais_novas: HashMap<String, (String, u8)>,
+    /// Blobs recusados de vez (não abrem, caminho perigoso, id que não bate): id → (hash do
+    /// blob, motivo). Só na memória, como `mais_novas`: o mesmo blob não é baixado de novo.
+    recusas_permanentes: HashMap<String, (String, String)>,
+    /// O hash de cada arquivo na última varredura: sem mudança, não é relido.
+    lembrados: cofre::Lembrados,
+    /// Recusas deste ciclo que vão para o log, numa transação só no fim dele.
+    a_anotar: Vec<String>,
+    /// As do ciclo anterior: já estão no log e não são gravadas de novo.
+    anotadas: HashSet<String>,
+    /// Itens que este programa não entende e que já foram para o log.
+    nao_entendidos: HashSet<String>,
 }
 
 fn io(e: std::io::Error) -> ErroSync {
@@ -153,6 +169,11 @@ impl<R: Remoto> Sincronizador<R> {
             queda: None,
             gancho_efeito: None,
             mais_novas: HashMap::new(),
+            recusas_permanentes: HashMap::new(),
+            lembrados: cofre::Lembrados::default(),
+            a_anotar: Vec::new(),
+            anotadas: HashSet::new(),
+            nao_entendidos: HashSet::new(),
         })
     }
 
@@ -165,6 +186,17 @@ impl<R: Remoto> Sincronizador<R> {
     /// Libera a guarda contra exclusão em massa (use só quando o usuário apagou de propósito).
     pub fn permitir_exclusao_em_massa(&mut self, permitir: bool) {
         self.permitir_massa = permitir;
+    }
+
+    /// O próximo ciclo relê e refaz o hash de todos os arquivos ("Sincronizar agora").
+    pub fn conferir_tudo(&mut self) {
+        self.lembrados.esquecer();
+    }
+
+    /// Quantos arquivos a última varredura leu.
+    #[doc(hidden)]
+    pub fn arquivos_lidos(&self) -> usize {
+        self.lembrados.lidos()
     }
 
     pub fn remoto(&mut self) -> &mut R {
@@ -211,8 +243,26 @@ impl<R: Remoto> Sincronizador<R> {
     }
 
     fn recusar(&mut self, motivo: String) {
-        let _ = self.estado.registrar(&motivo);
+        self.a_anotar.push(motivo.clone());
         self.rel.recusados.push(motivo);
+    }
+
+    /// Grava no log, numa transação, as recusas que não vieram já no ciclo anterior. Um ciclo
+    /// interrompido (`completo` falso) não diz que o que ele não chegou a ver deixou de valer.
+    fn anotar_recusas(&mut self, completo: bool) {
+        let linhas = std::mem::take(&mut self.a_anotar);
+        let novas: Vec<&str> = linhas
+            .iter()
+            .filter(|l| !self.anotadas.contains(*l))
+            .map(String::as_str)
+            .collect();
+        if self.estado.registrar_varias(&novas).is_err() {
+            return;
+        }
+        if completo {
+            self.anotadas.clear();
+        }
+        self.anotadas.extend(linhas);
     }
 
     /// Um ciclo completo. Em caso de erro de rede ou de estado, o que já foi feito está
@@ -221,11 +271,19 @@ impl<R: Remoto> Sincronizador<R> {
         self.agora = (self.relogio)();
         self.rel = Relatorio::default();
         self.cache.clear();
+        self.a_anotar.clear();
 
+        let fim = self.passos_do_ciclo();
+        self.anotar_recusas(fim.is_ok());
+        fim.map(|()| std::mem::take(&mut self.rel))
+    }
+
+    fn passos_do_ciclo(&mut self) -> Result<(), ErroSync> {
         self.executar_diario()?;
         self.puxar()?;
 
-        let varredura = cofre::varrer(&self.opcoes.cofre).map_err(io)?;
+        let varredura =
+            cofre::varrer_com_memoria(&self.opcoes.cofre, &mut self.lembrados).map_err(io)?;
         for r in &varredura.recusados {
             self.recusar(r.clone());
         }
@@ -294,9 +352,15 @@ impl<R: Remoto> Sincronizador<R> {
                 .get(&item.id)
                 .filter(|(hash, _)| *hash == hash_blob)
                 .map(|(_, formato)| *formato);
-            let lido = match ja_sabida {
-                Some(formato) => Err(Recusa::MaisNova(formato)),
-                None => self.conteudo_remoto(&item.id, &hash_blob)?,
+            let ja_recusada = self
+                .recusas_permanentes
+                .get(&item.id)
+                .filter(|(hash, _)| *hash == hash_blob)
+                .map(|(_, motivo)| motivo.clone());
+            let lido = match (ja_sabida, ja_recusada) {
+                (Some(formato), _) => Err(Recusa::MaisNova(formato)),
+                (None, Some(motivo)) => Err(Recusa::Outra(motivo)),
+                (None, None) => self.conteudo_remoto(&item.id, &hash_blob)?,
             };
             match lido {
                 // Dentro de uma pasta que não deu para ler: fica pendente.
@@ -342,7 +406,12 @@ impl<R: Remoto> Sincronizador<R> {
                     };
                     self.estado.gravar_base(&entrada, None)?;
                 }
-                Err(Recusa::Outra(motivo)) => self.recusar(motivo),
+                Err(Recusa::Outra(motivo)) => {
+                    self.recusas_permanentes
+                        .insert(item.id.clone(), (hash_blob, motivo.clone()));
+                    self.recusar(motivo);
+                }
+                Err(Recusa::Ausente(motivo)) => self.recusar(motivo),
             }
         }
 
@@ -466,6 +535,7 @@ impl<R: Remoto> Sincronizador<R> {
                             .filter(|m| m.apagado)
                             .map(|m| m.versao),
                         esperado: l.hash,
+                        sem_copia: false,
                     });
                 }
                 Acao::GravarConflito {
@@ -499,8 +569,7 @@ impl<R: Remoto> Sincronizador<R> {
         }
 
         self.estado.gravar_plano(&plano)?;
-        self.executar_diario()?;
-        Ok(std::mem::take(&mut self.rel))
+        self.executar_diario()
     }
 
     /// Recebe as mudanças do servidor para a caixa de entrada.
@@ -523,9 +592,14 @@ impl<R: Remoto> Sincronizador<R> {
                 } else {
                     teto = teto.min(i.seq.saturating_sub(1));
                     let curto: String = i.id.chars().take(8).collect();
-                    self.recusar(format!(
+                    let motivo = format!(
                         "item {curto} do servidor veio num formato que este Rustidian não entende; atualize o Rustidian (fica para depois)"
-                    ));
+                    );
+                    // No log, uma vez por item; no relatório enquanto ele estiver pendente.
+                    if self.nao_entendidos.insert(i.id) {
+                        self.a_anotar.push(motivo.clone());
+                    }
+                    self.rel.recusados.push(motivo);
                 }
             }
             self.estado.guardar_remoto(&itens, m.seq.min(teto))?;
@@ -549,7 +623,7 @@ impl<R: Remoto> Sincronizador<R> {
             // O índice cita um blob que o servidor não tem (backup antigo, disco trocado):
             // recusa só este item, o resto do cofre continua sincronizando.
             Err(crate::remoto::ErroRemoto::NaoEncontrado) => {
-                return Ok(Err(Recusa::Outra(format!(
+                return Ok(Err(Recusa::Ausente(format!(
                     "blob do item {curto} ausente no servidor"
                 ))));
             }
@@ -629,22 +703,26 @@ impl<R: Remoto> Sincronizador<R> {
                 g(n, &intencao);
             }
             let resultado = match &intencao {
-                Intencao::ApagarLocal { caminho, .. } if sem_copia.contains(caminho) => {
-                    Err(ErroSync::Io(format!(
-                        "{caminho}: sem a cópia de conflito, não vai para a lixeira"
-                    )))
-                }
+                Intencao::ApagarLocal {
+                    caminho,
+                    sem_copia: marcada,
+                    ..
+                } if *marcada || sem_copia.contains(caminho) => Err(ErroSync::Io(format!(
+                    "{caminho}: sem a cópia de conflito, não vai para a lixeira"
+                ))),
                 _ => self.executar(chave, &intencao),
             };
             match resultado {
                 Ok(()) => {}
                 Err(ErroSync::Io(m)) => {
-                    if let Intencao::GravarConflito { caminho, .. } = &intencao {
-                        sem_copia.insert(caminho.clone());
-                    }
                     // Falha de disco: não trava os outros nem repete para sempre.
                     self.recusar(format!("falha de disco: {m}"));
-                    self.estado.concluir(chave, None, None)?;
+                    if let Intencao::GravarConflito { caminho, .. } = &intencao {
+                        sem_copia.insert(caminho.clone());
+                        self.estado.concluir_sem_copia(chave, caminho)?;
+                    } else {
+                        self.estado.concluir(chave, None, None)?;
+                    }
                 }
                 Err(e) => return Err(e),
             }
@@ -659,8 +737,14 @@ impl<R: Remoto> Sincronizador<R> {
         cofre::achar_real(&self.opcoes.cofre, caminho)
     }
 
-    fn ler_local(&self, caminho: &str) -> Result<Option<Vec<u8>>, ErroSync> {
-        cofre::ler(&self.opcoes.cofre, &self.real(caminho)).map_err(io)
+    /// Lê um arquivo para um efeito. O disco manda: um hash lembrado que já não bate é esquecido.
+    fn ler_local(&mut self, caminho: &str) -> Result<Option<Vec<u8>>, ErroSync> {
+        let real = self.real(caminho);
+        let lido = cofre::ler(&self.opcoes.cofre, &real).map_err(io)?;
+        if let Some(bytes) = &lido {
+            self.lembrados.conferir(&real, bytes);
+        }
+        Ok(lido)
     }
 
     fn executar(&mut self, chave: u64, intencao: &Intencao) -> Result<(), ErroSync> {
@@ -687,6 +771,7 @@ impl<R: Remoto> Sincronizador<R> {
                 caminho,
                 rv,
                 esperado,
+                sem_copia: _,
             } => self.exec_apagar(chave, id, caminho, rv, esperado),
             Intencao::GravarConflito {
                 caminho,
@@ -898,6 +983,7 @@ impl<R: Remoto> Sincronizador<R> {
         }
         let alvo = self.real(&caminho);
         cofre::escrever_atomico(&self.opcoes.cofre, &alvo, &bytes).map_err(io)?;
+        self.rel.alterados.push(alvo);
         self.rel.baixados += 1;
         self.concluir(chave, Some(&entrada), None)
     }
@@ -920,7 +1006,8 @@ impl<R: Remoto> Sincronizador<R> {
                 return self.concluir(chave, None, None);
             }
         };
-        cofre::gravar_unico(&self.opcoes.cofre, &nome, &bytes).map_err(io)?;
+        let gravado = cofre::gravar_unico(&self.opcoes.cofre, &nome, &bytes).map_err(io)?;
+        self.rel.alterados.push(gravado);
         self.rel.conflitos += 1;
         // O id fica registrado sem conteúdo sob este caminho: o arquivo, com outro nome,
         // entra no próximo ciclo como arquivo novo e vai para o servidor com id próprio.
@@ -959,6 +1046,7 @@ impl<R: Remoto> Sincronizador<R> {
         let real = self.real(&caminho);
         cofre::mover_para_lixeira(&self.opcoes.cofre, &real, &self.carimbo_lixeira())
             .map_err(io)?;
+        self.rel.alterados.push(real);
         self.rel.apagados_local += 1;
         self.concluir(chave, entrada.as_ref(), None)
     }
@@ -974,11 +1062,12 @@ impl<R: Remoto> Sincronizador<R> {
 
     /// Grava `bytes`, o que está em `caminho`, como a cópia de conflito `nome`.
     fn gravar_conflito(&mut self, caminho: &str, nome: &str, bytes: &[u8]) -> Result<(), ErroSync> {
-        cofre::gravar_unico(&self.opcoes.cofre, nome, bytes).map_err(|e| {
+        let gravado = cofre::gravar_unico(&self.opcoes.cofre, nome, bytes).map_err(|e| {
             ErroSync::Io(format!(
                 "{caminho}: a cópia de conflito não foi gravada, o arquivo fica como está ({e})"
             ))
         })?;
+        self.rel.alterados.push(gravado);
         self.rel.conflitos += 1;
         Ok(())
     }
