@@ -3,13 +3,17 @@
 
 mod comum;
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use comum::{Mundo, clone_chave};
 use nota_cripto::ChaveCofre;
-use nota_sync::ErroSync;
-use nota_sync::Remoto;
+use nota_sync::estado::Intencao;
 use nota_sync::memoria::{Chamada, Falha, Quando};
+use nota_sync::motor::EntradaBase;
+use nota_sync::protocolo::{Conflito409, Mudancas};
+use nota_sync::remoto::{EnvioChave, ErroRemoto};
+use nota_sync::{ErroSync, Opcoes, Remoto, RemotoMemoria, Sincronizador, cofre};
 
 fn estabilizar(aps: &mut [&mut comum::Aparelho]) {
     for _ in 0..20 {
@@ -386,7 +390,6 @@ fn symlink_no_cofre_nao_e_seguido_nem_escrito() {
 
 #[test]
 fn apagar_nao_leva_para_a_lixeira_o_arquivo_editado_depois_da_varredura() {
-    use nota_sync::estado::Intencao;
     let m = Mundo::novo();
     let mut a = m.aparelho("pc");
     let mut b = m.aparelho("celular");
@@ -420,7 +423,6 @@ fn apagar_nao_leva_para_a_lixeira_o_arquivo_editado_depois_da_varredura() {
 
 #[test]
 fn enviar_manda_o_que_esta_no_disco_na_hora_do_envio() {
-    use nota_sync::estado::Intencao;
     let m = Mundo::novo();
     let mut a = m.aparelho("pc");
     let mut b = m.aparelho("celular");
@@ -439,4 +441,265 @@ fn enviar_manda_o_que_esta_no_disco_na_hora_do_envio() {
         Some("segunda, escrita depois da varredura")
     );
     assert!(a.conflitos().is_empty() && b.conflitos().is_empty());
+}
+
+/// Cria, na hora de gravar a cópia de conflito, uma pasta com o nome dela: a gravação falha.
+fn ocupar_o_nome_do_conflito(ap: &mut comum::Aparelho) {
+    let raiz = ap.cofre.path().to_path_buf();
+    ap.sinc.definir_gancho_efeito(Some(Box::new(move |_, i| {
+        if let Intencao::GravarConflito { nome, .. } = i {
+            std::fs::create_dir(raiz.join(nome)).unwrap();
+        }
+    })));
+}
+
+#[test]
+fn sem_a_copia_de_conflito_o_texto_local_nao_e_sobrescrito() {
+    let m = Mundo::novo();
+    let mut a = m.aparelho("pc");
+    let mut b = m.aparelho("celular");
+    a.escrever("n.md", "base");
+    estabilizar(&mut [&mut a, &mut b]);
+    a.escrever("n.md", "versao do pc");
+    b.escrever("n.md", "versao do celular");
+    a.ciclo().unwrap();
+    ocupar_o_nome_do_conflito(&mut b);
+    let r = b.ciclo().unwrap();
+    assert_eq!(b.ler("n.md").as_deref(), Some("versao do celular"), "{r:?}");
+    assert_eq!(r.baixados, 0);
+    assert!(!r.recusados.is_empty());
+    // Com o nome livre (a hora é outra) o ciclo seguinte resolve, sem perder nada.
+    b.sinc.definir_gancho_efeito(None);
+    estabilizar(&mut [&mut b, &mut a]);
+    assert_eq!(b.ler("n.md").as_deref(), Some("versao do pc"));
+    let conflitos = b.conflitos();
+    assert_eq!(conflitos.len(), 1, "{conflitos:?}");
+    assert_eq!(b.ler(&conflitos[0]).as_deref(), Some("versao do celular"));
+}
+
+#[cfg(unix)]
+#[test]
+fn sem_a_copia_de_conflito_a_outra_caixa_nao_vai_para_a_lixeira() {
+    let m = Mundo::novo();
+    let mut a = m.aparelho("pc");
+    a.escrever("X.md", "um");
+    a.escrever("x.md", "dois");
+    ocupar_o_nome_do_conflito(&mut a);
+    a.ciclo().unwrap();
+    assert_eq!(a.ler("x.md").as_deref(), Some("dois"));
+    assert!(a.lixeira().is_empty());
+}
+
+#[test]
+fn renomear_so_a_caixa_nao_vira_conflito() {
+    let m = Mundo::novo();
+    let mut a = m.aparelho("pc");
+    let mut b = m.aparelho("celular");
+    a.escrever("nota.md", "texto");
+    estabilizar(&mut [&mut a, &mut b]);
+    std::fs::rename(b.caminho("nota.md"), b.caminho("Nota.md")).unwrap();
+    estabilizar(&mut [&mut b, &mut a]);
+    for ap in [&a, &b] {
+        let nomes: Vec<String> = ap.vivos().into_keys().collect();
+        assert_eq!(nomes, ["Nota.md"], "{}", ap.nome);
+    }
+}
+
+/// O servidor ainda tem a nota, e o outro aparelho continua com ela.
+fn segue_viva(m: &Mundo, outro: &mut comum::Aparelho, rel: &str, texto: &str) {
+    let id = m.chave.id_de(rel).unwrap().0;
+    assert!(!m.central.item(&id).unwrap().apagado, "{rel} virou lápide");
+    outro.ciclo().unwrap();
+    assert_eq!(outro.ler(rel).as_deref(), Some(texto));
+}
+
+#[test]
+fn arquivo_que_passou_de_50_mib_nao_vira_exclusao() {
+    let m = Mundo::novo();
+    let mut a = m.aparelho("pc");
+    let mut b = m.aparelho("celular");
+    a.escrever("n.md", "base");
+    estabilizar(&mut [&mut a, &mut b]);
+    let tamanho = nota_cripto::TAMANHO_MAXIMO as u64 + 1;
+    std::fs::File::create(a.caminho("n.md"))
+        .unwrap()
+        .set_len(tamanho)
+        .unwrap();
+    let r = a.ciclo().unwrap();
+    assert_eq!(r.lapides, 0, "{r:?}");
+    assert!(r.recusados.iter().any(|x| x.contains("50 MiB")), "{r:?}");
+    segue_viva(&m, &mut b, "n.md", "base");
+    // Uma edição de fora não passa por cima do arquivo grande enquanto ele não é lido.
+    b.escrever("n.md", "editada no celular");
+    b.ciclo().unwrap();
+    a.ciclo().unwrap();
+    assert_eq!(std::fs::metadata(a.caminho("n.md")).unwrap().len(), tamanho);
+}
+
+#[cfg(unix)]
+#[test]
+fn arquivo_ou_pasta_que_viraram_atalho_nao_viram_exclusao() {
+    let m = Mundo::novo();
+    let mut a = m.aparelho("pc");
+    let mut b = m.aparelho("celular");
+    a.escrever("n.md", "um");
+    a.escrever("pasta/sub/p.md", "dois");
+    estabilizar(&mut [&mut a, &mut b]);
+    let fora = tempfile::tempdir().unwrap();
+    std::fs::rename(a.caminho("n.md"), fora.path().join("n.md")).unwrap();
+    std::os::unix::fs::symlink(fora.path().join("n.md"), a.caminho("n.md")).unwrap();
+    std::fs::rename(a.caminho("pasta"), fora.path().join("pasta")).unwrap();
+    std::os::unix::fs::symlink(fora.path().join("pasta"), a.caminho("pasta")).unwrap();
+    let r = a.ciclo().unwrap();
+    assert_eq!(r.lapides, 0, "{r:?}");
+    segue_viva(&m, &mut b, "n.md", "um");
+    segue_viva(&m, &mut b, "pasta/sub/p.md", "dois");
+}
+
+#[cfg(unix)]
+#[test]
+fn arquivo_ilegivel_nao_vira_exclusao() {
+    use std::os::unix::fs::PermissionsExt;
+    let m = Mundo::novo();
+    let mut a = m.aparelho("pc");
+    let mut b = m.aparelho("celular");
+    a.escrever("n.md", "um");
+    estabilizar(&mut [&mut a, &mut b]);
+    let alvo = a.caminho("n.md");
+    let modo = |m| std::fs::set_permissions(&alvo, std::fs::Permissions::from_mode(m));
+    modo(0o000).unwrap();
+    // Como root a permissão não vale nada: aí não há o que testar.
+    let vale = std::fs::read(&alvo).is_err();
+    let r = a.ciclo();
+    modo(0o644).unwrap();
+    if !vale {
+        return;
+    }
+    assert_eq!(r.unwrap().lapides, 0);
+    segue_viva(&m, &mut b, "n.md", "um");
+}
+
+/// Um servidor de uma versão futura: o item `id` vem com um hash de formato desconhecido.
+struct Futuro {
+    dentro: RemotoMemoria,
+    id: String,
+    ligado: Arc<AtomicBool>,
+}
+
+impl Remoto for Futuro {
+    fn baixar_chave(&mut self) -> Result<Option<Vec<u8>>, ErroRemoto> {
+        self.dentro.baixar_chave()
+    }
+    fn enviar_chave(&mut self, bytes: &[u8]) -> Result<EnvioChave, ErroRemoto> {
+        self.dentro.enviar_chave(bytes)
+    }
+    fn mudancas(&mut self, desde: u64) -> Result<Mudancas, ErroRemoto> {
+        let mut m = self.dentro.mudancas(desde)?;
+        if self.ligado.load(Ordering::SeqCst) {
+            for item in m.itens.iter_mut().filter(|i| i.id == self.id) {
+                item.hash_blob = Some("formato-novo:abc".into());
+            }
+        }
+        Ok(m)
+    }
+    fn baixar_blob(&mut self, hash: &str) -> Result<Vec<u8>, ErroRemoto> {
+        self.dentro.baixar_blob(hash)
+    }
+    fn enviar_blob(&mut self, bytes: &[u8]) -> Result<String, ErroRemoto> {
+        self.dentro.enviar_blob(bytes)
+    }
+    fn publicar(
+        &mut self,
+        id: &str,
+        versao_base: u64,
+        hash: &str,
+        apagado: bool,
+    ) -> Result<Result<u64, Conflito409>, ErroRemoto> {
+        self.dentro.publicar(id, versao_base, hash, apagado)
+    }
+}
+
+#[test]
+fn item_que_o_programa_nao_entende_nao_e_esquecido() {
+    let m = Mundo::novo();
+    let mut a = m.aparelho("pc");
+    a.escrever("n.md", "do futuro");
+    a.ciclo().unwrap();
+    a.escrever("m.md", "comum");
+    a.ciclo().unwrap();
+
+    let pasta = tempfile::tempdir().unwrap();
+    let estado = tempfile::tempdir().unwrap();
+    let ligado = Arc::new(AtomicBool::new(true));
+    let mut b = Sincronizador::novo(
+        Opcoes {
+            cofre: pasta.path().to_path_buf(),
+            estado: estado.path().join("sync.redb"),
+            aparelho: "celular".into(),
+        },
+        clone_chave(&m.chave),
+        Futuro {
+            dentro: m.central.outro_aparelho().com_pagina(1),
+            id: m.chave.id_de("n.md").unwrap().0,
+            ligado: ligado.clone(),
+        },
+    )
+    .unwrap();
+    let ler = |rel: &str| std::fs::read_to_string(pasta.path().join(rel)).ok();
+    let r = b.ciclo().unwrap();
+    assert!(!r.recusados.is_empty(), "{r:?}");
+    assert_eq!(ler("m.md").as_deref(), Some("comum"), "o resto continua");
+    assert!(ler("n.md").is_none());
+    // Atualizado o programa, o item é pedido de novo.
+    ligado.store(false, Ordering::SeqCst);
+    b.ciclo().unwrap();
+    assert_eq!(ler("n.md").as_deref(), Some("do futuro"));
+}
+
+/// Publica `rel` direto no servidor, como uma versão antiga faria com um temporário.
+fn publicar_como_antes(m: &Mundo, rel: &str, texto: &[u8]) -> String {
+    let id = m.chave.id_de(rel).unwrap().0;
+    let mut srv = m.central.outro_aparelho();
+    let blob = srv
+        .enviar_blob(&m.chave.cifrar(rel, texto).unwrap())
+        .unwrap();
+    srv.publicar(&id, 0, &blob, false).unwrap().unwrap();
+    id
+}
+
+#[test]
+fn temporarios_do_app_nao_sobem_nem_descem() {
+    let m = Mundo::novo();
+    let mut a = m.aparelho("pc");
+    a.escrever(".tmpAb12Cd", "meio salvo");
+    a.escrever("p/.rustidian-copy-Ab12Cd/nota.md", "copiando");
+    assert_eq!(a.ciclo().unwrap().enviados, 0);
+
+    // Um temporário que uma versão antiga publicou como nota não chega aqui, nem avisa.
+    publicar_como_antes(&m, ".tmpZz99Yy", b"resto");
+    let mut b = m.aparelho("celular");
+    for _ in 0..2 {
+        let r = b.ciclo().unwrap();
+        assert_eq!((r.acoes, r.recusados.len()), (0, 0), "{r:?}");
+        assert!(b.ler(".tmpZz99Yy").is_none());
+    }
+}
+
+#[test]
+fn temporario_que_ja_esta_na_base_e_no_disco_nao_vira_exclusao() {
+    let m = Mundo::novo();
+    let mut a = m.aparelho("pc");
+    a.escrever(".tmpAb12Cd", "resto de uma queda");
+    let id = publicar_como_antes(&m, ".tmpAb12Cd", b"resto de uma queda");
+    // A base como a versão antiga a deixou.
+    let entrada = EntradaBase {
+        id: id.clone(),
+        caminho: Some(".tmpAb12Cd".into()),
+        versao: 1,
+        hash: Some(cofre::hash_de(b"resto de uma queda")),
+    };
+    a.sinc.estado().gravar_base(&entrada, None).unwrap();
+    assert_eq!(a.ciclo().unwrap().lapides, 0);
+    assert!(!m.central.item(&id).unwrap().apagado);
+    assert_eq!(a.ler(".tmpAb12Cd").as_deref(), Some("resto de uma queda"));
 }

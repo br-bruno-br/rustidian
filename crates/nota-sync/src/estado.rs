@@ -231,6 +231,16 @@ impl Estado {
         Ok(m)
     }
 
+    /// Uma entrada da base, pelo id.
+    pub fn entrada(&self, id: &str) -> Result<Option<EntradaBase>, ErroSync> {
+        let r = self.db.begin_read().map_err(est)?;
+        let t = r.open_table(BASE).map_err(est)?;
+        match t.get(id).map_err(est)? {
+            Some(v) => Ok(Some(ler_json(v.value())?)),
+            None => Ok(None),
+        }
+    }
+
     pub fn remotos(&self) -> Result<BTreeMap<String, ItemRemoto>, ErroSync> {
         let r = self.db.begin_read().map_err(est)?;
         let t = r.open_table(REMOTO).map_err(est)?;
