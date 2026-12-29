@@ -6,7 +6,10 @@
 //!
 //! As regras são as do app de mesa (`src/editor.rs`: `set_block_kind`, `apply_slash`, `wrap`,
 //! `external_link`, `markdown_enter`, `markdown_indent`), para a mesma nota não mudar de forma
-//! conforme o aparelho. Onde o celular difere:
+//! conforme o aparelho.
+//!
+//! O Enter no app é o `ui/enter.js` (aplicado na hora, onde foi dado); o `enter` daqui é a
+//! referência dele nos testes. Onde o celular difere:
 //!
 //! - só com o cursor (sem seleção), transformar a linha deixa o **cursor** nela; a mesa
 //!   selecionaria a linha, e no celular a tecla seguinte a apagaria;
@@ -206,6 +209,7 @@ pub fn aplicar(texto: &str, selecao: Range<usize>, acao: Acao) -> Option<Mudanca
 
 /// Enter em item de lista, tarefa ou citação: continua a marca; em item vazio, sai da lista.
 /// `None` quando é um Enter comum (o campo faz o que sempre fez).
+#[cfg(test)]
 pub fn enter(texto: &str, selecao: Range<usize>) -> Option<Mudanca> {
     let (a, b) = bytes_da_selecao(texto, selecao)?;
     let (depois, nova) = continuar(texto, a, b)?;
@@ -719,14 +723,23 @@ fn bloco_na_linha(texto: &str, inicio: usize, fim: usize, bloco: Bloco) -> Optio
     let anterior_tem_texto = !anterior.trim().is_empty();
     let anterior_e_citacao = anterior.trim_start().starts_with('>');
     let nl = nova_linha_em(texto, fim);
+    // A linha de baixo com texto continuaria a citação ou o callout ("continuação preguiçosa").
+    let abaixo = texto[fim..]
+        .strip_prefix("\r\n")
+        .or_else(|| texto[fim..].strip_prefix('\n'))
+        .is_some_and(|d| !d.split('\n').next().unwrap_or("").trim().is_empty());
     let mut t = texto.to_string();
     let cursor = match bloco {
         Bloco::Texto => return None,
         Bloco::Titulo(_) | Bloco::Lista | Bloco::Numerada | Bloco::Tarefa | Bloco::Citacao => {
             let mut linha = linha_como(&format!("{recuo}x"), bloco, &mut 0);
             linha.pop();
+            let cursor = inicio + linha.len();
+            if bloco == Bloco::Citacao && abaixo {
+                linha.push_str(nl);
+            }
             t.replace_range(inicio..fim, &linha);
-            inicio + linha.len()
+            cursor
         }
         Bloco::Codigo | Bloco::Equacao => {
             let cerca = if bloco == Bloco::Codigo { "```" } else { "$$" };
@@ -761,9 +774,13 @@ fn bloco_na_linha(texto: &str, inicio: usize, fim: usize, bloco: Bloco) -> Optio
         }
         Bloco::Callout => {
             let antes = if anterior_e_citacao { nl } else { "" };
-            let pronto = format!("{antes}{recuo}> [!note]{nl}{recuo}> ");
+            let mut pronto = format!("{antes}{recuo}> [!note]{nl}{recuo}> ");
+            let cursor = inicio + pronto.len();
+            if abaixo {
+                pronto.push_str(nl);
+            }
             t.replace_range(inicio..fim, &pronto);
-            inicio + pronto.len()
+            cursor
         }
     };
     Some((t, cursor))
@@ -878,6 +895,7 @@ fn recuo(texto: &str, a: usize, b: usize, diminuir: bool) -> Option<Feito> {
 // ---------------------------------------------------------------- Enter
 
 /// O começo de uma linha de lista ou citação.
+#[cfg(test)]
 struct Comeco<'a> {
     recuo: &'a str,
     citacao: &'a str,
@@ -890,6 +908,7 @@ struct Comeco<'a> {
     fim: usize,
 }
 
+#[cfg(test)]
 fn comeco_de_item(linha: &str) -> Comeco<'_> {
     let branco = |c: &char| *c == ' ' || *c == '\t';
     let n = linha.len() - linha.trim_start_matches([' ', '\t']).len();
@@ -946,6 +965,7 @@ fn comeco_de_item(linha: &str) -> Comeco<'_> {
 }
 
 /// `markdown_enter` da mesa.
+#[cfg(test)]
 fn continuar(texto: &str, a: usize, b: usize) -> Option<Feito> {
     if texto[a..b].contains('\n') {
         return None;
@@ -1031,6 +1051,7 @@ fn continuar(texto: &str, a: usize, b: usize) -> Option<Feito> {
 
 /// Os itens abaixo que continuavam a sequência antiga andam um número. Linhas aninhadas e texto
 /// entre itens ficam; o primeiro item fora da sequência (ou menos recuado) encerra.
+#[cfg(test)]
 fn renumerar(cauda: &str, frente: &str, ponto: char, inserido_depois_de: u64) -> String {
     let mut esperado = inserido_depois_de.saturating_add(1);
     let mut na_cerca = false;
@@ -1321,7 +1342,7 @@ mod testes {
         );
         assert_eq!(
             faz("¦\r\nresto\r\n", Inserir(Bloco::Callout)),
-            "> [!note]\r\n> ¦\r\nresto\r\n"
+            "> [!note]\r\n> ¦\r\n\r\nresto\r\n"
         );
         let tabela = faz("a\r\n¦\r\nb", Inserir(Bloco::Tabela));
         assert_eq!(tabela.matches('\n').count(), tabela.matches("\r\n").count());
@@ -1431,6 +1452,79 @@ mod testes {
         assert_eq!(entra("- a¦\r\n- b"), "- a\r\n- ¦\r\n- b");
         assert_eq!(entra("x\r\n- a¦"), "x\r\n- a\r\n- ¦");
         assert_eq!(entra("1. a¦\r\n2. b"), "1. a\r\n2. ¦\r\n3. b");
+    }
+
+    #[test]
+    fn citacao_e_callout_no_meio_do_paragrafo_nao_engolem_a_linha_de_baixo() {
+        let n = Inserir;
+        assert_eq!(faz("um¦\ndois", n(Bloco::Citacao)), "um\n> ¦\n\ndois");
+        assert_eq!(
+            faz("um¦\ndois", n(Bloco::Callout)),
+            "um\n> [!note]\n> ¦\n\ndois"
+        );
+        // Já separado, ou no fim: nada a mais.
+        assert_eq!(faz("um¦\n\ndois", n(Bloco::Citacao)), "um\n> ¦\n\ndois");
+        assert_eq!(faz("um¦", n(Bloco::Callout)), "um\n> [!note]\n> ¦");
+    }
+
+    /// A tabela do Enter vale para cá e para o `ui/enter.js` (android/testes/js.mjs).
+    #[test]
+    fn a_tabela_do_enter_vale_no_rust() {
+        let casos: Vec<(String, Option<String>)> =
+            serde_json::from_str(include_str!("casos_enter.json")).unwrap();
+        assert!(casos.len() >= 30);
+        for (entrada, saida) in casos {
+            let esperado = saida.unwrap_or_else(|| "nada".to_string());
+            assert_eq!(entra(&entrada), esperado, "{entrada:?}");
+        }
+    }
+
+    /// Sorteio para o `android/testes/js.mjs` comparar o `enter.js` com este `enter` (o CI roda
+    /// os dois; `RUSTIDIAN_CASOS` diz onde gravar).
+    #[test]
+    #[ignore = "grava um arquivo; é o CI que roda"]
+    fn gravar_casos_do_enter() {
+        const PEDACOS: [&str; 24] = [
+            "- ", "1. ", "9) ", "> ", "* ", "+ ", "```", "~~~", "---", "\n", "\n", "\n", "a", "bc",
+            " ", "  ", "\t", "[ ] ", "[x] ", "🦀", "é", "2. ", "> > ", "\u{feff}",
+        ];
+        let destino = std::env::var("RUSTIDIAN_CASOS").expect("RUSTIDIAN_CASOS");
+        let mut x = 0x2545_f491_u64;
+        let mut sorteia = move |n: u64| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x % n
+        };
+        let mut casos = Vec::new();
+        for _ in 0..30_000 {
+            let mut texto = String::new();
+            for _ in 0..sorteia(14) {
+                texto.push_str(PEDACOS[sorteia(PEDACOS.len() as u64) as usize]);
+            }
+            // O cursor quase sempre no fim de uma linha, que é onde o Enter é dado.
+            let n = texto.encode_utf16().count() as u64;
+            let ponta = |s: &mut dyn FnMut(u64) -> u64| {
+                if s(2) == 0 {
+                    n as usize
+                } else {
+                    s(n + 1) as usize
+                }
+            };
+            let a = ponta(&mut sorteia);
+            let b = if sorteia(5) == 0 {
+                ponta(&mut sorteia)
+            } else {
+                a
+            };
+            let saida = enter(&texto, a..b).map(|m| {
+                let mut u: Vec<u16> = texto.encode_utf16().collect();
+                u.splice(m.trecho.clone(), m.novo.encode_utf16());
+                serde_json::json!({"t": String::from_utf16(&u).unwrap(), "c": m.selecao.end})
+            });
+            casos.push(serde_json::json!({"t": texto, "a": a, "b": b, "s": saida}));
+        }
+        std::fs::write(destino, serde_json::to_string(&casos).unwrap()).unwrap();
     }
 
     fn anexa(marcado: &str) -> String {

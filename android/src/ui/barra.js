@@ -1,28 +1,56 @@
-// A barra de formatação (ver ui/barra.rs). Roda enquanto a tela da nota está aberta.
+// A barra de formatação (ver ui/barra.rs). Roda enquanto a tela da nota está aberta; `enter.js`
+// vem antes, no mesmo script.
 //
 // Regras que valem para tudo aqui:
 // - tocar na barra não tira o foco nem a seleção do texto (`preventDefault` no ponteiro);
 // - o texto só muda no trecho pedido, por `execCommand`, para o desfazer do campo continuar;
-// - se o texto mudou enquanto a resposta vinha, nada é aplicado.
+// - se o texto mudou enquanto a resposta vinha, nada é aplicado;
+// - o Enter é aplicado na hora, onde foi dado, sem esperar o Rust.
 if (window.__barraOff) window.__barraOff();
 
 const LIMITE = 3 * 1024 * 1024; // logica::leitura::LIMITE_IMAGEM
 const LIMITE_ENTRADA = 30 * 1024 * 1024;
 const TIPOS = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'];
-// Linha de lista, tarefa ou citação: só nelas o Enter passa pelo Rust.
+// Linha de lista, tarefa ou citação: só nelas vale a pena olhar o Enter.
 const ITEM = /^[ \t]*(?:(?:> ?)*(?:[-+*]|\d+[.)])[ \t]|>)/;
+// Acima disto o `execCommand` leva segundos no celular (~1 ms por linha no computador).
+const LINHAS_DE_UMA_VEZ = 300;
 
 let n = 0;
 let pendente = null;
 let relogio = 0;
 let aplicando = false;
+let compondo = false;
 let painel = null;
 let vivo = true;
+// A última troca grande, que o desfazer do campo não alcança.
+let grande = null;
+const avisados = new WeakSet(); // o aviso da troca grande sai uma vez por nota
 const tocados = new WeakSet();
 
 const campo = () => document.querySelector('textarea.editor');
 const todos = (seletor) => Array.from(document.querySelectorAll(seletor));
-const avisar = (msg) => dioxus.send({ t: 'aviso', msg });
+const avisar = (msg) => (window.__avisoSolto ? window.__avisoSolto(msg) : dioxus.send({ t: 'aviso', msg }));
+
+// O Voltar do Android com um painel aberto fecha só o painel. Quem ouve o `popstate` é a ponte
+// (ui/ponte.rs), que pergunta aqui antes de avisar o Rust. Fica instalado uma vez: a entrada do
+// histórico pode ser desfeita depois que a tela já saiu.
+const voltar = window.__painel || (window.__painel = {
+  aberto: false,
+  engolir: 0,
+  fechar: null,
+  // `true` se este `popstate` era do painel.
+  consumir() {
+    if (this.engolir) {
+      this.engolir--;
+      return true;
+    }
+    if (!this.aberto) return false;
+    this.aberto = false;
+    if (this.fechar) this.fechar();
+    return true;
+  },
+});
 
 // Num campo em que o dono nunca tocou, a ação vale no fim do texto, não no começo.
 function preparar(ta) {
@@ -38,11 +66,30 @@ function focar(ta) {
   if (document.activeElement !== ta) ta.focus();
 }
 
-function fecharPainel() {
+// Palavra sublinhada pelo teclado (composição): sair e voltar no mesmo gesto a confirma sem
+// fechar o teclado. Sem isto a tecla seguinte a substituiria.
+function encerrarComposicao(ta) {
+  if (!compondo || document.activeElement !== ta) return;
+  ta.blur();
+  ta.focus();
+  compondo = false;
+}
+
+function esconderPaineis() {
   painel = null;
   todos('.painel').forEach((p) => { p.hidden = true; });
   todos('.barra [aria-expanded]').forEach((b) => b.setAttribute('aria-expanded', 'false'));
 }
+
+function fecharPainel() {
+  esconderPaineis();
+  if (voltar.aberto) {
+    voltar.aberto = false;
+    voltar.engolir++;
+    history.back();
+  }
+}
+voltar.fechar = esconderPaineis;
 
 // O painel entra no lugar do teclado; a seleção fica guardada no campo.
 function alternarPainel(nome, botao, ta) {
@@ -51,7 +98,7 @@ function alternarPainel(nome, botao, ta) {
     focar(ta);
     return;
   }
-  fecharPainel();
+  esconderPaineis();
   preparar(ta);
   ta.blur();
   painel = nome;
@@ -61,6 +108,10 @@ function alternarPainel(nome, botao, ta) {
     alvo.scrollTop = 0;
   }
   botao.setAttribute('aria-expanded', 'true');
+  if (!voltar.aberto) {
+    history.pushState({ painel: true }, '');
+    voltar.aberto = true;
+  }
 }
 
 function mostrarFaixa(nome) {
@@ -76,47 +127,68 @@ function pedir(pedido, ta, espera) {
   pedido.texto = ta.value;
   pedido.ini = ta.selectionStart;
   pedido.fim = ta.selectionEnd;
+  dioxus.send({ ...pedido });
+  pedido.ta = ta;
   pendente = pedido;
-  relogio = setTimeout(() => desistir(pedido), espera || 2000);
-  dioxus.send(pedido);
+  relogio = setTimeout(() => {
+    if (pendente === pedido) pendente = null;
+  }, espera || 8000);
 }
 
-// Sem resposta: um Enter nunca se perde.
-function desistir(pedido) {
-  if (pendente !== pedido) return;
-  pendente = null;
-  if (pedido.t === 'enter') quebrar();
-}
-
-function quebrar() {
-  const ta = campo();
-  if (!ta) return;
-  focar(ta);
-  trocar(ta, ta.value, { ini: ta.selectionStart, fim: ta.selectionEnd, novo: '\n' });
+function trocarDireto(ta, ini, fim, novo) {
+  ta.setRangeText(novo, ini, fim, 'end');
+  ta.dispatchEvent(new Event('input', { bubbles: true }));
 }
 
 // Troca só o trecho `ini..fim` de `antes` por `novo`.
 function trocar(ta, antes, m) {
   const esperado = antes.slice(0, m.ini) + m.novo + antes.slice(m.fim);
   if (esperado === antes) return;
+  const texto = window.__texto;
+  // Cada linha inserida geraria um `input`: seguramos e sai um só, com o trecho final.
+  if (texto) texto.segurar();
   aplicando = true;
-  ta.setSelectionRange(m.ini, m.fim);
-  let feito = false;
-  try {
-    feito = m.novo
-      ? document.execCommand('insertText', false, m.novo)
-      : document.execCommand('delete');
-  } catch (_) {
-    feito = false;
-  }
-  if (!feito || ta.value !== esperado) {
-    // Caminho reserva: desfaz o que tiver saído torto e troca o trecho direto.
-    if (ta.value !== antes) document.execCommand('undo');
-    if (ta.value === antes) ta.setRangeText(m.novo, m.ini, m.fim, 'end');
-    else ta.value = esperado;
-    ta.dispatchEvent(new Event('input', { bubbles: true }));
+  if (m.novo.split('\n').length - 1 > LINHAS_DE_UMA_VEZ) {
+    grande = { ta, antes, depois: esperado, ini: m.ini, velho: antes.slice(m.ini, m.fim), novo: m.novo, desfeita: false };
+    trocarDireto(ta, m.ini, m.fim, m.novo);
+    if (!avisados.has(ta)) {
+      avisados.add(ta);
+      avisar('Mudança grande: aplicada de uma vez. O Desfazer da barra volta esta mudança; o que foi digitado antes dela não volta mais.');
+    }
+  } else {
+    ta.setSelectionRange(m.ini, m.fim);
+    let feito = false;
+    try {
+      feito = m.novo
+        ? document.execCommand('insertText', false, m.novo)
+        : document.execCommand('delete');
+    } catch (_) {
+      feito = false;
+    }
+    if (!feito || ta.value !== esperado) {
+      // Caminho reserva: desfaz o que tiver saído torto e troca o trecho direto.
+      if (ta.value !== antes) document.execCommand('undo');
+      if (ta.value === antes) ta.setRangeText(m.novo, m.ini, m.fim, 'end');
+      else ta.value = esperado;
+      ta.dispatchEvent(new Event('input', { bubbles: true }));
+    }
   }
   aplicando = false;
+  if (texto) texto.soltar(ta);
+}
+
+// Desfaz (ou refaz) a troca grande, se o texto está como ela deixou.
+function voltarGrande(ta, refazer) {
+  const g = grande;
+  if (!g || g.ta !== ta || g.desfeita !== refazer) return false;
+  if (ta.value !== (refazer ? g.antes : g.depois)) return false;
+  const texto = window.__texto;
+  if (texto) texto.segurar();
+  if (refazer) trocarDireto(ta, g.ini, g.ini + g.velho.length, g.novo);
+  else trocarDireto(ta, g.ini, g.ini + g.novo.length, g.velho);
+  g.desfeita = !refazer;
+  if (texto) texto.soltar(ta);
+  return true;
 }
 
 function aplicar(ta, antes, m) {
@@ -131,14 +203,11 @@ function receber(resposta) {
   pendente = null;
   clearTimeout(relogio);
   const ta = campo();
-  if (!ta) return;
-  const mesmo = ta.value === pedido.texto;
-  if (pedido.t === 'enter') {
-    const parado = ta.selectionStart === pedido.ini && ta.selectionEnd === pedido.fim;
-    if (mesmo && parado && resposta.m) aplicar(ta, pedido.texto, resposta.m);
-    else quebrar();
+  if (!ta || ta !== pedido.ta) {
+    if (resposta.nome) avisar('A imagem foi guardada como ' + resposta.nome + ', mas não entrou na nota.');
     return;
   }
+  const mesmo = ta.value === pedido.texto;
   if (mesmo && resposta.m) {
     aplicar(ta, pedido.texto, resposta.m);
   } else if (!mesmo && resposta.nome) {
@@ -182,6 +251,10 @@ async function reduzir(arquivo) {
   }
 }
 
+const SAIU = 'A imagem não entrou: você saiu da nota antes de ela ficar pronta. Toque em imagem de novo.';
+// A nota em que a imagem foi pedida ainda é a da tela?
+const mesmaNota = (onde) => vivo && onde.ta.isConnected && campo() === onde.ta;
+
 async function anexar(arquivo, onde) {
   if (arquivo.size > LIMITE_ENTRADA) {
     avisar('Imagem grande demais (mais de 30 MB). Não inseri.');
@@ -202,12 +275,15 @@ async function anexar(arquivo, onde) {
     reduzida = true;
   }
   const dados = await emBase64(blob);
-  const ta = campo();
-  if (!ta) return;
+  for (let i = 0; pendente && i < 100; i++) await new Promise((ok) => setTimeout(ok, 100));
+  // Outra nota (ou a mesma recarregada): não se mexe em nada dela.
+  if (!mesmaNota(onde)) {
+    avisar(SAIU);
+    return;
+  }
+  const ta = onde.ta;
   focar(ta);
   if (ta.value === onde.texto) ta.setSelectionRange(onde.ini, onde.fim);
-  clearTimeout(relogio);
-  pendente = null;
   pedir({ t: 'imagem', dados, reduzida }, ta, 20000);
 }
 
@@ -215,7 +291,7 @@ async function anexar(arquivo, onde) {
 // dele e devolve nada. Fora dela, quem abre a galeria é a própria WebView.
 function escolherImagem(ta) {
   preparar(ta);
-  const onde = { texto: ta.value, ini: ta.selectionStart, fim: ta.selectionEnd };
+  const onde = { ta, texto: ta.value, ini: ta.selectionStart, fim: ta.selectionEnd };
   todos('.barra-arquivo').forEach((e) => e.remove());
   const entrada = document.createElement('input');
   entrada.type = 'file';
@@ -242,21 +318,29 @@ const segurar = (e) => {
   if (daBarra(e)) e.preventDefault();
 };
 
+const aoApertar = (e) => {
+  if (daBarra(e)) e.preventDefault();
+  // Tocar em outro lugar da tela (voltar, Ler, renomear) fecha o painel antes da ação.
+  else if (painel && e.target !== campo()) fecharPainel();
+};
+
 const aoClicar = (e) => {
   if (!daBarra(e)) return;
   const botao = e.target.closest('button');
   const ta = campo();
   if (!botao || !ta) return;
-  if (botao.dataset.acao) {
+  const { acao, cmd } = botao.dataset;
+  if (acao) {
     fecharPainel();
     focar(ta);
-    pedir({ t: 'acao', a: botao.dataset.acao }, ta);
+    encerrarComposicao(ta);
+    pedir({ t: 'acao', a: acao }, ta);
     return;
   }
-  switch (botao.dataset.cmd) {
+  switch (cmd) {
     case 'mais':
     case 'virar':
-      alternarPainel(botao.dataset.cmd, botao, ta);
+      alternarPainel(cmd, botao, ta);
       break;
     case 'marcas':
       fecharPainel();
@@ -267,17 +351,20 @@ const aoClicar = (e) => {
       break;
     case 'imagem':
       fecharPainel();
+      encerrarComposicao(ta);
       escolherImagem(ta);
       break;
     case 'desfazer':
       fecharPainel();
       focar(ta);
-      document.execCommand('undo');
+      encerrarComposicao(ta);
+      if (!voltarGrande(ta, false)) document.execCommand('undo');
       break;
     case 'refazer':
       fecharPainel();
       focar(ta);
-      document.execCommand('redo');
+      encerrarComposicao(ta);
+      if (!voltarGrande(ta, true)) document.execCommand('redo');
       break;
     case 'teclado':
       fecharPainel();
@@ -293,37 +380,60 @@ const aoFocar = (e) => {
   }
 };
 
+const aoCompor = (e) => { compondo = e.type !== 'compositionend'; };
+
 // Enter em lista, tarefa ou citação. Durante a composição do teclado, não se mexe.
 const antesDeDigitar = (e) => {
-  if (aplicando || pendente || e.isComposing || !e.cancelable) return;
+  if (aplicando || e.isComposing || !e.cancelable) return;
   const quebra = e.inputType === 'insertLineBreak' || e.inputType === 'insertParagraph'
     || (e.inputType === 'insertText' && e.data === '\n');
   const ta = campo();
-  if (!quebra || !ta || e.target !== ta) return;
+  if (!quebra || !ta || e.target !== ta || ta.readOnly) return;
   const antes = ta.value.slice(0, ta.selectionStart);
   if (!ITEM.test(antes.slice(antes.lastIndexOf('\n') + 1))) return;
+  const m = enterMarkdown(ta.value, ta.selectionStart, ta.selectionEnd);
+  if (!m) return;
   e.preventDefault();
   tocados.add(ta);
-  pedir({ t: 'enter' }, ta, 1000);
+  trocar(ta, ta.value, m);
+  ta.setSelectionRange(m.sini, m.sfim);
 };
 
+// Reserva para quando o teclado cobre a tela em vez de encolhê-la: a tela encolhe aqui.
+const visivel = window.visualViewport;
+function medirTeclado() {
+  const falta = visivel.scale < 1.01 ? Math.round(window.innerHeight - visivel.height - visivel.offsetTop) : 0;
+  document.documentElement.style.setProperty('--sob-teclado', (falta > 60 ? falta : 0) + 'px');
+}
+
 const ouvintes = [
-  ['pointerdown', segurar],
+  ['pointerdown', aoApertar],
   ['mousedown', segurar],
   ['contextmenu', segurar],
   ['click', aoClicar],
   ['focusin', aoFocar],
+  ['compositionstart', aoCompor],
+  ['compositionend', aoCompor],
   ['beforeinput', antesDeDigitar],
 ];
 ouvintes.forEach(([nome, f]) => document.addEventListener(nome, f, true));
+if (visivel) visivel.addEventListener('resize', medirTeclado);
 window.__barraOff = () => {
   vivo = false;
   clearTimeout(relogio);
+  // A tela da nota está saindo com a imagem a caminho.
+  if (pendente && (pendente.t === 'imagem' || pendente.t === 'anexo')) avisar(SAIU);
+  pendente = null;
+  fecharPainel();
   ouvintes.forEach(([nome, f]) => document.removeEventListener(nome, f, true));
+  if (visivel) visivel.removeEventListener('resize', medirTeclado);
+  document.documentElement.style.removeProperty('--sob-teclado');
   todos('.barra-arquivo').forEach((e) => e.remove());
 };
 
-while (vivo) {
+// Até o Rust avisar (`fim`) que a tela saiu: sem isso o `recv` ficaria preso para sempre.
+while (true) {
   const resposta = await dioxus.recv();
+  if (!resposta || resposta.fim) break;
   if (vivo) receber(resposta);
 }

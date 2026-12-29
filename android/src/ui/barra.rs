@@ -1,10 +1,14 @@
 //! A barra de formatação acima do teclado (só na tela da nota).
 //!
 //! O Rust desenha os botões e calcula as mudanças (`logica::formatar`); quem mexe no campo é o
-//! `barra.js`, ligado por um `eval` enquanto a tela está aberta. A conversa é sempre a mesma:
+//! `barra.js`, ligado por um `eval` enquanto a tela está aberta. O Enter em lista é a exceção:
+//! o `enter.js` o aplica na hora. A conversa dos botões é sempre a mesma:
 //! o JavaScript manda o texto e a seleção (em UTF-16), o Rust devolve a menor troca, e o
 //! JavaScript a aplica se o texto ainda for o mesmo. Nenhum botão tem tratador no Rust: assim o
 //! toque não tira o foco do texto e a ação roda dentro do próprio gesto (teclado e galeria).
+
+use std::cell::Cell;
+use std::rc::Rc;
 
 use dioxus::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -14,7 +18,7 @@ use crate::logica::cofre::Cofre;
 use crate::logica::formatar::{self, Acao, Mudanca};
 use crate::servicos::Servicos;
 
-const SCRIPT: &str = include_str!("barra.js");
+const SCRIPT: &str = concat!(include_str!("enter.js"), include_str!("barra.js"));
 const DESLIGAR: &str = "if (window.__barraOff) window.__barraOff();";
 
 /// O que o `barra.js` manda.
@@ -25,13 +29,6 @@ pub enum Pedido {
     Acao {
         id: u32,
         a: String,
-        texto: String,
-        ini: usize,
-        fim: usize,
-    },
-    /// Enter numa linha de lista, tarefa ou citação.
-    Enter {
-        id: u32,
         texto: String,
         ini: usize,
         fim: usize,
@@ -112,15 +109,6 @@ pub fn responder(
         } => {
             let m = Acao::de_codigo(&a).and_then(|a| formatar::aplicar(&texto, ini..fim, a));
             (resposta(id, m, None), None)
-        }
-        Pedido::Enter {
-            id,
-            texto,
-            ini,
-            fim,
-        } => {
-            // Sem continuação de marca, é a quebra de linha de sempre (o JavaScript a faz).
-            (resposta(id, formatar::enter(&texto, ini..fim), None), None)
         }
         Pedido::Imagem {
             id,
@@ -246,12 +234,18 @@ fn painel(nome: &'static str, titulo: &'static str, itens: &[(&str, &str, &str)]
 pub fn Barra(on_aviso: EventHandler<String>) -> Element {
     let servicos = use_context::<Servicos>();
 
+    // Guardado para avisar o JavaScript quando a tela sair (ele espera no `recv`).
+    let ligado = use_hook(|| Rc::new(Cell::new(None::<document::Eval>)));
+
     use_future({
         let cofre = servicos.cofre.clone();
+        let ligado = ligado.clone();
         move || {
             let cofre = cofre.clone();
+            let ligado = ligado.clone();
             async move {
                 let mut canal = document::eval(SCRIPT);
+                ligado.set(Some(canal));
                 while let Ok(mensagem) = canal.recv::<serde_json::Value>().await {
                     let Ok(pedido) = serde_json::from_value::<Pedido>(mensagem) else {
                         continue;
@@ -270,8 +264,11 @@ pub fn Barra(on_aviso: EventHandler<String>) -> Element {
         }
     });
 
-    use_drop(|| {
+    use_drop(move || {
         let _ = document::eval(DESLIGAR);
+        if let Some(canal) = ligado.get() {
+            let _ = canal.send(serde_json::json!({ "fim": true }));
+        }
     });
 
     rsx! {
@@ -411,13 +408,8 @@ mod testes {
     }
 
     #[test]
-    fn enter_e_aviso() {
+    fn aviso_do_javascript_vai_para_a_tela() {
         let (_t, c) = cofre();
-        let (r, _) = pede(
-            serde_json::json!({"t": "enter", "id": 1, "texto": "- a", "ini": 3, "fim": 3}),
-            &c,
-        );
-        assert_eq!(r.unwrap().m.unwrap().novo, "\n- ");
         let (r, aviso) = pede(serde_json::json!({"t": "aviso", "msg": "grande"}), &c);
         assert_eq!((r, aviso.as_deref()), (None, Some("grande")));
     }
