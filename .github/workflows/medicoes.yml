@@ -1,7 +1,8 @@
 name: Medicoes
 
-# Benchmarks do nosso e do original (MasihMoafi/rustidian, só compilado e executado) no mesmo
-# runner, em rodadas intercaladas. O job `perfil` só roda com "[perfil]" na mensagem do commit.
+# Benchmarks do nosso, do original (MasihMoafi/rustidian) e do RustSidian
+# (siddarth1872004/RustSidian), os dois só compilados e executados, no mesmo runner, em rodadas
+# intercaladas. O job `perfil` só roda com "[perfil]" na mensagem do commit.
 on:
   workflow_dispatch:
   push:
@@ -13,6 +14,7 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
   ORIGINAL_COMMIT: b13bc9d
+  RUSTSIDIAN_COMMIT: 399a900
 
 jobs:
   medir:
@@ -31,6 +33,11 @@ jobs:
           git clone -q --filter=blob:none https://github.com/MasihMoafi/rustidian ../original
           git -C ../original checkout -q "$ORIGINAL_COMMIT"
           git -C ../original log -1 --format=%H
+      - name: Fetch RustSidian (measured only as compiled binaries)
+        run: |
+          git clone -q --filter=blob:none https://github.com/siddarth1872004/RustSidian ../rustsidian
+          git -C ../rustsidian checkout -q "$RUSTSIDIAN_COMMIT"
+          git -C ../rustsidian log -1 --format=%H
       - name: Restore the Rust build cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         env:
@@ -41,6 +48,7 @@ jobs:
           workspaces: |
             . -> target
             ../original -> target
+            ../rustsidian -> target
       - name: Build ours
         # The binary is built on its own: built with the examples, the dev-dependencies add
         # features (wgpu among them) that the shipped one does not have.
@@ -55,15 +63,26 @@ jobs:
                       "--bin rustidian"; do
             cargo +1.95.0 build --release $alvo || echo "::warning::original: $alvo nao compilou"
           done
+      - name: Build RustSidian with our measuring harness (what does not compile shows as "-")
+        # The harness only calls their public API. It is copied into their app crate, which already
+        # depends on everything it uses, so neither their manifests nor their lock change.
+        run: |
+          mkdir -p ../rustsidian/crates/app/examples
+          cp scripts/medicoes/rustsidian/*.rs ../rustsidian/crates/app/examples/
+          cd ../rustsidian
+          for alvo in "--example vault_benchmark" "--example backlink_benchmark" "--bin rustsidian"; do
+            cargo +1.95.0 build --release --locked -p rustsidian $alvo || echo "::warning::rustsidian: $alvo nao compilou"
+          done
       - name: Generate the workloads
         run: python3 -I scripts/medicoes/gerar.py "$RUNNER_TEMP/cargas"
       - name: Measure (5 interleaved rounds)
         run: |
           python3 -I scripts/medicoes/medir.py \
             --nosso target/release --original ../original/target/release \
+            --rustsidian ../rustsidian/target/release \
             --cargas "$RUNNER_TEMP/cargas" --saida saida --rodadas 5
           cat saida/medicoes.md >> "$GITHUB_STEP_SUMMARY"
-          size -A target/release/rustidian ../original/target/release/rustidian > saida/secoes.txt || true
+          size -A target/release/rustidian ../original/target/release/rustidian ../rustsidian/target/release/rustsidian > saida/secoes.txt || true
       - name: Draw the charts and count the project numbers
         run: |
           python3 -I scripts/readme/graficos.py saida/medicoes.json saida/graficos

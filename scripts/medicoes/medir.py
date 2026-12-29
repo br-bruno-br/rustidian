@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Roda os benchmarks do nosso e do original em rodadas intercaladas e resume em medianas.
+"""Roda os benchmarks do nosso, do original e do RustSidian em rodadas intercaladas e resume em medianas.
 
-Só a biblioteca padrão. Um benchmark que não compilou ou falhou aparece como "-".
+Só a biblioteca padrão. Um benchmark que não compilou, falhou ou não tem equivalente aparece como "-".
 """
 import argparse
 import json
@@ -13,7 +13,9 @@ import subprocess
 import sys
 import tempfile
 
-LADOS = ("nosso", "original")
+# O terceiro lado é opcional: sem `--rustsidian` as colunas dele saem como "-".
+LADOS = ("nosso", "original", "rustsidian")
+BINARIOS = {"nosso": "rustidian", "original": "rustidian", "rustsidian": "rustsidian"}
 
 
 def rodar(comando):
@@ -48,6 +50,12 @@ class Medidas:
         # (chave, unidade) -> lado -> lista de amostras
         self.valores = {}
         self.ordem = []
+        # O que cada lado devolveu (resultados de busca, backlinks): prova de que o trabalho é o mesmo.
+        self.conferencia = {}
+
+    def conferir(self, chave, lado, valor):
+        if valor is not None:
+            self.conferencia.setdefault(chave, {})[lado] = valor
 
     def anotar(self, chave, unidade, lado, valor):
         if (chave, unidade) not in self.valores:
@@ -78,8 +86,13 @@ def vault(medidas, lado, dados):
     for amostra in dados:
         medidas.anotar("cofre 5000: abrir/indexar", "ms", lado, amostra["index_us"] / 1000)
         medidas.anotar("cofre: parse de markdown 104 KB", "ms", lado, amostra["parse_us"] / 1000)
+        medidas.conferir("cofre: notas abertas", lado, amostra.get("notes"))
+        # Consulta que derruba o parser deles: fica sem tempo ("-") e a conferência diz por quê.
+        for consulta in amostra.get("rejected", []):
+            medidas.conferir(f"cofre: resultados de \"{consulta}\"", lado, "o parser de busca dá panic")
         for busca in amostra["searches"]:
             medidas.anotar(f"cofre 5000: busca \"{busca['query']}\"", "ms", lado, busca["us"] / 1000)
+            medidas.conferir(f"cofre: resultados de \"{busca['query']}\"", lado, busca.get("hits"))
 
 
 def backlink(medidas, lado, dados):
@@ -91,6 +104,8 @@ def backlink(medidas, lado, dados):
         )
         for consulta in amostra["queries"]:
             medidas.anotar("backlinks 2000: consulta", "us", lado, consulta["elapsed_us"])
+            if "paths" in consulta:
+                medidas.conferir(f"backlinks de {consulta['target']}", lado, sorted(consulta["paths"]))
 
 
 def explorer(medidas, lado, dados):
@@ -117,22 +132,40 @@ def celula(dados):
     return f"{numero(dados['mediana'])} ({numero(dados['min'])}-{numero(dados['max'])}) n={dados['n']}"
 
 
-def diferenca(nosso, original):
-    if not nosso or not original or not original["mediana"]:
+def diferenca(nosso, outro):
+    if not nosso or not outro or not outro["mediana"]:
         return "-"
-    return f"{(nosso['mediana'] / original['mediana'] - 1) * 100:+.0f}%"
+    return f"{(nosso['mediana'] / outro['mediana'] - 1) * 100:+.0f}%"
+
+
+def conferencia(valores):
+    """Resume o que cada lado devolveu: a contagem e se o conteúdo é o mesmo que o nosso."""
+    saida = []
+    for chave, por_lado in valores.items():
+        linha = {"item": chave}
+        for lado in LADOS:
+            valor = por_lado.get(lado)
+            linha[lado] = len(valor) if isinstance(valor, list) else valor
+        # Quem não respondeu (texto com o motivo) não entra na comparação.
+        linha["iguais"] = all(
+            valor == por_lado.get("nosso") for valor in por_lado.values() if not isinstance(valor, str)
+        )
+        saida.append(linha)
+    return saida
 
 
 def main():
     argumentos = argparse.ArgumentParser()
     for lado in LADOS:
-        argumentos.add_argument(f"--{lado}", type=pathlib.Path, required=True, help="pasta target/release")
+        argumentos.add_argument(
+            f"--{lado}", type=pathlib.Path, required=lado != "rustsidian", help="pasta target/release"
+        )
     argumentos.add_argument("--cargas", type=pathlib.Path, required=True)
     argumentos.add_argument("--saida", type=pathlib.Path, required=True)
     argumentos.add_argument("--rodadas", type=int, default=5)
     args = argumentos.parse_args()
 
-    bases = {lado: getattr(args, lado) for lado in LADOS}
+    bases = {lado: getattr(args, lado) for lado in LADOS if getattr(args, lado)}
     nota = str(args.cargas / "grande.md")
     cofre = str(args.cargas / "cofre")
     execucoes = [
@@ -155,7 +188,7 @@ def main():
     brutos = {}
     for rodada in range(args.rodadas):
         for nome, exemplo, extras, ler in execucoes:
-            for lado in LADOS:
+            for lado in bases:
                 binario = bases[lado] / "examples" / exemplo
                 if (nome, lado) in falhas or not binario.exists():
                     continue
@@ -183,8 +216,8 @@ def main():
         )
     tamanhos = {}
     for lado in LADOS:
-        binario = bases[lado] / "rustidian"
-        tamanhos[lado] = [binario.stat().st_size / 1_000_000] if binario.exists() else []
+        binario = bases[lado] / BINARIOS[lado] if lado in bases else None
+        tamanhos[lado] = [binario.stat().st_size / 1_000_000] if binario and binario.exists() else []
     linhas.append(
         {"medida": "tamanho do binário release", "unidade": "MB", **{l: resumo(tamanhos[l]) for l in LADOS}}
     )
@@ -208,6 +241,7 @@ def main():
                 "nota_grande_bytes": pathlib.Path(nota).stat().st_size,
                 "falhas": sorted(f"{n}:{l}" for n, l in falhas),
                 "medidas": linhas,
+                "conferencia": conferencia(medidas.conferencia),
             },
             ensure_ascii=False,
             indent=1,
@@ -220,15 +254,31 @@ def main():
         "",
     ]
     for titulo, detalhe in (("## Medições", False), ("## Detalhe do editor (ui e tessellate)", True)):
-        tabela += [titulo, "", "| medida | unidade | nosso | original | diferença |", "|---|---|---|---|---|"]
+        tabela += [
+            titulo,
+            "",
+            "| medida | unidade | nosso | original | RustSidian | nosso vs original | nosso vs RustSidian |",
+            "|---|---|---|---|---|---|---|",
+        ]
         for linha in linhas:
             if linha["medida"].startswith("detalhe ") != detalhe:
                 continue
             tabela.append(
                 f"| {linha['medida']} | {linha['unidade']} | {celula(linha['nosso'])} | "
-                f"{celula(linha['original'])} | {diferenca(linha['nosso'], linha['original'])} |"
+                f"{celula(linha['original'])} | {celula(linha['rustsidian'])} | "
+                f"{diferenca(linha['nosso'], linha['original'])} | {diferenca(linha['nosso'], linha['rustsidian'])} |"
             )
         tabela.append("")
+    tabela += [
+        "## Conferência (o que cada lado devolveu)",
+        "",
+        "| item | nosso | original | RustSidian | iguais |",
+        "|---|---|---|---|---|",
+    ]
+    for item in conferencia(medidas.conferencia):
+        valores = " | ".join("-" if item[lado] is None else str(item[lado]) for lado in LADOS)
+        tabela.append(f"| {item['item']} | {valores} | {'sim' if item['iguais'] else 'NÃO'} |")
+    tabela.append("")
     texto = "\n".join(tabela)
     (args.saida / "medicoes.md").write_text(texto, encoding="utf-8")
     print(texto)
