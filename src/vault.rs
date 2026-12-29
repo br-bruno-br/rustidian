@@ -2153,7 +2153,7 @@ fn each_link_target(text: &str, mut found: impl FnMut(&str)) {
             found(&target);
         }
     } else if text.contains("[[") {
-        // Só wiki-links: sem o parse de Markdown e sem criar texto.
+        // Só wiki-links: sem o parse de Markdown e, fora o `\|`, sem criar texto.
         each_wiki_in(text, &code_ranges(text), &math_spans(text), |_, target| {
             // Numa tabela o separador do apelido vem escapado: [[Nota\|Nome]].
             if target.contains("\\|") {
@@ -2620,7 +2620,8 @@ mod backlink_tests {
     }
 
     /// Alvos de todo tipo: os que o atalho resolve e os que ficam com o caminho de hoje.
-    const TARGETS: [&str; 34] = [
+    const TARGETS: [&str; 35] = [
+        "Dobro",
         "Igual",
         "p/Igual",
         "q/Igual",
@@ -2774,6 +2775,8 @@ mod backlink_tests {
             fs::write(folder.path().join(file), "{}").unwrap();
         }
         let mut names: Vec<String> = [
+            "Dobro",
+            "p/Dobro",
             "p/Igual",
             "p/q/Igual",
             "p/q/Unica",
@@ -2821,6 +2824,16 @@ mod backlink_tests {
             }
         }
         assert!(answered > names.len());
+        // Nome que existe na raiz e na pasta: primeiro o vizinho, depois a raiz.
+        for (from, expected) in [
+            ("p/x.md", "p/Dobro.md"),
+            ("p/q/y.md", "Dobro.md"),
+            ("z.md", "Dobro.md"),
+        ] {
+            let number = vault.resolve_index(Path::new(from), "Dobro", &mut buf);
+            let found = number.map(|number| vault.notes[number as usize].path.as_path());
+            assert_eq!(found, Some(Path::new(expected)), "{from}");
+        }
 
         let mut expected = oracle(&vault);
         assert!(expected.len() > count / 2);
