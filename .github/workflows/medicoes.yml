@@ -121,8 +121,8 @@ jobs:
           cache-on-failure: true
           shared-key: medicoes-perfil
       - name: Build the benchmarks with line tables
-        run: cargo +1.95.0 build --release --locked --example vault_benchmark --example backlink_benchmark --example explorer_benchmark
-      - name: Profile the vault, backlink and explorer benchmarks
+        run: cargo +1.95.0 build --release --locked --example vault_benchmark --example backlink_benchmark --example explorer_benchmark --example parse_benchmark
+      - name: Profile the vault, backlink, explorer and parse benchmarks
         run: |
           sudo apt-get install -y --no-install-recommends strace
           python3 -I scripts/medicoes/gerar.py "$RUNNER_TEMP/cargas"
@@ -137,6 +137,10 @@ jobs:
           perfil cofre target/release/examples/vault_benchmark "$RUNNER_TEMP/cargas/cofre"
           perfil backlinks target/release/examples/backlink_benchmark
           perfil explorador target/release/examples/explorer_benchmark
+          perfil analise target/release/examples/parse_benchmark
+          # Por linha do código: separa a cópia e a comparação de `Style` do resto (tudo embutido).
+          perf report -i "$RUNNER_TEMP/analise.data" --no-children --sort sym,srcline --percent-limit 0.5 2>/dev/null > saida/analise-linhas.txt || true
+          head -80 saida/analise-linhas.txt
           strace -f -c -o saida/backlinks-syscalls.txt target/release/examples/backlink_benchmark > /dev/null
           cat saida/backlinks-syscalls.txt
       - name: Upload the profiles

@@ -4207,3 +4207,321 @@ mod optimisation_tests {
         assert_eq!(PARSES.get(), parses + 1);
     }
 }
+
+/// Régua da análise: um resumo de todos os campos de `Markdown` para textos fixos e gerados, um
+/// valor por família. Os valores saíram do código anterior à otimização da leitura (2026-12-29):
+/// uma diferença quer dizer que o resultado da análise mudou.
+#[cfg(test)]
+mod regua {
+    use super::*;
+    use std::fmt::Write;
+
+    /// FNV-1a de 64 bits: não muda com a versão nem com a máquina, ao contrário do `DefaultHasher`.
+    struct Fnv(u64);
+
+    impl Write for Fnv {
+        fn write_str(&mut self, text: &str) -> std::fmt::Result {
+            for byte in text.bytes() {
+                self.0 = (self.0 ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3);
+            }
+            Ok(())
+        }
+    }
+
+    fn somar(fnv: &mut Fnv, text: &str) {
+        // Sem `..`: um campo novo tem de entrar no resumo.
+        let Markdown {
+            spans,
+            heading_starts,
+            item_starts,
+            quotes,
+            setext_markers,
+            code_blocks,
+            tables,
+            callouts,
+            tasks,
+            highlights,
+            maths,
+            html_centered,
+            html_tag_lines,
+        } = Markdown::parse(text);
+        write!(fnv, "{text:?}{spans:?}{heading_starts:?}{item_starts:?}").unwrap();
+        write!(fnv, "{quotes:?}{setext_markers:?}{code_blocks:?}{tables:?}").unwrap();
+        write!(fnv, "{callouts:?}{tasks:?}{highlights:?}{maths:?}").unwrap();
+        write!(fnv, "{html_centered:?}{html_tag_lines:?}").unwrap();
+    }
+
+    const PROPRIEDADES: &str = "---\ntitle: \"[[Alvo]] ==x==\"\ntags: [a, b]\n---\n";
+
+    const FAMILIAS: &[(&str, &[&str])] = &[
+        (
+            "tabelas",
+            &[
+                "| a | b |\n| - | - |\n| 1 | **2** |\n",
+                "| esq | centro | dir |\n|:----|:------:|----:|\n| [[Nota\\|apelido]] | `a|b` | $x|y$ |\n",
+                "a | b\n--|--\n==m== | <br> fim\n\ndepois\n",
+                "> | q | r |\n> |---|---|\n> | ~~s~~ | _t_ |\n",
+                "- item\n\n  | k | v |\n  |---|---|\n  | π | 😀 |\n",
+                "| só cabeçalho |\n|---|\n",
+                "| quebrada |\n| sem separador |\n",
+                "| a\\|b | c |\n|---|---|\n|| ![[img.png\\|200]] |\n",
+            ],
+        ),
+        (
+            "callouts",
+            &[
+                "> [!note]\n> corpo\n",
+                "> [!warning]- Título **forte** [[Nota]]\n> corpo `code`\n> mais\n",
+                "> [!tip]+ Aberto\n>\n> - [ ] tarefa\n> - [x] feita\n",
+                "> [!inventado] outro\n> > [!quote] dentro\n> > fundo\n",
+                "> [!]\n> vazio\n",
+                "> [!example]\n> ```js\n> let a = \"[[x]] ==y==\";\n> ```\n",
+                ">[!info]sem espaço\n>texto $a+b$\n",
+                "> citação simples\ncontinua sem sinal\n>> aninhada\n> > > três\n",
+            ],
+        ),
+        (
+            "marca",
+            &[
+                "um ==realce== e ==outro== aqui\n",
+                "==🔵azul== ==🟢 verde== ==🔴== ==🟡amarelo==\n",
+                "==== vazio ==== e ===três=== e =====\n",
+                "escapado \\==não== e \\\\==sim==\n",
+                "==abre\n\nfecha em outro parágrafo==\n",
+                "==linha\r\n\r\noutra==\n",
+                "`==código==` e $==fórmula==$ e [==rótulo==](u==v) e <b>==html==</b>\n",
+                "**==negrito==** ==**dentro**== ==[[Alvo]]==\n",
+                "a == b == c\n",
+                "== ==\n",
+            ],
+        ),
+        (
+            "html",
+            &[
+                "<span style=\"color:#ff0000\">vermelho</span> e <mark>marcado</mark>\n",
+                "<mark style='background: #00ff00; font-weight: bold'>x <span style=\"font-style:italic\">y</span></mark>\n",
+                "linha<br>\nquebra<br/>seguida</br>fim<BR >\n",
+                "<b>forte</b> <strong>f2</strong> <i>it</i> <em>e2</em>\n",
+                "<div align=\"center\">\n\n![logo](a.png)\n\n</div>\n",
+                "<p align=\"center\">\n<img src=\"b.png\" width=\"100\">\n</p>\n",
+                "<center>meio [[N]]</center>\n",
+                "<!-- comentário ==x== -->\ntexto <!-- dentro --> depois\n",
+                "<span style=\"color:red\">sem fechar\n",
+                "</mark> fecha sem abrir <span>nu</span>\n",
+                "<div>\n**bloco** `c`\n</div>\n",
+                "<mark data-highlight=\"blue\">azul</mark>\n",
+                "- [x] <br> item\n",
+            ],
+        ),
+        (
+            "dolar",
+            &[
+                "em linha $a^2 + b^2$ aqui\n",
+                "$$\n\\sum_i x_i\n$$\n",
+                "custa $5 e $10, mais $x$2 e \\$y$\n",
+                "$$a$$ $$ b $$ colado$c$colado\n",
+                "$==m==$ $[[n]]$ $*a*$ $`c`$\n",
+                "aberto $ sem fim\n$$\nbloco aberto\n",
+                "> citação $$\n> x\n> $$\n",
+                "| $\\alpha$ | $a\\|b$ |\n|---|---|\n| $$1$$ | 2 |\n",
+                "# Título $π$ **$y$**\n",
+                "$a$$b$ π$ß$€\n",
+            ],
+        ),
+        (
+            "propriedades",
+            &[
+                "---\ntitle: x\n---\ncorpo [[A]]\n",
+                "---\nl:\n  - \"# não título\"\n  - \"- [ ] não tarefa\"\nm: $5 $\n---\n# Título\n- item\n",
+                "\u{feff}---\na: 1\n---\n==b==\n",
+                "---\n: : inválido\n  [\n---\n[[B]] ==c==\n",
+                "---\n- lista\n---\ntexto\n",
+                "---\nsem fim: true\n",
+                "texto\n\n---\nnão: propriedades\n---\n",
+                "---\n---\n> q\n",
+                "---\nc: |\n  ```\n  código\n  ```\nd: \"<b>x</b> ![[i.png]]\"\n...\nfim `x`\n",
+            ],
+        ),
+        (
+            "crlf",
+            &[
+                "# T\r\n\r\n**a** _b_\r\n",
+                "- um\r\n- [x] dois [[A|b]]\r\n",
+                "```rs\r\nx\r\n```\r\n",
+                "> [!note] T\r\n> c\r\n",
+                "Setext\r\n---\r\n",
+                "a<br>\r\nb\r\n",
+                "| a |\r\n|---|\r\n| 1 |\r\n",
+                "---\r\nk: v\r\n---\r\n==m== $$\r\nx\r\n$$\r\n",
+                "só \r retorno ==x==\r",
+                "fim sem quebra\r\n\r",
+            ],
+        ),
+        (
+            "emojis",
+            &[
+                "# 😀 Título 👨‍👩‍👧‍👦\n",
+                "**🇧🇷** _é_ ~~ç~~ ==🔥== `🚀`\n",
+                "[[Nota 🌱|🌿 apelido]] e [é](ü.md)\n",
+                "- 🟢 item\n1. 中文 *段落* [[页]]\n",
+                "متن فارسی با *تاکید* و [[پیوند]] $π$\n",
+                "- [ ] 👍🏽 tarefa\n- [x]\u{a0}espaço duro\n",
+                "> 🧵 [!note] não é callout\n",
+                "e\u{301} combinado **a\u{308}**\n",
+            ],
+        ),
+        (
+            "rodape",
+            &[
+                "texto[^1] mais[^longa]\n",
+                "[^1]: nota com [[Alvo]] e `code`\n",
+                "[^longa]: primeira\n    continua [[B]]\n\n    ```\n    [[C]]\n    ```\n",
+                "[^ não é [[D]]\n",
+                "^[inline] e [^2]\n\n[^2]:\n\n        recuado [[E]]\n",
+                "`[^x]` [[F|g]] [^y]: meio\n",
+            ],
+        ),
+        (
+            "codigo",
+            &[
+                "`simples` e ``com ` dentro`` e ```três```\n",
+                "```rust\nfn main() { let **x** = \"[[n]] ==y== $z$\"; }\n```\n",
+                "~~~~\n~~~\n<b>b</b>\n~~~~\n",
+                "````md\n```\n![[i.png]]\n```\n````\n",
+                "    recuado [[A]]\n    **não**\n",
+                "\tcom tab `x`\n",
+                "> ```\n> em citação\n> ```\n",
+                "- item\n  ```\n  em lista [[B]]\n  ```\n",
+                "```\nsem fim\n# não título\n",
+                "`não fecha [[C]] `\n`[[D`]]\n",
+                "  ```py title\n  x\n  ```\n",
+            ],
+        ),
+        (
+            "listas",
+            &[
+                "- a\n* b\n+ c\n",
+                "1. um\n12) doze\n2.sem espaço\n",
+                "- [ ] aberta\n- [x] feita **forte**\n- [X] maiúscula ==m==\n",
+                "- pai\n  - filho\n    - [x]   neto longe\n",
+                "-[x] não é\n- [] nem\n- [/] outra\n",
+                "3. [ ] numerada\n4. [x] ok\n",
+                "> - [x] em citação\n> 1. num\n",
+                "-\n-  \n1.\n",
+                "- [x]\n",
+                "Setext\n===\n\nOutro\n---\n## ATX ## fim\n#sem espaço\n######\n",
+                "π - [x] meio da linha\n\n- [ ] [[tarefa]]\n",
+            ],
+        ),
+        (
+            "links",
+            &[
+                "[[A]] [[B|apelido]] [[C#título]] [[D^bloco]] [[ E ]]\n",
+                "[[]] [[ ]] [[aberto\nfecha]] ]] [[\n",
+                "\\[[escapado]] \\\\[[vale]] [[a]]]] [[[b]]]\n",
+                "![[img.png]] ![[img.png|200]] ![alt](a.png \"t\") !\\[não]\n",
+                "[t](u.md) [r][ref] <http://x.y> [auto][] [**forte**](v)\n",
+                "[ref]: http://z.w \"título [[x]]\"\n",
+                "## [[Em título]] e [link [[dentro]]](w)\n",
+                "**[[forte]]** _[[it]]_ ~~[[risco]]~~\n",
+                "<a href=\"x\">[[html]]</a> <img src=\"[[y]]\">\n",
+                "[[mostra $x$]] $[[$]]\n",
+            ],
+        ),
+        (
+            "vazio",
+            &[
+                "", " ", "\n", "\n\n\n", "\t\n", "    \n", "\r\n", "\u{feff}", "-", "#",
+            ],
+        ),
+    ];
+
+    /// Troca um caractere ao acaso: tira ou põe um dos que mudam o sentido do Markdown.
+    fn estragar(rng: &mut fastrand::Rng, text: &mut String, alphabet: &[char]) {
+        let offsets: Vec<_> = text.char_indices().map(|(i, _)| i).collect();
+        if offsets.is_empty() {
+            return;
+        }
+        let at = offsets[rng.usize(..offsets.len())];
+        if rng.bool() {
+            text.insert(at, alphabet[rng.usize(..alphabet.len())]);
+        } else {
+            text.remove(at);
+        }
+    }
+
+    fn resumo(fragments: &[&str], seed: u64, rounds: usize) -> u64 {
+        let alphabet: Vec<char> = "ab*_`~=[]()<>|#-+.:!^$\\\"'/ \t\r\n π😀".chars().collect();
+        let mut rng = fastrand::Rng::with_seed(seed);
+        let mut fnv = Fnv(0xcbf2_9ce4_8422_2325);
+        // Cada trecho sozinho: como está, em CRLF, depois de propriedades e com rodapé.
+        for fragment in fragments {
+            somar(&mut fnv, fragment);
+            somar(&mut fnv, &fragment.replace('\n', "\r\n"));
+            somar(&mut fnv, &format!("{PROPRIEDADES}{fragment}"));
+            somar(&mut fnv, &format!("{fragment}\nx[^1]\n\n[^1]: nota\n"));
+        }
+        for round in 0..rounds {
+            let mut text = String::new();
+            if round % 5 == 1 {
+                text.push_str(PROPRIEDADES);
+            }
+            for _ in 0..rng.usize(1..10) {
+                text.push_str(fragments[rng.usize(..fragments.len())]);
+                if rng.u8(..4) == 0 {
+                    text.push('\n');
+                }
+            }
+            if round % 5 == 2 {
+                text = text.replace('\n', "\r\n");
+            }
+            if round % 2 == 0 {
+                for _ in 0..rng.usize(1..6) {
+                    estragar(&mut rng, &mut text, &alphabet);
+                }
+            }
+            somar(&mut fnv, &text);
+        }
+        fnv.0
+    }
+
+    /// Tirados do código de antes (run 52521114340). Nunca regravar para acomodar uma otimização.
+    const ESPERADOS: &[(&str, u64)] = &[
+        ("tabelas", 0x1b9ac580bd7fb96d),
+        ("callouts", 0x3897c812e13eeb6c),
+        ("marca", 0x24dbf5b259ef237a),
+        ("html", 0xd1b67c6fd24e7b2c),
+        ("dolar", 0x026fa84b43c269d6),
+        ("propriedades", 0x33269b84a1daed9b),
+        ("crlf", 0x6a23a7f40b20f4c1),
+        ("emojis", 0x50156688f447ca14),
+        ("rodape", 0x917cbb59843be4a1),
+        ("codigo", 0x90012dd86a395a42),
+        ("listas", 0x74d5e5437e2441f3),
+        ("links", 0x8ac5c7364d85305f),
+        ("vazio", 0x53b6b90ac74d96f1),
+        ("mistura", 0x32c73343d45e18e0),
+    ];
+
+    #[test]
+    fn a_analise_da_o_mesmo_resultado_de_antes_da_otimizacao() {
+        let mut obtidos = Vec::new();
+        for (index, (family, fragments)) in FAMILIAS.iter().enumerate() {
+            let seed = 20261229 + index as u64;
+            obtidos.push((*family, resumo(fragments, seed, 60)));
+        }
+        let todos: Vec<&str> = FAMILIAS
+            .iter()
+            .flat_map(|(_, fragments)| fragments.iter().copied())
+            .collect();
+        obtidos.push(("mistura", resumo(&todos, 1, 600)));
+        let lista: String = obtidos
+            .iter()
+            .map(|(family, value)| format!("        (\"{family}\", {value:#018x}),\n"))
+            .collect();
+        assert!(
+            obtidos == ESPERADOS,
+            "a análise mudou de resultado; obtidos:\n{lista}"
+        );
+    }
+}
