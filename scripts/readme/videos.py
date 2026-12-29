@@ -19,7 +19,7 @@ CENAS = ["escrever", "paletas", "grafo", "buscar", "abrir", "arte", "arte2", "de
 TETO_SEGUNDOS = 12
 TETO_GIF = 4 * 1024 * 1024
 # (segundos, bytes do GIF) das cenas com teto próprio: as artes levam mais para ser desenhadas.
-TETOS = {cena: (20, 5 * 1024 * 1024 // 2) for cena in ("arte", "arte2")}
+TETOS = {cena: (30, 5 * 1024 * 1024 // 2) for cena in ("arte", "arte2")}
 # (largura, quadros por segundo): a primeira que couber no teto fica.
 TENTATIVAS_GIF = [(880, 12), (800, 10), (720, 10), (640, 8)]
 VARRIDA = 6
