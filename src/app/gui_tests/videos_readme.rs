@@ -1416,7 +1416,9 @@ impl Filme {
             .iter()
             .max_by(|a, b| a.left().total_cmp(&b.left()))
             .expect("o controle da opacidade");
-        let raio = numero.height() / 2.5;
+        // A folga da bolinha nas pontas fica entre 7 e 13 (depende da altura da linha): com 10, o
+        // clique cai no valor pedido nos dois casos, porque o controle anda de 10 em 10.
+        let raio = 10.0;
         let comeco = numero.left() - 4.0 - TRILHO_DA_OPACIDADE;
         let x = comeco + raio + (TRILHO_DA_OPACIDADE - 2.0 * raio) * valor / 100.0;
         self.mover(egui::pos2(x, numero.center().y), 1);
