@@ -202,3 +202,23 @@ fn c10_cartao_em_edicao_parado_nao_repinta_sem_parar() {
     let nota = session.path("Cartao.md");
     session.wait_for(|_| std::fs::read_to_string(&nota).is_ok_and(|text| text.contains("XYZ")));
 }
+
+#[test]
+fn c11_a_grade_do_quadro_so_e_remontada_quando_muda() {
+    let mut session = Session::open_with(&[("Vazio.canvas", b"{}" as &[u8])]);
+    session.app_mut().open_note(Path::new("Vazio.canvas"));
+    session.settle();
+    session.settle();
+    let montagens = state(&session).grid_builds;
+    assert!(montagens > 0);
+    for _ in 0..10 {
+        session.harness.step();
+    }
+    assert_eq!(state(&session).grid_builds, montagens, "parado não remonta");
+
+    let meio = state(&session).area_for_tests().center();
+    super::canvas::move_to(&mut session, meio);
+    session.harness.event(egui::Event::Zoom(1.25));
+    session.settle();
+    assert!(state(&session).grid_builds > montagens, "zoom remonta");
+}

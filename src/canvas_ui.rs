@@ -213,6 +213,11 @@ pub struct CanvasState {
     /// O que o último desenho escolheu mostrar em cada cartão (só para os testes de GUI).
     #[cfg(test)]
     shown: RefCell<HashMap<String, String>>,
+    /// Os pontos do fundo do último desenho.
+    grid: Option<Grid>,
+    /// Quantas vezes os pontos do fundo foram montados.
+    #[cfg(test)]
+    pub grid_builds: usize,
     /// Quantos quadros a edição de um cartão de nota pediu.
     #[cfg(test)]
     pub edit_repaints: usize,
@@ -254,6 +259,9 @@ impl CanvasState {
             notice: None,
             #[cfg(test)]
             shown: RefCell::default(),
+            grid: None,
+            #[cfg(test)]
+            grid_builds: 0,
             #[cfg(test)]
             edit_repaints: 0,
         }
@@ -771,6 +779,20 @@ impl Manager {
         self.states
             .get_mut(&tab.id())
             .filter(|state| state.path == tab.document.path)
+    }
+
+    /// Fim do quadro da tela: se o atlas de letras cresceu depois que os pontos do fundo foram
+    /// montados, pede mais um quadro, que os remonta.
+    pub fn conferir_grade(&mut self, ctx: &egui::Context) {
+        let atlas = ctx.fonts(|fonts| fonts.font_image_size());
+        for state in self.states.values_mut() {
+            if let Some(grid) = &mut state.grid
+                && std::mem::take(&mut grid.painted)
+                && grid.atlas != atlas
+            {
+                ctx.request_repaint();
+            }
+        }
     }
 
     /// Grava nos documentos o texto de cartão, grupo ou aresta que está sendo digitado (antes de
@@ -1343,7 +1365,7 @@ fn show_canvas(
     }
 
     // --- Desenho -----------------------------------------------------------------------------
-    paint_background(ui, &painter, rect, state);
+    let dots = paint_background(ui, &painter, rect, state);
     paint_groups_and_nodes(ui, &painter, state, notes);
     paint_edges(ui, &painter, state);
     paint_selection_tools(&painter, state, ui);
@@ -1395,6 +1417,11 @@ fn show_canvas(
     }
     if only_its_own_note(state, tab) && state.drag.is_none() && !state.is_editing() {
         paint_empty_board_hint(ui, rect);
+    }
+    // Os pontos vão para o lugar guardado no fundo só agora, com os textos do quadro já no atlas
+    // de letras, de onde sai também o disco.
+    if let Some((slot, grid)) = dots {
+        painter.set(slot, egui::Shape::Mesh(grid_mesh(ui.ctx(), state, grid)));
     }
     if changed_text || state.drag.is_some() {
         ui.ctx().request_repaint();
@@ -2986,36 +3013,138 @@ fn node_colors(ui: &egui::Ui, node: &Node, selected: bool) -> (Color32, Stroke) 
     (fill, stroke)
 }
 
-fn paint_background(ui: &egui::Ui, painter: &egui::Painter, rect: egui::Rect, state: &CanvasState) {
+/// Onde os pontos do fundo caem.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Dots {
+    columns: usize,
+    rows: usize,
+    start: Pos2,
+    spacing: f32,
+    color: Color32,
+}
+
+impl Dots {
+    fn new(rect: egui::Rect, origin: Pos2, spacing: f32, color: Color32) -> Self {
+        Self {
+            columns: ((rect.width() / spacing) as usize + 1).min(300),
+            rows: ((rect.height() / spacing) as usize + 1).min(300),
+            start: Pos2::new(
+                rect.min.x + (origin.x - rect.min.x).rem_euclid(spacing),
+                rect.min.y + (origin.y - rect.min.y).rem_euclid(spacing),
+            ),
+            spacing,
+            color,
+        }
+    }
+
+    fn positions(self) -> impl Iterator<Item = Pos2> {
+        (0..self.rows).flat_map(move |row| {
+            (0..self.columns).map(move |column| {
+                Pos2::new(
+                    self.start.x + column as f32 * self.spacing,
+                    self.start.y + row as f32 * self.spacing,
+                )
+            })
+        })
+    }
+}
+
+/// Um ponto do fundo na origem, como o egui o desenha agora (densidade da tela e atlas).
+fn dot_mesh(ctx: &egui::Context, color: Color32) -> egui::Mesh {
+    let shape = egui::epaint::ClippedShape::new(
+        egui::Rect::EVERYTHING,
+        egui::Shape::circle_filled(Pos2::ZERO, 1.0, color),
+    );
+    ctx.tessellate(vec![shape], ctx.pixels_per_point())
+        .into_iter()
+        .find_map(|clipped| match clipped.primitive {
+            egui::epaint::Primitive::Mesh(mesh) => Some(mesh),
+            egui::epaint::Primitive::Callback(_) => None,
+        })
+        .unwrap_or_default()
+}
+
+/// Cópias do ponto em todas as posições, num Mesh só.
+fn dots_mesh(dots: Dots, dot: &egui::Mesh) -> egui::Mesh {
+    let count = dots.columns * dots.rows;
+    let mut mesh = egui::Mesh::with_texture(dot.texture_id);
+    mesh.vertices.reserve(count * dot.vertices.len());
+    mesh.indices.reserve(count * dot.indices.len());
+    for position in dots.positions() {
+        let base = mesh.vertices.len() as u32;
+        mesh.indices
+            .extend(dot.indices.iter().map(|index| base + index));
+        mesh.vertices
+            .extend(dot.vertices.iter().map(|vertex| egui::epaint::Vertex {
+                pos: vertex.pos + position.to_vec2(),
+                ..*vertex
+            }));
+    }
+    mesh
+}
+
+/// Os pontos já montados e o que os fez assim.
+struct Grid {
+    dots: Dots,
+    dot: egui::Mesh,
+    mesh: Arc<egui::Mesh>,
+    atlas: [usize; 2],
+    /// Desenhado neste quadro da tela: falta conferir se o atlas não mudou depois.
+    painted: bool,
+}
+
+/// O Mesh dos pontos, o guardado enquanto lugar, cor e ponto forem os mesmos.
+fn grid_mesh(ctx: &egui::Context, state: &mut CanvasState, dots: Dots) -> Arc<egui::Mesh> {
+    let atlas = ctx.fonts(|fonts| fonts.font_image_size());
+    let dot = dot_mesh(ctx, dots.color);
+    if let Some(grid) = &mut state.grid
+        && grid.dots == dots
+        && grid.dot == dot
+    {
+        grid.atlas = atlas;
+        grid.painted = true;
+        return grid.mesh.clone();
+    }
+    #[cfg(test)]
+    {
+        state.grid_builds += 1;
+    }
+    let mesh = Arc::new(dots_mesh(dots, &dot));
+    state.grid = Some(Grid {
+        dots,
+        dot,
+        mesh: mesh.clone(),
+        atlas,
+        painted: true,
+    });
+    mesh
+}
+
+/// Pinta o fundo e devolve o lugar (e a conta) dos pontos, que entram depois.
+fn paint_background(
+    ui: &egui::Ui,
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    state: &CanvasState,
+) -> Option<(egui::layers::ShapeIdx, Dots)> {
     painter.rect_filled(rect, 0.0, ui.visuals().extreme_bg_color);
     let spacing = 20.0 * state.camera.zoom;
     if spacing < 8.0 {
-        return;
+        return None;
     }
-    let origin = state.origin();
-    let dot = ui
+    let color = ui
         .visuals()
         .widgets
         .noninteractive
         .bg_stroke
         .color
         .gamma_multiply(0.6);
-    let start_x = rect.min.x + (origin.x - rect.min.x).rem_euclid(spacing);
-    let start_y = rect.min.y + (origin.y - rect.min.y).rem_euclid(spacing);
-    let columns = ((rect.width() / spacing) as usize + 1).min(300);
-    let rows = ((rect.height() / spacing) as usize + 1).min(300);
-    for row in 0..rows {
-        for column in 0..columns {
-            painter.circle_filled(
-                Pos2::new(
-                    start_x + column as f32 * spacing,
-                    start_y + row as f32 * spacing,
-                ),
-                1.0,
-                dot,
-            );
-        }
+    let dots = Dots::new(rect, state.origin(), spacing, color);
+    // Num quadro de passagem a área pode vir sem medida (posições NaN): não há onde pôr pontos.
+    if !dots.start.is_finite() {
+        return None;
     }
+    Some((painter.add(egui::Shape::Noop), dots))
 }
 
 fn paint_groups_and_nodes(
@@ -4301,5 +4430,49 @@ fn paint_board_card(
                     text_color,
                 );
         }
+    }
+}
+
+#[cfg(test)]
+mod c11 {
+    use super::*;
+
+    /// O Mesh único tem exatamente os vértices que o egui daria para um círculo por ponto.
+    #[test]
+    fn a_grade_num_mesh_so_e_a_mesma_dos_circulos() {
+        let ctx = egui::Context::default();
+        let mut checked = 0;
+        ctx.run_ui(Default::default(), |ui| {
+            let ctx = ui.ctx();
+            let color = Color32::from_rgba_premultiplied(40, 50, 60, 120);
+            let rect = egui::Rect::from_min_size(Pos2::new(13.3, 27.9), Vec2::new(411.7, 233.1));
+            for (zoom, origin) in [(1.0, Pos2::new(5.0, 9.0)), (0.437, Pos2::new(-371.2, 88.8))] {
+                let dots = Dots::new(rect, origin, 20.0 * zoom, color);
+                let circles = dots
+                    .positions()
+                    .map(|position| {
+                        egui::epaint::ClippedShape::new(
+                            egui::Rect::EVERYTHING,
+                            egui::Shape::circle_filled(position, 1.0, color),
+                        )
+                    })
+                    .collect();
+                let direct = ctx.tessellate(circles, ctx.pixels_per_point());
+                let [direct] = direct.as_slice() else {
+                    panic!("um Mesh só: {}", direct.len());
+                };
+                let egui::epaint::Primitive::Mesh(direct) = &direct.primitive else {
+                    panic!("Mesh");
+                };
+                let mesh = dots_mesh(dots, &dot_mesh(ctx, color));
+                assert!(!mesh.vertices.is_empty());
+                assert_eq!(mesh.texture_id, direct.texture_id);
+                assert_eq!(mesh.indices, direct.indices);
+                assert_eq!(mesh.vertices, direct.vertices);
+                checked += 1;
+            }
+        })
+        .drop_without_applying_deltas();
+        assert!(checked >= 2);
     }
 }

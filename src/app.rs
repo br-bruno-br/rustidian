@@ -10603,6 +10603,7 @@ impl NotesApp {
                     .map_or(0, |tab| tab.document.text.len())
             );
         }
+        self.canvases.conferir_grade(&ctx);
         crate::ui_probe::flush(&ctx);
         if self.first_frame {
             eprintln!(
