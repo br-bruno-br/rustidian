@@ -464,6 +464,25 @@ fn new_revision() -> u64 {
     NEXT_REVISION.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
+/// O índice dos backlinks: para cada alvo, os números das notas que têm link para ele, em ordem
+/// crescente e sem repetição.
+#[derive(Clone)]
+struct Incoming {
+    /// `notes[i]`: quem aponta para a nota `i`.
+    notes: Vec<Vec<u32>>,
+    /// Os alvos que não são nota: imagem, `.canvas`, desenho, arquivo de texto.
+    others: HashMap<PathBuf, Vec<u32>>,
+}
+
+/// Os alvos de uma nota, em buffers que passam de nota em nota.
+#[derive(Default)]
+struct Targets {
+    notes: Vec<u32>,
+    others: Vec<PathBuf>,
+    /// Onde o atalho monta os caminhos.
+    path: String,
+}
+
 #[derive(Clone)]
 pub struct Vault {
     pub root: PathBuf,
@@ -486,7 +505,7 @@ pub struct Vault {
     oversized: std::collections::BTreeSet<PathBuf>,
     paths: HashMap<PathBuf, usize>,
     names: HashMap<String, Vec<usize>>,
-    incoming: std::sync::OnceLock<HashMap<PathBuf, Vec<usize>>>,
+    incoming: std::sync::OnceLock<Incoming>,
     /// Goes up with every change to `notes`, `folders` or `attachments`. See `revision()`.
     revision: u64,
     /// U27B G1: `Some` enquanto outra linha renomeia e reescreve os links. Nada novo é criado e
@@ -1118,7 +1137,11 @@ impl Vault {
             .paths
             .get(Path::new(buf.as_str()))
             // Na raiz, o vizinho e o caminho da raiz são o mesmo.
-            .or_else(|| (start > 0).then(|| self.paths.get(Path::new(file)))?)
+            .or_else(|| {
+                (start > 0)
+                    .then(|| self.paths.get(Path::new(file)))
+                    .flatten()
+            })
             .or_else(|| match self.names.get(file)?.as_slice() {
                 [only] => Some(only),
                 _ => None,
@@ -1126,25 +1149,34 @@ impl Vault {
         Some(note_number(*found))
     }
 
-    /// The notes `text`, as the text of the note at `from`, links to; never `from` itself.
-    fn link_targets(&self, from: &Path, text: &str) -> std::collections::HashSet<PathBuf> {
-        let mut targets = std::collections::HashSet::new();
-        let mut buf = String::new();
-        for (_, link) in reference_spans(text) {
-            let found = match self.resolve_index(from, &link, &mut buf) {
-                Some(number) => self
-                    .notes
-                    .get(number as usize)
-                    .map(|note| note.path.clone()),
-                None => self.resolve_destination(from, &link),
-            };
-            if let Some(target) = found
+    /// O que `text`, como texto da nota `from`, linka, sem repetição e nunca a própria `from`.
+    fn link_targets(&self, from: &Path, text: &str, targets: &mut Targets) {
+        let Targets {
+            notes,
+            others,
+            path,
+        } = targets;
+        notes.clear();
+        others.clear();
+        let own = self.paths.get(from).map(|&index| note_number(index));
+        each_link_target(text, |link| {
+            if let Some(number) = self.resolve_index(from, link, path) {
+                if Some(number) != own {
+                    notes.push(number);
+                }
+            } else if let Some(target) = self.resolve_destination(from, link)
                 && target != from
             {
-                targets.insert(target);
+                match self.paths.get(&target) {
+                    Some(&index) => notes.push(note_number(index)),
+                    None => others.push(target),
+                }
             }
-        }
-        targets
+        });
+        notes.sort_unstable();
+        notes.dedup();
+        others.sort_unstable();
+        others.dedup();
     }
 
     /// A conta de referência dos testes: os alvos de `text` um a um, como caminhos.
@@ -1170,25 +1202,40 @@ impl Vault {
             return;
         }
         let note = &self.notes[index];
-        let before = self.link_targets(&note.path, old);
-        let after = self.link_targets(&note.path, &note.text);
+        let (mut before, mut after) = (Targets::default(), Targets::default());
+        self.link_targets(&note.path, old, &mut before);
+        self.link_targets(&note.path, &note.text, &mut after);
         let Some(incoming) = self.incoming.get_mut() else {
             return;
         };
-        for target in before.difference(&after) {
-            if let Some(sources) = incoming.get_mut(target) {
-                if let Ok(at) = sources.binary_search(&index) {
-                    sources.remove(at);
-                }
+        let source = note_number(index);
+        for target in &before.notes {
+            if after.notes.binary_search(target).is_err()
+                && let Some(sources) = incoming.notes.get_mut(*target as usize)
+            {
+                remove_source(sources, source);
+            }
+        }
+        for target in &before.others {
+            if after.others.binary_search(target).is_err()
+                && let Some(sources) = incoming.others.get_mut(target)
+            {
+                remove_source(sources, source);
                 if sources.is_empty() {
-                    incoming.remove(target);
+                    incoming.others.remove(target);
                 }
             }
         }
-        for target in after.difference(&before) {
-            let sources = incoming.entry(target.clone()).or_default();
-            if let Err(at) = sources.binary_search(&index) {
-                sources.insert(at, index);
+        for target in &after.notes {
+            if before.notes.binary_search(target).is_err()
+                && let Some(sources) = incoming.notes.get_mut(*target as usize)
+            {
+                add_source(sources, source);
+            }
+        }
+        for target in after.others {
+            if before.others.binary_search(&target).is_err() {
+                add_source(incoming.others.entry(target).or_default(), source);
             }
         }
     }
@@ -1628,14 +1675,23 @@ impl Vault {
         targets
     }
 
-    /// Para cada nota, as notas (por índice, em ordem) que têm link para ela. Uma linha só: repartir
+    /// Para cada alvo, as notas (por índice, em ordem) que têm link para ele. Uma linha só: repartir
     /// a extração entre várias deixava a primeira consulta mais rápida, mas subia a memória de pico
     /// acima da do original (alocações de várias linhas ao mesmo tempo).
-    fn incoming_links(&self) -> HashMap<PathBuf, Vec<usize>> {
-        let mut incoming: HashMap<PathBuf, Vec<usize>> = HashMap::new();
+    fn incoming_links(&self) -> Incoming {
+        let mut incoming = Incoming {
+            notes: vec![Vec::new(); self.notes.len()],
+            others: HashMap::new(),
+        };
+        let mut targets = Targets::default();
         for (index, note) in self.notes.iter().enumerate() {
-            for target in self.link_targets(&note.path, &note.text) {
-                incoming.entry(target).or_default().push(index);
+            self.link_targets(&note.path, &note.text, &mut targets);
+            let source = note_number(index);
+            for &target in &targets.notes {
+                incoming.notes[target as usize].push(source);
+            }
+            for target in targets.others.drain(..) {
+                incoming.others.entry(target).or_default().push(source);
             }
         }
         incoming
@@ -1643,11 +1699,14 @@ impl Vault {
 
     pub fn backlinks(&self, path: &Path) -> Vec<&Note> {
         let incoming = self.incoming.get_or_init(|| self.incoming_links());
-        incoming
-            .get(path)
+        let sources = match self.paths.get(path) {
+            Some(&index) => incoming.notes.get(index),
+            None => incoming.others.get(path),
+        };
+        sources
             .into_iter()
             .flatten()
-            .map(|&index| &self.notes[index])
+            .map(|&source| &self.notes[source as usize])
             .collect()
     }
 }
@@ -1678,12 +1737,22 @@ fn note_number(index: usize) -> u32 {
 /// não é um dos que `is_text_document` aceita sem extensão.
 fn is_simple_name(name: &str) -> bool {
     !name.is_empty()
-        && !name
-            .bytes()
-            .any(|byte| matches!(byte, b'/' | b'\\' | b'.' | b'%' | b':'))
+        && !name.contains(['/', '\\', '.', '%', ':'])
         && !["makefile", "dockerfile", "justfile", "license"]
             .iter()
             .any(|known| name.eq_ignore_ascii_case(known))
+}
+
+fn add_source(sources: &mut Vec<u32>, source: u32) {
+    if let Err(at) = sources.binary_search(&source) {
+        sources.insert(at, source);
+    }
+}
+
+fn remove_source(sources: &mut Vec<u32>, source: u32) {
+    if let Ok(at) = sources.binary_search(&source) {
+        sources.remove(at);
+    }
 }
 
 /// The rules a link finds a note by, over any index of notes: `Vault::resolve` asks the one on
@@ -2075,6 +2144,25 @@ fn reference_spans(text: &str) -> Vec<(std::ops::Range<usize>, String)> {
 /// between `<` and `>`.
 pub(crate) fn may_hold_markdown_links(text: &str) -> bool {
     text.contains("](") || text.contains("]:") || text.contains('<')
+}
+
+/// O alvo de cada link de `text`, como `resolve_destination` o recebe.
+fn each_link_target(text: &str, mut found: impl FnMut(&str)) {
+    if may_hold_markdown_links(text) {
+        for (_, target) in reference_spans(text) {
+            found(&target);
+        }
+    } else if text.contains("[[") {
+        // Só wiki-links: sem o parse de Markdown e sem criar texto.
+        each_wiki_in(text, &code_ranges(text), &math_spans(text), |_, target| {
+            // Numa tabela o separador do apelido vem escapado: [[Nota\|Nome]].
+            if target.contains("\\|") {
+                found(&target.replace("\\|", "|"));
+            } else {
+                found(target);
+            }
+        });
+    }
 }
 
 /// Every link of `text`, wiki and Markdown, in order, outside code, math and front matter; and
