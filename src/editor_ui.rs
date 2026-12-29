@@ -1273,6 +1273,7 @@ fn snap_crlf(text: &str, range: CCursorRange) -> Option<CCursorRange> {
 
 /// Nota CRLF: antes do TextEdit, Backspace no começo da linha, Delete no fim dela e a seta para a
 /// direita passam pelo `\r\n` como por uma quebra só.
+///
 /// Um cursor que já está entre o `\r` e o `\n` (posto pela busca, por um salto) sai dali antes
 /// de a tecla agir, senão o Backspace apagaria só o `\r`.
 fn cross_crlf(ui: &egui::Ui, id: egui::Id, text: &str) {
@@ -6628,7 +6629,7 @@ mod optimisation_tests {
             let length = text.chars().count();
             let folds = [
                 Vec::new(),
-                vec![0..length.min(3)],
+                std::iter::once(0..length.min(3)).collect(),
                 vec![length / 2..length, length..length, 1..1],
             ];
             for callout_folds in [HashMap::new(), folded] {

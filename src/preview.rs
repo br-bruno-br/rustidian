@@ -1137,7 +1137,7 @@ fn render(
         let follow = show_blocks(
             ui,
             &parsed.blocks,
-            &links,
+            links,
             anchor,
             &mut task,
             from,
