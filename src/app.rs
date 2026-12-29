@@ -260,6 +260,8 @@ pub struct NotesApp {
     pane_title: crate::title_ui::Title,
     pane_properties: crate::properties_ui::Properties,
     pane_state_owner: usize,
+    /// O painel que acabou de fechar, até o próximo alinhamento.
+    pane_closed: Option<usize>,
     pending_anchor: Option<String>,
     new_tab_gesture: bool,
     /// Ctrl+Alt+clique (ou Ctrl+Alt+Enter) num link: abrir no outro painel.
@@ -427,6 +429,7 @@ impl NotesApp {
             pane_title: Default::default(),
             pane_properties: Default::default(),
             pane_state_owner: 0,
+            pane_closed: None,
             pending_anchor: None,
             new_tab_gesture: false,
             split_gesture: false,
@@ -3633,6 +3636,7 @@ impl NotesApp {
                 self.pane_title = Default::default();
                 self.pane_properties = Default::default();
                 self.pane_state_owner = self.panes.focus();
+                self.pane_closed = None;
                 self.pending_anchor = None;
                 self.status = format!("Espaço de trabalho carregado: {name}");
                 self.focus_editor();
@@ -5126,7 +5130,15 @@ impl NotesApp {
     fn sync_panes(&mut self) {
         let live: Vec<u64> = self.tabs.iter().map(Tab::id).collect();
         let current = self.tabs.get(self.active).map(Tab::id);
+        // Qual painel ficou sem abas vivas (o sem foco primeiro): é o que o ajuste fecha.
+        let (count, focus) = (self.panes.len(), self.panes.focus());
+        let emptied = (0..count)
+            .filter(|&pane| self.panes.tabs_of(pane).iter().all(|id| !live.contains(id)))
+            .min_by_key(|&pane| pane == focus);
         self.panes.reconcile(&live, current);
+        if self.panes.len() < count {
+            self.pane_closed = emptied;
+        }
         let wanted = self.panes.focused_active();
         if wanted != current {
             self.active_from_panes();
@@ -5244,6 +5256,7 @@ impl NotesApp {
             return;
         }
         self.panes.close_pane(pane);
+        self.pane_closed = Some(pane);
         self.active_from_panes();
         self.find = Default::default();
         self.focus_editor();
@@ -5260,7 +5273,10 @@ impl NotesApp {
             self.panes.unshow(pane, id);
             match self.panes.tabs_of(pane).last().copied() {
                 Some(next) => self.panes.show_in(pane, next),
-                None => self.panes.close_pane(pane),
+                None => {
+                    self.panes.close_pane(pane);
+                    self.pane_closed = Some(pane);
+                }
             }
             self.active_from_panes();
             self.focus_editor();
@@ -5273,6 +5289,16 @@ impl NotesApp {
     /// O foco mudou de painel: o título e as propriedades de cada um vão junto com ele, ou o
     /// nome que estava sendo digitado num painel se perderia.
     fn align_pane_state(&mut self) {
+        // Um painel fechou: fica o título e as propriedades do painel que sobrou. Ajusta aqui,
+        // fora do desenho dos painéis, onde nada está trocado.
+        if let Some(closed) = self.pane_closed.take() {
+            if self.pane_state_owner == closed {
+                self.swap_pane_state();
+            }
+            self.pane_title = Default::default();
+            self.pane_properties = Default::default();
+            self.pane_state_owner = self.panes.focus();
+        }
         let focus = self.panes.focus();
         if self.pane_state_owner != focus {
             self.swap_pane_state();
