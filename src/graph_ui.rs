@@ -261,11 +261,14 @@ impl Manager {
         self.local = Pane::default();
     }
 
-    fn poll(&mut self) {
+    /// `true` se o cálculo em andamento morreu sem resposta.
+    fn poll(&mut self) -> bool {
+        let mut died = false;
         let result = match self.worker.as_ref().map(Receiver::try_recv) {
             Some(Ok(ready)) => Some(ready),
             // A thread morreu sem responder: solta o "calculando" para pedir outro cálculo.
             Some(Err(TryRecvError::Disconnected)) => {
+                died = true;
                 self.worker = None;
                 self.failures = self.failures.saturating_add(1);
                 None
@@ -295,6 +298,7 @@ impl Manager {
                 pane.ready = Some(Arc::new(ready));
             }
         }
+        died
     }
 
     pub fn show(
@@ -325,7 +329,10 @@ impl Manager {
         local: bool,
         blocked: bool,
     ) -> Option<Action> {
-        self.poll();
+        // Sem repintar, o cálculo seguinte só seria pedido no próximo gesto.
+        if self.poll() {
+            ui.ctx().request_repaint();
+        }
         theme::menu_style(ui);
         if self.source.is_none() {
             self.source = Some(Arc::new(vault.clone()));
@@ -607,7 +614,13 @@ impl Manager {
             painter.text(
                 rect.left_bottom() + egui::vec2(12.0, -12.0),
                 egui::Align2::LEFT_BOTTOM,
-                "Atualizando o grafo…",
+                if self.failures < MAX_FAILURES {
+                    "Atualizando o grafo…"
+                } else {
+                    rustidian::i18n::t(
+                        "The graph could not be computed; it will try again when something changes.",
+                    )
+                },
                 FontId::proportional(12.0),
                 ui.visuals().weak_text_color(),
             );
@@ -1532,10 +1545,10 @@ mod rev_c15 {
         let mut manager = Manager::default();
         let (sender, receiver) = mpsc::channel::<Ready>();
         manager.worker = Some(receiver);
-        manager.poll();
+        assert!(!manager.poll());
         assert!(manager.worker.is_some(), "ainda calculando");
         drop(sender);
-        manager.poll();
+        assert!(manager.poll(), "avisa para repintar");
         assert!(
             manager.worker.is_none(),
             "a thread morreu: pode pedir outro cálculo"

@@ -529,6 +529,9 @@ pub fn t(english: &str) -> &str {
         }
         "The rename was interrupted." => "O renomear foi interrompido.",
         // Revisão F3: quadro
+        "The graph could not be computed; it will try again when something changes." => {
+            "Não foi possível calcular o grafo; ele tenta de novo quando algo mudar."
+        }
         "The board changed and the edit was not saved" => {
             "O quadro mudou e a edição não foi gravada"
         }
