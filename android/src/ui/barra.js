@@ -25,6 +25,10 @@ let painel = null;
 let vivo = true;
 // A última troca grande, que o desfazer do campo não alcança.
 let grande = null;
+// Depois dela, quantos desfazeres do campo ainda podem ser refeitos. Os de antes apontam para
+// um texto que não existe mais: refazê-los escreveria no lugar errado.
+let refaziveis = 0;
+const SEM_REFAZER = 'Não dá para refazer o que foi desfeito antes de uma mudança grande.';
 const avisados = new WeakSet(); // o aviso da troca grande sai uma vez por nota
 const tocados = new WeakSet();
 
@@ -36,17 +40,38 @@ const avisar = (msg) => (window.__avisoSolto ? window.__avisoSolto(msg) : dioxus
 // (ui/ponte.rs), que pergunta aqui antes de avisar o Rust. Fica instalado uma vez: a entrada do
 // histórico pode ser desfeita depois que a tela já saiu.
 const voltar = window.__painel || (window.__painel = {
-  aberto: false,
-  engolir: 0,
+  aberto: false, // há um painel na tela
+  entrada: false, // há uma entrada nossa no histórico
+  engolir: 0, // `history.back()` nossos cujo `popstate` ainda não chegou
   fechar: null,
+  // Com um `back` a caminho a entrada só é criada quando ele chegar: criada antes, ele se
+  // perderia e o Voltar seguinte seria engolido.
+  marcar() {
+    if (this.engolir || this.entrada) return;
+    this.entrada = true;
+    history.pushState({ painel: true }, '');
+  },
+  abrir() {
+    this.aberto = true;
+    this.marcar();
+  },
+  desfazer() {
+    this.aberto = false;
+    if (!this.entrada) return;
+    this.entrada = false;
+    this.engolir++;
+    history.back();
+  },
   // `true` se este `popstate` era do painel.
   consumir() {
     if (this.engolir) {
       this.engolir--;
+      if (this.aberto) this.marcar();
       return true;
     }
     if (!this.aberto) return false;
     this.aberto = false;
+    this.entrada = false;
     if (this.fechar) this.fechar();
     return true;
   },
@@ -83,11 +108,7 @@ function esconderPaineis() {
 
 function fecharPainel() {
   esconderPaineis();
-  if (voltar.aberto) {
-    voltar.aberto = false;
-    voltar.engolir++;
-    history.back();
-  }
+  voltar.desfazer();
 }
 voltar.fechar = esconderPaineis;
 
@@ -108,10 +129,7 @@ function alternarPainel(nome, botao, ta) {
     alvo.scrollTop = 0;
   }
   botao.setAttribute('aria-expanded', 'true');
-  if (!voltar.aberto) {
-    history.pushState({ painel: true }, '');
-    voltar.aberto = true;
-  }
+  voltar.abrir();
 }
 
 function mostrarFaixa(nome) {
@@ -143,11 +161,20 @@ function trocarDireto(ta, ini, fim, novo) {
 // Troca só o trecho `ini..fim` de `antes` por `novo`.
 function trocar(ta, antes, m) {
   const esperado = antes.slice(0, m.ini) + m.novo + antes.slice(m.fim);
-  if (esperado === antes) return;
+  if (esperado === antes || ta.readOnly) return;
   const texto = window.__texto;
   // Cada linha inserida geraria um `input`: seguramos e sai um só, com o trecho final.
   if (texto) texto.segurar();
   aplicando = true;
+  try {
+    escrever(ta, antes, esperado, m);
+  } finally {
+    aplicando = false;
+    if (texto) texto.soltar(ta);
+  }
+}
+
+function escrever(ta, antes, esperado, m) {
   if (m.novo.split('\n').length - 1 > LINHAS_DE_UMA_VEZ) {
     grande = { ta, antes, depois: esperado, ini: m.ini, velho: antes.slice(m.ini, m.fim), novo: m.novo, desfeita: false };
     trocarDireto(ta, m.ini, m.fim, m.novo);
@@ -173,8 +200,6 @@ function trocar(ta, antes, m) {
       ta.dispatchEvent(new Event('input', { bubbles: true }));
     }
   }
-  aplicando = false;
-  if (texto) texto.soltar(ta);
 }
 
 // Desfaz (ou refaz) a troca grande, se o texto está como ela deixou.
@@ -184,12 +209,25 @@ function voltarGrande(ta, refazer) {
   if (ta.value !== (refazer ? g.antes : g.depois)) return false;
   const texto = window.__texto;
   if (texto) texto.segurar();
-  if (refazer) trocarDireto(ta, g.ini, g.ini + g.velho.length, g.novo);
-  else trocarDireto(ta, g.ini, g.ini + g.novo.length, g.velho);
-  g.desfeita = !refazer;
-  if (texto) texto.soltar(ta);
+  try {
+    if (refazer) trocarDireto(ta, g.ini, g.ini + g.velho.length, g.novo);
+    else trocarDireto(ta, g.ini, g.ini + g.novo.length, g.velho);
+    g.desfeita = !refazer;
+  } finally {
+    if (texto) texto.soltar(ta);
+  }
   return true;
 }
+
+const podeRefazer = (ta) => !grande || grande.ta !== ta || refaziveis > 0;
+
+// Conta o que o desfazer do campo ainda pode refazer depois de uma troca grande.
+const aoMudar = (e) => {
+  if (!grande || e.target !== grande.ta) return;
+  if (e.inputType === 'historyUndo') refaziveis++;
+  else if (e.inputType === 'historyRedo') refaziveis = Math.max(0, refaziveis - 1);
+  else refaziveis = 0;
+};
 
 function aplicar(ta, antes, m) {
   focar(ta);
@@ -208,7 +246,7 @@ function receber(resposta) {
     return;
   }
   const mesmo = ta.value === pedido.texto;
-  if (mesmo && resposta.m) {
+  if (mesmo && resposta.m && !ta.readOnly) {
     aplicar(ta, pedido.texto, resposta.m);
   } else if (!mesmo && resposta.nome) {
     // A imagem já está gravada e o texto mudou: pede a inserção de novo, no texto de agora.
@@ -282,6 +320,10 @@ async function anexar(arquivo, onde) {
     return;
   }
   const ta = onde.ta;
+  if (ta.readOnly) {
+    avisar('A imagem não entrou: a nota ainda está em só leitura.');
+    return;
+  }
   focar(ta);
   if (ta.value === onde.texto) ta.setSelectionRange(onde.ini, onde.fim);
   pedir({ t: 'imagem', dados, reduzida }, ta, 20000);
@@ -330,6 +372,11 @@ const aoClicar = (e) => {
   const ta = campo();
   if (!botao || !ta) return;
   const { acao, cmd } = botao.dataset;
+  // Nota grande ainda em só leitura: nada escreve nela.
+  if (ta.readOnly && (acao || cmd === 'imagem' || cmd === 'desfazer' || cmd === 'refazer')) {
+    avisar('A nota ainda está em só leitura. Toque no texto e tente de novo.');
+    return;
+  }
   if (acao) {
     fecharPainel();
     focar(ta);
@@ -364,7 +411,9 @@ const aoClicar = (e) => {
       fecharPainel();
       focar(ta);
       encerrarComposicao(ta);
-      if (!voltarGrande(ta, true)) document.execCommand('redo');
+      if (voltarGrande(ta, true)) break;
+      if (podeRefazer(ta)) document.execCommand('redo');
+      else avisar(SEM_REFAZER);
       break;
     case 'teclado':
       fecharPainel();
@@ -384,6 +433,12 @@ const aoCompor = (e) => { compondo = e.type !== 'compositionend'; };
 
 // Enter em lista, tarefa ou citação. Durante a composição do teclado, não se mexe.
 const antesDeDigitar = (e) => {
+  // O refazer do teclado segue a mesma regra do botão.
+  if (e.inputType === 'historyRedo' && e.target === campo() && !podeRefazer(e.target)) {
+    e.preventDefault();
+    avisar(SEM_REFAZER);
+    return;
+  }
   if (aplicando || e.isComposing || !e.cancelable) return;
   const quebra = e.inputType === 'insertLineBreak' || e.inputType === 'insertParagraph'
     || (e.inputType === 'insertText' && e.data === '\n');
@@ -415,6 +470,7 @@ const ouvintes = [
   ['compositionstart', aoCompor],
   ['compositionend', aoCompor],
   ['beforeinput', antesDeDigitar],
+  ['input', aoMudar],
 ];
 ouvintes.forEach(([nome, f]) => document.addEventListener(nome, f, true));
 if (visivel) visivel.addEventListener('resize', medirTeclado);

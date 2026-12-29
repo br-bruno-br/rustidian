@@ -48,7 +48,7 @@ if (sorteados) {
 const janela = { addEventListener() {} };
 const documento = { addEventListener() {}, querySelectorAll: () => [] };
 new Function('window', 'document', 'MutationObserver', ler('ui/texto.js'))(janela, documento, class { observe() {} });
-const { diferenca, partes } = janela.__texto;
+const { diferenca, partes, resumo } = janela.__texto;
 const longo = 'ação 🦀 '.repeat(700);
 const pares = [
   ['', 'a'], ['a', ''], ['abc', 'abXc'], ['um dois', 'um **dois**'], ['coração', 'coraçã'],
@@ -58,10 +58,10 @@ const pares = [
 ];
 const casosEspelho = pares.map(([antes, depois]) => {
   const d = diferenca(antes, depois);
-  return { antes, depois, partes: partes(d.a, d.b, d.s, antes.length) };
+  return { antes, depois, resumo: resumo(depois), partes: partes(d.a, d.b, d.s, antes.length) };
 });
 // O texto inteiro de novo (quando o Rust recusa o trecho).
-casosEspelho.push({ antes: 'qualquer coisa', depois: longo, partes: partes(0, null, longo, null) });
+casosEspelho.push({ antes: 'qualquer coisa', depois: longo, resumo: resumo(longo), partes: partes(0, null, longo, null) });
 for (const c of casosEspelho) {
   let t = c.antes;
   for (const p of c.partes) t = t.slice(0, p.a) + p.s + t.slice(p.b ?? t.length);

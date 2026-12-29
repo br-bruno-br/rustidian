@@ -28,6 +28,16 @@ struct Parte {
     /// Último pedaço: o texto está inteiro.
     #[serde(default)]
     f: bool,
+    /// Só conferência (com `n`): o resumo do texto que o campo tem.
+    #[serde(default)]
+    resumo: Option<u32>,
+}
+
+/// FNV-1a das unidades UTF-16: a mesma conta do `texto.js`.
+fn resumo(texto: &str) -> u32 {
+    texto.encode_utf16().fold(0x811c_9dc5, |h, u| {
+        (h ^ u32::from(u)).wrapping_mul(0x0100_0193)
+    })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -37,6 +47,8 @@ pub enum Recebido {
     Parcial,
     /// Aplicado e completo.
     Completo,
+    /// A conferência bateu: o texto daqui é o do campo.
+    Confere,
     /// Não bate com o que há aqui: o JavaScript manda o texto inteiro de novo.
     Recusado,
 }
@@ -89,6 +101,13 @@ impl Espelho {
         if p.n.is_some_and(|n| n != self.texto.encode_utf16().count()) {
             return Recebido::Recusado;
         }
+        if let Some(r) = p.resumo {
+            return if r == resumo(&self.texto) {
+                Recebido::Confere
+            } else {
+                Recebido::Recusado
+            };
+        }
         let Some(a) = byte_exato(&self.texto, p.a) else {
             return Recebido::Recusado;
         };
@@ -136,7 +155,33 @@ mod testes {
                 assert_eq!(manda(&mut e, p.clone()), esperado, "{antes:?} {p}");
             }
             assert_eq!(e.texto(), depois, "de {antes:?}");
+            // O resumo calculado pelo JavaScript bate com o daqui.
+            let n = depois.encode_utf16().count();
+            assert_eq!(
+                manda(&mut e, json!({"resumo": caso["resumo"], "n": n})),
+                Recebido::Confere,
+                "de {antes:?}"
+            );
         }
+    }
+
+    #[test]
+    fn a_conferencia_pega_texto_diferente_do_mesmo_tamanho() {
+        let mut e = Espelho::novo("abcd 🦀");
+        // FNV-1a de "a", conferido à parte.
+        assert_eq!(resumo("a"), 0xe40c_292c);
+        let certo = resumo("abcd 🦀");
+        assert_eq!(
+            manda(&mut e, json!({"resumo": certo, "n": 7})),
+            Recebido::Confere
+        );
+        for errado in [
+            json!({"resumo": resumo("abce 🦀"), "n": 7}),
+            json!({"resumo": certo, "n": 6}),
+        ] {
+            assert_eq!(manda(&mut e, errado), Recebido::Recusado);
+        }
+        assert_eq!(e.texto(), "abcd 🦀");
     }
 
     #[test]
