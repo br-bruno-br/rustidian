@@ -680,10 +680,8 @@ impl Markdown {
                 style.hidden = false;
             });
         }
-        let spans = styles.spans(text, &maths);
-        styles.recycle();
         Self {
-            spans,
+            spans: styles.spans(text, &maths),
             heading_starts,
             item_starts,
             quotes,
@@ -711,29 +709,6 @@ fn starts_numbered(item: &str) -> bool {
             .is_none_or(|next| next.is_whitespace())
 }
 
-thread_local! {
-    /// Os vetores da última análise deste fio, vazios: a próxima não pede tudo de novo.
-    static SPARE: std::cell::Cell<Styles> = const {
-        std::cell::Cell::new(Styles {
-            ids: Vec::new(),
-            palette: Vec::new(),
-            edge: Vec::new(),
-        })
-    };
-}
-
-/// O máximo de memória que um fio guarda entre análises: uma nota gigante não fica presa.
-const SPARE_LIMIT: usize = 1 << 20;
-
-/// `buffer`, que chega vazio, com `len` zeros; o espaço que já tem é reaproveitado.
-fn zeros<T: Copy + Default>(buffer: &mut Vec<T>, len: usize) {
-    if buffer.capacity() < len {
-        *buffer = vec![T::default(); len];
-    } else {
-        buffer.resize(len, T::default());
-    }
-}
-
 /// One style per byte, plus every offset where a patch began or ended: a span
 /// can only change there, so building spans compares styles at those offsets
 /// instead of at every character.
@@ -741,7 +716,6 @@ fn zeros<T: Copy + Default>(buffer: &mut Vec<T>, len: usize) {
 /// A byte holds the index of its style in `palette`, not the style: a style is
 /// about ten times the size of the index, and a large note would take and give
 /// back megabytes on every parse.
-#[derive(Default)]
 struct Styles {
     ids: Vec<u32>,
     /// May hold a style twice (`intern` only looks at the latest ones), so two
@@ -753,24 +727,10 @@ struct Styles {
 
 impl Styles {
     fn new(len: usize) -> Self {
-        // `take` deixa o fio sem vetores: uma análise aninhada ou interrompida não os suja.
-        let mut styles = SPARE.take();
-        zeros(&mut styles.ids, len);
-        zeros(&mut styles.edge, len / 64 + 1);
-        styles.palette.push(Style::default());
-        styles
-    }
-
-    /// Devolve os vetores, vazios, para a próxima análise deste fio.
-    fn recycle(mut self) {
-        let bytes = self.ids.capacity() * size_of::<u32>()
-            + self.edge.capacity() * size_of::<u64>()
-            + self.palette.capacity() * size_of::<Style>();
-        if bytes <= SPARE_LIMIT {
-            self.ids.clear();
-            self.edge.clear();
-            self.palette.clear();
-            SPARE.set(self);
+        Self {
+            ids: vec![0; len],
+            palette: vec![Style::default()],
+            edge: vec![0; len / 64 + 1],
         }
     }
 
@@ -2754,41 +2714,6 @@ pub fn is_wrapped(text: &str, selection: Range<usize>, opening: &str, closing: &
 #[cfg(test)]
 mod span_tests {
     use super::*;
-
-    #[test]
-    fn vetores_reaproveitados_voltam_limpos_e_sem_prender_memoria() {
-        let parse = |text: &str| format!("{:?}", Markdown::parse(text).spans);
-        // Quantos itens e quanto espaço de `ids` o fio guarda.
-        let spare = || {
-            let styles = SPARE.take();
-            let kept = (
-                styles.ids.len() + styles.edge.len() + styles.palette.len(),
-                styles.ids.capacity(),
-            );
-            SPARE.set(styles);
-            kept
-        };
-        let short = "**a** [[b]] ==π== `c`\n";
-        let expected = parse(short);
-        parse(&"# _t_ <mark>m</mark>\n".repeat(500));
-        let (used, capacity) = spare();
-        assert_eq!(used, 0);
-        assert!(capacity >= 500 * 20, "{capacity}");
-        assert_eq!(parse(short), expected);
-        // Uma nota gigante não fica guardada.
-        parse(&"*a* b\n".repeat(60_000));
-        assert_eq!(spare(), (0, 0));
-        assert_eq!(parse(short), expected);
-        // Outra análise no meio desta, e esta largada sem devolver: as duas começam limpas.
-        let mut abandoned = Styles::new(64);
-        abandoned.patch(0..64, |style| style.strong = true);
-        let nested = Styles::new(64);
-        assert!(nested.ids.iter().all(|id| *id == 0));
-        assert_eq!(nested.edges().count(), 0);
-        nested.recycle();
-        drop(abandoned);
-        assert_eq!(parse(short), expected);
-    }
 
     /// Random notes built from every construct the parser decorates, then
     /// damaged by random single-byte edits; `Styles::spans` checks itself
