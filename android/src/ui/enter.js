@@ -5,6 +5,12 @@
 function enterMarkdown(texto, ini, fim) {
   const U64 = 18446744073709551615n;
   const branco = (c) => c === ' ' || c === '\t';
+  // O `trim` do Rust (White_Space do Unicode): o do JavaScript difere em U+0085 e U+FEFF.
+  const VAZIOS = '[\\t-\\r \\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]+';
+  const NO_COMECO = new RegExp('^' + VAZIOS);
+  const NO_FIM = new RegExp(VAZIOS + '$');
+  const apararComeco = (s) => s.replace(NO_COMECO, '');
+  const apararFim = (s) => s.replace(NO_FIM, '');
   const inicioDaLinha = (p) => (p ? texto.lastIndexOf('\n', p - 1) + 1 : 0);
   const contar = (s, de, serve) => {
     let n = 0;
@@ -20,7 +26,7 @@ function enterMarkdown(texto, ini, fim) {
     let ate = texto.length - sem.length + 4;
     for (const linha of linhas(sem.slice(4))) {
       ate += linha.length;
-      if (linha.trimEnd() === '---') return ate;
+      if (apararFim(linha) === '---') return ate;
     }
     return 0;
   }
@@ -30,14 +36,14 @@ function enterMarkdown(texto, ini, fim) {
     let pos = fimDoFrontMatter();
     const dentro = (abre, fecha) => abre <= inicio && (inicio < fecha || (fecha === texto.length && inicio === fecha));
     for (const linha of linhas(texto.slice(pos))) {
-      const conteudo = linha.replace(/[\r\n]+$/, '').trimStart();
+      const conteudo = apararComeco(linha.replace(/[\r\n]+$/, ''));
       const marca = conteudo[0];
       const n = contar(conteudo, 0, (c) => c === marca);
       if (!aberto) {
         if ((marca === '`' || marca === '~') && n >= 3 && !(marca === '`' && conteudo.slice(n).includes('`'))) {
           aberto = { abre: pos, marca, n };
         }
-      } else if (marca === aberto.marca && n >= aberto.n && !conteudo.slice(n).trim()) {
+      } else if (marca === aberto.marca && n >= aberto.n && !apararComeco(conteudo.slice(n))) {
         if (dentro(aberto.abre, pos + linha.replace(/[\r\n]+$/, '').length)) return true;
         aberto = null;
       }
@@ -85,7 +91,7 @@ function enterMarkdown(texto, ini, fim) {
     let andando = true;
     let pronto = '';
     for (const linha of linhas(cauda)) {
-      const sem = linha.trimStart();
+      const sem = apararComeco(linha);
       if (sem.startsWith('```') || sem.startsWith('~~~')) naCerca = !naCerca;
       if (andando && !naCerca) {
         const c = comecoDeItem(linha.replace(/[\r\n]+$/, ''));
@@ -128,7 +134,7 @@ function enterMarkdown(texto, ini, fim) {
 
   let depois;
   let cursor;
-  if (!linha.slice(c.fim).trim()) {
+  if (!apararComeco(linha.slice(c.fim))) {
     let sobra;
     if (item) sobra = c.recuo + c.citacao;
     else if (c.citacao.endsWith('> ')) sobra = c.recuo + c.citacao.slice(0, -2);
@@ -137,7 +143,7 @@ function enterMarkdown(texto, ini, fim) {
     cursor = inicio + sobra.length;
     const anteriores = texto.slice(0, inicio).replace(/\n$/, '').split('\n');
     // Sair de uma citação pede uma linha em branco: a de baixo ainda pertenceria a ela.
-    if (!item && !sobra.includes('>') && inicio && anteriores[anteriores.length - 1].trimStart().startsWith('>')) {
+    if (!item && !sobra.includes('>') && inicio && apararComeco(anteriores[anteriores.length - 1]).startsWith('>')) {
       sobra = '\n' + sobra;
       cursor += 1;
     }

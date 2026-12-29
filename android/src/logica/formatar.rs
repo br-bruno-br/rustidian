@@ -1484,9 +1484,10 @@ mod testes {
     #[test]
     #[ignore = "grava um arquivo; é o CI que roda"]
     fn gravar_casos_do_enter() {
-        const PEDACOS: [&str; 24] = [
+        const PEDACOS: [&str; 26] = [
             "- ", "1. ", "9) ", "> ", "* ", "+ ", "```", "~~~", "---", "\n", "\n", "\n", "a", "bc",
-            " ", "  ", "\t", "[ ] ", "[x] ", "🦀", "é", "2. ", "> > ", "\u{feff}",
+            " ", "  ", "\t", "[ ] ", "[x] ", "🦀", "é", "2. ", "> > ", "\u{feff}", "\u{85}",
+            "\u{a0}",
         ];
         let destino = std::env::var("RUSTIDIAN_CASOS").expect("RUSTIDIAN_CASOS");
         let mut x = 0x2545_f491_u64;
