@@ -7931,7 +7931,7 @@ impl NotesApp {
         let result = self
             .vault
             .as_mut()
-            .ok_or_else(|| "Abra um cofre primeiro.".to_owned())
+            .ok_or_else(|| rustidian::operations::MoveFailure::from("Abra um cofre primeiro."))
             .and_then(|vault| vault.begin_move_entries(sources, folder, create));
         self.watch_again(released);
         match result {
@@ -7958,14 +7958,20 @@ impl NotesApp {
                 self.refresh_file_views();
             }
             Ok(None) => self.file_move.moved(None),
-            Err(error) => {
-                self.move_failed(error);
-                self.refresh_file_views();
-            }
+            Err(failure) => self.move_interrupted(failure),
         }
         if let Err(error) = self.write_session() {
             self.error = Some(error);
         }
+    }
+
+    /// Um mover em lote parou no meio: o que ficou no lugar novo leva as abas junto.
+    fn move_interrupted(&mut self, failure: rustidian::operations::MoveFailure) {
+        for (from, to) in &failure.moved {
+            self.relocate_tabs(from, to);
+        }
+        self.move_failed(failure.message);
+        self.refresh_file_views();
     }
 
     fn trash_entries(&mut self, ctx: &egui::Context, sources: &[PathBuf]) {

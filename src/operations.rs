@@ -31,6 +31,35 @@ pub struct MovedEntries {
     pub updates: LinkUpdates,
 }
 
+/// Um movimento em lote que não terminou.
+#[derive(Debug)]
+pub struct MoveFailure {
+    pub message: String,
+    /// Os itens (de, para) que ficaram no lugar novo porque o desfazer também falhou.
+    pub moved: Vec<(PathBuf, PathBuf)>,
+}
+
+impl From<String> for MoveFailure {
+    fn from(message: String) -> Self {
+        Self {
+            message,
+            moved: Vec::new(),
+        }
+    }
+}
+
+impl From<&str> for MoveFailure {
+    fn from(message: &str) -> Self {
+        Self::from(message.to_owned())
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Destinos para os quais o mover em lote finge que o renomear falhou.
+    static MOVE_FAILS: std::cell::RefCell<Vec<PathBuf>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
 impl LinkUpdates {
     pub fn path(&self) -> &Path {
         &self.path
@@ -403,7 +432,7 @@ impl Vault {
         sources: &[PathBuf],
         folder: &Path,
         create: bool,
-    ) -> Result<Option<MovedEntries>> {
+    ) -> std::result::Result<Option<MovedEntries>, MoveFailure> {
         let sources = self.selected_entries(sources)?;
         if sources.iter().any(|source| folder.starts_with(source)) {
             return Err(
@@ -473,13 +502,27 @@ impl Vault {
         for plan in plans {
             let from = plan.from.clone();
             let to = plan.to.clone();
-            if let Err(error) = self.begin_rename(plan) {
+            let step = self.begin_rename(plan);
+            #[cfg(test)]
+            let step = match MOVE_FAILS.with(|fails| fails.borrow().contains(&to)) {
+                true => Err("falha de teste".to_owned()),
+                false => step,
+            };
+            if let Err(error) = step {
                 let mut rollback_errors = Vec::new();
+                let mut stuck = Vec::new();
                 for (original, moved) in completed.iter().rev() {
+                    #[cfg(test)]
+                    if MOVE_FAILS.with(|fails| fails.borrow().contains(original)) {
+                        stuck.push((original.clone(), moved.clone()));
+                        rollback_errors.push("falha de teste no desfazer".to_owned());
+                        continue;
+                    }
                     let rollback = self
                         .plan_entry_move(moved, original, false)
                         .and_then(|plan| self.begin_rename(plan));
                     if let Err(failure) = rollback {
+                        stuck.push((original.clone(), moved.clone()));
                         rollback_errors.push(format!(
                             "{} remains at {}: {failure}",
                             original.display(),
@@ -487,13 +530,16 @@ impl Vault {
                         ));
                     }
                 }
-                return Err(if rollback_errors.is_empty() {
-                    format!("Nenhum item foi movido: {error}")
-                } else {
-                    format!(
-                        "Movimento interrompido: {error}. {}",
-                        rollback_errors.join("; ")
-                    )
+                return Err(MoveFailure {
+                    message: if rollback_errors.is_empty() {
+                        format!("Nenhum item foi movido: {error}")
+                    } else {
+                        format!(
+                            "Movimento interrompido: {error}. {}",
+                            rollback_errors.join("; ")
+                        )
+                    },
+                    moved: stuck,
                 });
             }
             completed.push((from, to));
@@ -1821,5 +1867,40 @@ mod u27_verif {
             vault.resolve_destination(Path::new("Ref.md"), "mapa.excalidraw"),
             Some("arte/Mapa.excalidraw".into())
         );
+    }
+}
+
+#[cfg(test)]
+mod rev_c16 {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn desfazer_que_falha_devolve_o_que_ficou_no_lugar_novo() {
+        let root = tempfile::tempdir().unwrap();
+        for name in ["A.md", "B.md"] {
+            fs::write(root.path().join(name), "x\n").unwrap();
+        }
+        let mut vault = Vault::open(root.path()).unwrap();
+        // B não chega a "d/B.md"; o desfazer de A (para "A.md") também falha.
+        MOVE_FAILS.with(|fails| {
+            *fails.borrow_mut() = vec![PathBuf::from("d").join("B.md"), PathBuf::from("A.md")];
+        });
+        let failure = vault
+            .begin_move_entries(
+                &[PathBuf::from("A.md"), PathBuf::from("B.md")],
+                Path::new("d"),
+                true,
+            )
+            .err()
+            .expect("o movimento falhou");
+        MOVE_FAILS.with(|fails| fails.borrow_mut().clear());
+        assert_eq!(
+            failure.moved,
+            [(PathBuf::from("A.md"), PathBuf::from("d").join("A.md"))]
+        );
+        assert!(failure.message.starts_with("Movimento interrompido"));
+        assert!(root.path().join("d/A.md").exists());
+        assert!(root.path().join("B.md").exists());
     }
 }
