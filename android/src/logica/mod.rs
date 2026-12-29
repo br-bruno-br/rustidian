@@ -6,6 +6,7 @@ pub mod ajustes;
 pub mod busca;
 pub mod cofre;
 pub mod conexao;
+pub mod formatar;
 pub mod leitura;
 pub mod local;
 pub mod markdown;
