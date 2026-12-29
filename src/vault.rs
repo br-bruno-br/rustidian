@@ -1098,6 +1098,20 @@ impl Vault {
         targets
     }
 
+    /// A conta de referência dos testes: os alvos de `text` um a um, como caminhos.
+    #[cfg(test)]
+    fn link_targets_oracle(&self, from: &Path, text: &str) -> std::collections::HashSet<PathBuf> {
+        let mut targets = std::collections::HashSet::new();
+        for (_, link) in reference_spans(text) {
+            if let Some(target) = self.resolve_destination(from, &link)
+                && target != from
+            {
+                targets.insert(target);
+            }
+        }
+        targets
+    }
+
     /// The note at `index` changed text in place (`old` is the previous one). When the backlinks
     /// are already computed, move this note between the targets it stopped and started linking
     /// to; when they are not, the first request computes them from the current notes. The lists
@@ -2488,7 +2502,7 @@ mod backlink_tests {
         assert_eq!(vault.notes.len(), count);
         let mut expected: HashMap<PathBuf, Vec<PathBuf>> = HashMap::new();
         for note in &vault.notes {
-            for target in vault.link_targets(&note.path, &note.text) {
+            for target in vault.link_targets_oracle(&note.path, &note.text) {
                 expected.entry(target).or_default().push(note.path.clone());
             }
         }
