@@ -60,10 +60,25 @@ impl Session {
         );
     }
 
+    /// O botão do submenu `menu`: o rótulo é o nome e, no máximo, a seta. Assim "Inserir" não
+    /// acha o item "Inserir link", que fica na mesma coluna.
+    fn botao_de_submenu(&self, menu: &str) -> Option<egui::Rect> {
+        self.harness
+            .query_all_by_label_contains(menu)
+            .filter(|node| {
+                let label = node.accesskit_node().label().unwrap_or_default();
+                label
+                    .strip_prefix(menu)
+                    .is_some_and(|rest| !rest.chars().any(char::is_alphabetic))
+            })
+            .map(|node| node.rect())
+            .max_by(|a, b| a.min.x.total_cmp(&b.min.x))
+    }
+
     /// Abre o submenu `menu` e espera o item `item` aparecer.
     fn abrir_submenu(&mut self, menu: &str, item: &str) {
         let rect = self
-            .mais_a_direita(menu)
+            .botao_de_submenu(menu)
             .unwrap_or_else(|| panic!("não há o submenu {menu}"));
         self.harness.event(egui::Event::PointerMoved(rect.center()));
         self.settle();
