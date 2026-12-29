@@ -418,7 +418,7 @@ fn frase_errada_da_erro_claro_e_nao_grava_nada() {
 
     // Endereço inutilizável: nem tenta a rede.
     let mut entrada = c.entrada(&srv, FRASE);
-    entrada.servidor = "https://100.1.2.3:8443".into();
+    entrada.servidor = "https://100.1.2.3:8765".into();
     assert!(matches!(
         c.sync.conectar(entrada),
         Err(ErroConexao::Ajustes(_))
@@ -540,6 +540,37 @@ fn desconectar_apaga_o_token_e_o_estado_mas_nao_as_notas() {
     assert!(!a.arquivos.banco().exists());
     assert_eq!(a.sync.estado().fase, Fase::SemConfig);
     assert_eq!(a.notas()["n.md"], "x\n");
+}
+
+#[test]
+fn o_ciclo_periodico_roda_sozinho_e_para_em_segundo_plano() {
+    let srv = Servidor::novo();
+    let a = Celular::novo("pc");
+    a.conectar(&srv, FRASE).unwrap();
+    a.sync.parar();
+
+    // A mesma conexão, com o período curto para o teste não esperar um minuto.
+    let tempos = Tempos {
+        intervalo: Duration::from_millis(200),
+        ..Tempos::default()
+    };
+    let sync = Sincronia::nova(a.cofre.clone(), a.arquivos.clone(), tempos);
+    sync.entrar(FRASE).unwrap();
+    // Sem nenhum gatilho: o primeiro ("ao abrir") e mais dois do período.
+    let est = sync.esperar_ciclo(2, LIMITE).expect("ciclos periódicos");
+    assert_eq!(est.fase, Fase::Sincronizado, "{:?}", est.erro);
+
+    sync.ocultou();
+    // Um ciclo que já tivesse começado termina; depois não começa outro.
+    std::thread::sleep(Duration::from_millis(800));
+    let parado = sync.estado().ciclos;
+    std::thread::sleep(Duration::from_millis(1000));
+    assert_eq!(sync.estado().ciclos, parado, "rodou em segundo plano");
+
+    sync.voltou();
+    sync.esperar_ciclo(parado, LIMITE)
+        .expect("o período volta com o app");
+    sync.parar();
 }
 
 #[test]

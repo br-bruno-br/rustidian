@@ -1,5 +1,7 @@
 [application]
 name = "rustidian"
+# Manifesto próprio (allowBackup=false); ver o comentário no arquivo.
+android_manifest = "AndroidManifest.xml"
 
 [bundle]
 identifier = "dev.rustidian.app"

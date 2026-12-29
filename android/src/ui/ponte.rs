@@ -1,8 +1,8 @@
 //! A ponte com a WebView (JavaScript): o que o Rust não enxerga sozinho.
 //!
 //! - `popstate`: o botão Voltar do Android (ou `history.back()`) andou no histórico;
-//! - visibilidade: o app foi para segundo plano (hora de gravar a nota) ou voltou à tela (hora
-//!   de sincronizar);
+//! - visibilidade: o app foi para segundo plano (hora de gravar a nota e parar o ciclo
+//!   periódico) ou voltou à tela (hora de sincronizar);
 //! - tique: de 0,6 em 0,6 s, enquanto o app está na tela, para o salvamento automático
 //!   conferir se o dono parou de digitar (o Rust não tem temporizador próprio aqui).
 

@@ -6,7 +6,7 @@
 //! - uma **thread** dona do `Sincronizador` (e do banco redb dele) roda um ciclo por vez;
 //!   a tela nunca espera por ela, então um servidor fora do ar não trava nada;
 //! - quem decide **quando** rodar é a `Agenda` (ao abrir, depois de salvar, ao voltar ao app,
-//!   botão, nova tentativa);
+//!   botão, nova tentativa e, com o app na tela, de 60 em 60 s);
 //! - o `Remoto` vai embrulhado em `Gated`: o ciclo só segura o portão de gravação nos trechos
 //!   de disco (renomear, salvar e o ciclo se revezam);
 //! - **a chave do cofre (K) vive só na memória** (a frase nunca é guardada): ao abrir o app a
@@ -16,7 +16,7 @@ use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::panic::AssertUnwindSafe;
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
@@ -25,13 +25,14 @@ use std::time::{Duration, Instant};
 use chrono::NaiveDateTime;
 use nota_cripto::ChaveCofre;
 use nota_sync::caminhos::eh_temporario;
+use nota_sync::estado::AVISO_ESTADO_MAIS_NOVO;
 use nota_sync::remoto::{ErroRemoto, Remoto};
 use nota_sync::{Config, ErroSync, Opcoes, RemotoHttp, Sincronizador};
 
 use super::agenda::{Agenda, Tempos};
 use super::ajustes::{APARELHO_PADRAO, Ajustes, Arquivos};
 use super::cofre::Cofre;
-use super::conexao::{ErroConexao, Resultado, estabelecer_chave};
+use super::conexao::{AVISO_VERSAO_NOVA, ErroConexao, Resultado, estabelecer_chave};
 use super::portao::{Gated, Portao};
 
 // ------------------------------------------------------------------ o que a tela vê
@@ -177,6 +178,10 @@ pub fn explicar_erro(e: &ErroSync) -> (Fase, String, Option<String>) {
             format!("Problema no armazenamento do celular: {m}"),
             None,
         ),
+        // Estado gravado por uma versão mais nova: desconectar apagaria o banco à toa.
+        ErroSync::Estado(m) if m.starts_with(AVISO_ESTADO_MAIS_NOVO) => {
+            (Fase::Falhou, AVISO_VERSAO_NOVA.to_string(), None)
+        }
         ErroSync::Estado(m) => (
             Fase::Falhou,
             format!(
@@ -187,6 +192,19 @@ pub fn explicar_erro(e: &ErroSync) -> (Fase, String, Option<String>) {
         ),
         ErroSync::ExclusaoEmMassa { .. } => (Fase::Falhou, e.to_string(), None),
         ErroSync::Interrompido => (Fase::Falhou, "Sincronização interrompida.".into(), None),
+    }
+}
+
+/// A frase da tela quando o ciclo nem chega a começar (o estado local não abriu).
+fn erro_ao_iniciar(e: &ErroSync) -> String {
+    match e {
+        ErroSync::Estado(m) if m.starts_with(AVISO_ESTADO_MAIS_NOVO) => {
+            AVISO_VERSAO_NOVA.to_string()
+        }
+        outro => format!(
+            "Não consegui iniciar a sincronização: {outro}. Desconectar e conectar de novo \
+             costuma resolver."
+        ),
     }
 }
 
@@ -226,6 +244,8 @@ enum Comando {
     Agora,
     Gravou,
     Voltou,
+    /// O app saiu da tela (só acorda a thread; quem vale é `Interno::visivel`).
+    Ocultou,
     PermitirMassaUmaVez,
     Parar,
 }
@@ -283,6 +303,8 @@ struct Interno {
     robo: Mutex<Option<Robo>>,
     /// Quantas gravações do app a agenda já viu.
     gravacoes_vistas: AtomicU64,
+    /// O app está na tela: fora dela o ciclo periódico para.
+    visivel: Arc<AtomicBool>,
 }
 
 /// A ponta que a tela usa. Barata de clonar; igual a outra se for a mesma sincronização.
@@ -336,6 +358,7 @@ impl Sincronia {
             placar: Arc::new(placar),
             robo: Mutex::new(None),
             gravacoes_vistas: AtomicU64::new(vistas),
+            visivel: Arc::new(AtomicBool::new(true)),
         }))
     }
 
@@ -529,7 +552,14 @@ impl Sincronia {
 
     /// O app voltou à tela.
     pub fn voltou(&self) {
+        self.0.visivel.store(true, Ordering::SeqCst);
         self.enviar(Comando::Voltou);
+    }
+
+    /// O app foi para segundo plano: o ciclo periódico para até `voltou`.
+    pub fn ocultou(&self) {
+        self.0.visivel.store(false, Ordering::SeqCst);
+        self.enviar(Comando::Ocultou);
     }
 
     /// O dono permitiu, uma vez, o ciclo que parou na guarda de exclusão em massa.
@@ -599,22 +629,27 @@ impl Sincronia {
         };
         let pasta = self.0.arquivos.pasta().to_path_buf();
         let tempos = self.0.tempos;
+        let visivel = Arc::clone(&self.0.visivel);
+        // Antes de a thread existir: um erro ao abrir o estado não pode ser apagado depois por
+        // este "Sincronizando".
+        self.0.placar.atualizar(|s| {
+            s.fase = Fase::Sincronizando;
+            s.erro = None;
+            s.motivo_rede = None;
+            s.em_massa = None;
+        });
         let thread = std::thread::Builder::new()
             .name("rustidian-sync".into())
             .spawn(move || {
                 let _ = std::fs::create_dir_all(&pasta);
-                rodar(opcoes, chave, remoto, portao, tempos, &receptor, &placar);
+                rodar(
+                    opcoes, chave, remoto, portao, tempos, &visivel, &receptor, &placar,
+                );
                 let _ = fim.send(());
             });
         match thread {
             Ok(t) => {
                 // O primeiro ciclo ("ao abrir") já está pedido pela `Agenda`.
-                self.0.placar.atualizar(|s| {
-                    s.fase = Fase::Sincronizando;
-                    s.erro = None;
-                    s.motivo_rede = None;
-                    s.em_massa = None;
-                });
                 *self.0.robo.lock().unwrap_or_else(PoisonError::into_inner) = Some(Robo {
                     comandos,
                     terminou,
@@ -630,12 +665,14 @@ impl Sincronia {
 }
 
 /// O corpo da thread.
+#[allow(clippy::too_many_arguments)]
 fn rodar<R: Remoto + Send + 'static>(
     opcoes: Opcoes,
     chave: ChaveCofre,
     remoto: R,
     portao: Arc<Portao>,
     tempos: Tempos,
+    visivel: &AtomicBool,
     comandos: &mpsc::Receiver<Comando>,
     placar: &Placar,
 ) {
@@ -645,10 +682,7 @@ fn rodar<R: Remoto + Send + 'static>(
         Err(e) => {
             placar.atualizar(|s| {
                 s.fase = Fase::Falhou;
-                s.erro = Some(format!(
-                    "Não consegui iniciar a sincronização: {e}. Desconectar e conectar de novo \
-                     costuma resolver."
-                ));
+                s.erro = Some(erro_ao_iniciar(&e));
             });
             return;
         }
@@ -680,12 +714,14 @@ fn rodar<R: Remoto + Send + 'static>(
                 Comando::Agora => agenda.pedir_agora(),
                 Comando::Gravou => agenda.gravou(Instant::now()),
                 Comando::Voltou => agenda.voltou(Instant::now()),
+                Comando::Ocultou => {}
                 Comando::PermitirMassaUmaVez => {
                     permitir_massa = true;
                     agenda.pedir_agora();
                 }
             }
         }
+        agenda.definir_visivel(visivel.load(Ordering::SeqCst));
         if !agenda.devido(Instant::now()) {
             continue;
         }
@@ -916,6 +952,23 @@ mod testes {
     }
 
     #[test]
+    fn estado_de_versao_mais_nova_pede_para_atualizar_o_app() {
+        let esperado =
+            "Este cofre foi gravado por uma versão mais nova do Rustidian. Atualize o app.";
+        let e = ErroSync::Estado(format!("{AVISO_ESTADO_MAIS_NOVO}2); atualize o programa"));
+        let (fase, texto, motivo) = explicar_erro(&e);
+        assert_eq!(fase, Fase::Falhou);
+        assert_eq!(texto, esperado);
+        assert_eq!(motivo, None);
+        assert_eq!(erro_ao_iniciar(&e), esperado);
+
+        // Outro problema no estado continua com o conselho de reconectar.
+        let outro = ErroSync::Estado("banco quebrado".into());
+        assert!(explicar_erro(&outro).1.contains("conectar de novo"));
+        assert!(erro_ao_iniciar(&outro).contains("conectar de novo"));
+    }
+
+    #[test]
     fn texto_de_exclusao_em_massa() {
         let s = EstadoSync {
             em_massa: Some((25, 30)),
@@ -982,7 +1035,7 @@ mod testes {
         assert_eq!(s.estado().fase, Fase::SemConfig);
         arquivos
             .salvar(&Ajustes {
-                servidor: "http://100.1.2.3:8443".into(),
+                servidor: "http://100.1.2.3:8765".into(),
                 aparelho: "Pixel".into(),
                 token: "t".into(),
                 conectado: true,
