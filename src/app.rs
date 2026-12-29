@@ -255,6 +255,11 @@ pub struct NotesApp {
     find: crate::editor_ui::Find,
     editor: crate::editor_ui::Editor,
     title: crate::title_ui::Title,
+    /// O título e as propriedades do painel sem o foco (os de `title` e `properties` são os do
+    /// painel `pane_state_owner`, o que tinha o foco no último alinhamento).
+    pane_title: crate::title_ui::Title,
+    pane_properties: crate::properties_ui::Properties,
+    pane_state_owner: usize,
     pending_anchor: Option<String>,
     new_tab_gesture: bool,
     /// Ctrl+Alt+clique (ou Ctrl+Alt+Enter) num link: abrir no outro painel.
@@ -419,6 +424,9 @@ impl NotesApp {
             find: Default::default(),
             editor: Default::default(),
             title: Default::default(),
+            pane_title: Default::default(),
+            pane_properties: Default::default(),
+            pane_state_owner: 0,
             pending_anchor: None,
             new_tab_gesture: false,
             split_gesture: false,
@@ -3622,6 +3630,9 @@ impl NotesApp {
                 self.find = Default::default();
                 self.title = Default::default();
                 self.properties = Default::default();
+                self.pane_title = Default::default();
+                self.pane_properties = Default::default();
+                self.pane_state_owner = self.panes.focus();
                 self.pending_anchor = None;
                 self.status = format!("Espaço de trabalho carregado: {name}");
                 self.focus_editor();
@@ -5259,11 +5270,27 @@ impl NotesApp {
         self.request_close_tab(index);
     }
 
+    /// O foco mudou de painel: o título e as propriedades de cada um vão junto com ele, ou o
+    /// nome que estava sendo digitado num painel se perderia.
+    fn align_pane_state(&mut self) {
+        let focus = self.panes.focus();
+        if self.pane_state_owner != focus {
+            self.swap_pane_state();
+            self.pane_state_owner = focus;
+        }
+    }
+
+    fn swap_pane_state(&mut self) {
+        std::mem::swap(&mut self.title, &mut self.pane_title);
+        std::mem::swap(&mut self.properties, &mut self.pane_properties);
+    }
+
     /// Roda `body` com a aba ativa do painel no lugar de `active`. O painel com o foco desenha
     /// como sempre; o outro não pega o cursor nem a busca do painel focado e usa o seu próprio
     /// jogo de análise do texto. Se o usuário agiu nele (clicou numa aba, abriu uma nova), ele
     /// passa a ser o painel com o foco.
     fn pane_scope(&mut self, pane: usize, body: impl FnOnce(&mut Self)) {
+        self.align_pane_state();
         if pane == self.panes.focus() {
             body(self);
             return;
@@ -5284,7 +5311,9 @@ impl NotesApp {
         let find = std::mem::take(&mut self.find);
         let anchor = self.pending_anchor.take();
         self.editor.swap_caches(&mut self.pane_caches);
+        self.swap_pane_state();
         body(self);
+        self.swap_pane_state();
         self.editor.swap_caches(&mut self.pane_caches);
         // O pulo para um trecho e o "mostrar" são do painel com o foco, não deste.
         self.editor.jump = jump;
@@ -5421,6 +5450,7 @@ impl NotesApp {
 
     fn content(&mut self, ui: &mut egui::Ui) {
         self.sync_panes();
+        self.align_pane_state();
         let background = ui.visuals().window_fill;
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE.fill(background))
@@ -9184,6 +9214,7 @@ impl NotesApp {
                 self.set_view(View::Live);
                 if self.editor_preferences.inline_title {
                     self.editor.focus = false;
+                    self.align_pane_state();
                     self.title.begin_edit(&path, &title);
                 }
             }
