@@ -400,7 +400,9 @@ fn prints_readme_edicao_completa() {
     for escuro in [false, true] {
         let tema = if escuro { "escuro" } else { "claro" };
 
+        // Janela alta: a nota inteira numa imagem, com a equação e o diagrama desenhados.
         let mut session = vitrine(escuro, &nota_de_vitrine());
+        session.harness.set_size(egui::vec2(1280.0, 1300.0));
         session.key(CTRL, egui::Key::Home);
         gravar(&mut session, &format!("edicao-blocos-{tema}.png"));
 
@@ -413,6 +415,8 @@ fn prints_readme_edicao_completa() {
         gravar(&mut session, &format!("edicao-menu-barra-fim-{tema}.png"));
         session.harness.set_size(egui::vec2(860.0, 560.0));
         session.settle();
+        // Uma seta traz o item escolhido de volta para a parte visível da lista.
+        session.key(NONE, egui::Key::ArrowUp);
         gravar(
             &mut session,
             &format!("edicao-menu-barra-pequeno-{tema}.png"),
