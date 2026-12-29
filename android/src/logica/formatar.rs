@@ -669,10 +669,7 @@ fn linha_para_bloco(texto: &str, a: usize, b: usize, recuo_novo: &str) -> (Strin
         return (texto.to_string(), inicio, conteudo);
     }
     if texto[inicio..conteudo].trim_start().starts_with('|') {
-        loop {
-            let Some(quebra) = texto[conteudo..].find('\n') else {
-                break;
-            };
+        while let Some(quebra) = texto[conteudo..].find('\n') {
             let proxima = conteudo + quebra + 1;
             let fim_da_proxima = fim_da_linha(texto, proxima);
             if !texto[proxima..fim_da_proxima].trim_start().starts_with('|') {
