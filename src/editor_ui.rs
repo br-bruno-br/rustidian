@@ -1162,14 +1162,18 @@ pub fn find_bar(ui: &mut egui::Ui, find: &mut Find, tab: &mut Tab, id: egui::Id)
                 .clicked()
                 && let Some(range) = matches.get(find.selected)
             {
+                let before = tab.document.text.clone();
                 replace_chars(&mut tab.document.text, range.clone(), &find.replace);
+                replace_undo_step(ui.ctx(), id, find, before, &tab.document.text);
                 tab.edited();
             }
             if ui
                 .add_enabled(!matches.is_empty(), egui::Button::new("Substituir tudo"))
                 .clicked()
             {
-                tab.document.text = replace_every(&tab.document.text, &matches, &find.replace);
+                let replaced = replace_every(&tab.document.text, &matches, &find.replace);
+                let before = std::mem::replace(&mut tab.document.text, replaced);
+                replace_undo_step(ui.ctx(), id, find, before, &tab.document.text);
                 tab.edited();
             }
         });
@@ -1188,6 +1192,98 @@ pub fn find_bar(ui: &mut egui::Ui, find: &mut Find, tab: &mut Tab, id: egui::Id)
         }
     }
     ui.separator();
+}
+
+/// Um passo no desfazer da nota para a troca da barra de busca, que muda o texto por fora do
+/// TextEdit. A seleção do ponto de depois é a que o editor vai ter ao receber o foco (a
+/// ocorrência que a barra devolve ao fechar), senão o primeiro Ctrl+Z só moveria o cursor.
+fn replace_undo_step(ctx: &egui::Context, id: egui::Id, find: &Find, before: String, after: &str) {
+    let mut state = TextEditState::load(ctx, id).unwrap_or_default();
+    let current = state.cursor.char_range().unwrap_or_default();
+    let matches = find_matches(after, &find.query);
+    let next = matches
+        .get(find.selected.min(matches.len().saturating_sub(1)))
+        .map_or(current, |range| {
+            CCursorRange::two(CCursor::new(range.start), CCursor::new(range.end))
+        });
+    let length = after.chars().count();
+    let next = CCursorRange::two(
+        CCursor::new(next.secondary.index.0.min(length)),
+        CCursor::new(next.primary.index.0.min(length)),
+    );
+    let mut undoer = state.undoer();
+    undoer.add_undo(&(current, before));
+    undoer.add_undo(&(next, after.to_owned()));
+    state.set_undoer(undoer);
+    state.cursor.set_char_range(Some(next));
+    state.store(ctx, id);
+}
+
+/// Nota CRLF: o cursor entre o `\r` e o `\n` (End, clique no fim da linha, dobras) volta para
+/// antes do `\r`; escrever ali deixaria um `\r` solto. `None` se nada precisa mudar.
+fn snap_crlf(text: &str, range: CCursorRange) -> Option<CCursorRange> {
+    let mut snapped = range;
+    let mut changed = false;
+    for cursor in [&mut snapped.primary, &mut snapped.secondary] {
+        if rustidian::editor::char_byte(text, cursor.index.0)
+            .is_some_and(|byte| rustidian::editor::between_crlf(text, byte))
+        {
+            cursor.index.0 -= 1;
+            changed = true;
+        }
+    }
+    changed.then_some(snapped)
+}
+
+/// Nota CRLF: antes do TextEdit, Backspace no começo da linha, Delete no fim dela e a seta para a
+/// direita passam pelo `\r\n` como por uma quebra só.
+fn cross_crlf(ui: &egui::Ui, id: egui::Id, text: &str) {
+    let Some(mut state) = TextEditState::load(ui.ctx(), id) else {
+        return;
+    };
+    let Some(mut range) = state.cursor.char_range() else {
+        return;
+    };
+    let at = range.primary.index.0;
+    let Some(byte) = rustidian::editor::char_byte(text, at) else {
+        return;
+    };
+    let before = text[..byte].ends_with("\r\n");
+    let after = text[byte..].starts_with("\r\n");
+    if !before && !after {
+        return;
+    }
+    let key = ui.input(|input| {
+        input.events.iter().find_map(|event| match event {
+            egui::Event::Key {
+                key: key @ (Key::Backspace | Key::Delete | Key::ArrowRight),
+                pressed: true,
+                modifiers,
+                ..
+            } => Some((*key, *modifiers)),
+            _ => None,
+        })
+    });
+    let Some((key, modifiers)) = key else {
+        return;
+    };
+    let empty = at == range.secondary.index.0;
+    let plain = !modifiers.ctrl && !modifiers.alt && !modifiers.command;
+    match key {
+        Key::ArrowRight if after && (empty || modifiers.shift) => {
+            range.primary = CCursor::new(at + 1);
+            if empty && !modifiers.shift {
+                range.secondary = range.primary;
+            }
+        }
+        Key::Backspace if before && empty && plain => range.secondary = CCursor::new(at - 2),
+        Key::Delete if after && empty && plain && !modifiers.shift => {
+            range.secondary = CCursor::new(at + 2);
+        }
+        _ => return,
+    }
+    state.cursor.set_char_range(Some(range));
+    state.store(ui.ctx(), id);
 }
 
 /// A range copied from a spreadsheet (tab-separated lines) pasted into the text becomes a
@@ -2645,7 +2741,15 @@ impl Editor {
                     let sorted = selection.as_sorted_char_range();
                     let characters = sorted.start.0..sorted.end.0;
                     let before = tab.document.text.clone();
+                    // Em Live o front matter fica escondido: a primeira linha do corpo não sobe
+                    // para dentro dele.
+                    let into_properties = header_end > 0
+                        && matches!(edit, LineEdit::Move { up: true })
+                        && rustidian::editor::char_byte(&before, characters.start).is_some_and(
+                            |byte| before[..byte].rfind('\n').map_or(0, |at| at + 1) <= header_end,
+                        );
                     let result = match edit {
+                        LineEdit::Move { .. } if into_properties => None,
                         LineEdit::Move { up } => {
                             rustidian::editor::move_lines(&mut tab.document.text, characters, up)
                         }
@@ -2835,6 +2939,9 @@ impl Editor {
             self.sections.reveal(range.start, &mut collapsed);
         }
         cp.at(1826);
+        if !self.multi.is_active(id) && ui.memory(|memory| memory.has_focus(id)) {
+            cross_crlf(ui, id, &tab.document.text);
+        }
         let cursor = TextEditState::load(ui.ctx(), id).and_then(|s| s.cursor.char_range());
         cp.at(1827);
         if let Some(cursor) = cursor {
@@ -3193,7 +3300,7 @@ impl Editor {
         // Com vários cursores, o principal fica fixo como os extras (R17), que não piscam: um
         // piscando e os outros não parecia um cursor a menos.
         let steady_caret = self.multi.is_active(id);
-        let output = slow("text edit", tab.document.text.len(), || {
+        let mut output = slow("text edit", tab.document.text.len(), || {
             ui.scope(|ui| {
                 if active_image {
                     ui.visuals_mut().selection.bg_fill = Color32::TRANSPARENT;
@@ -3230,6 +3337,15 @@ impl Editor {
             .inner
         });
         cp.at(2162);
+        if !self.multi.is_active(id)
+            && let Some(range) = output.cursor_range
+            && let Some(snapped) = snap_crlf(&tab.document.text, range)
+        {
+            output.cursor_range = Some(snapped);
+            output.state.cursor.set_char_range(Some(snapped));
+            output.state.clone().store(ui.ctx(), id);
+            ui.ctx().request_repaint();
+        }
         if bulk_edit && output.response.changed() {
             save_undo(ui.ctx(), &tab.document.text);
         }
@@ -3340,12 +3456,26 @@ impl Editor {
                 false
             };
         cp.at(2228);
-        if header_end > 0 && !tab.document.text.starts_with(&self.source[..header_end]) {
-            tab.document.text.clone_from(&self.source);
-            self.focus_range = Some((id, CCursorRange::one(CCursor::new(body_start))));
-            ui.ctx().request_repaint();
-            images.clear();
-            updated_parsed = None;
+        // As propriedades escondidas não mudam pelo editor. O tamanho delas é o do texto que o
+        // TextEdit recebeu (`self.source`), e a conta é em bytes: nunca corta um caractere.
+        if header_end > 0 && tab.document.text != self.source {
+            let header = rustidian::metadata::frontmatter(&self.source)
+                .ok()
+                .flatten()
+                .map_or(0, |properties| properties.range.end);
+            if !tab
+                .document
+                .text
+                .as_bytes()
+                .starts_with(&self.source.as_bytes()[..header])
+            {
+                tab.document.text.clone_from(&self.source);
+                let body = self.source[..header].chars().count();
+                self.focus_range = Some((id, CCursorRange::one(CCursor::new(body))));
+                ui.ctx().request_repaint();
+                images.clear();
+                updated_parsed = None;
+            }
         }
         cp.at(2235);
         if let Some(parsed) = updated_parsed {
@@ -3978,6 +4108,16 @@ impl Editor {
         }
         if let Some(movement) = block_move {
             self.apply_block_move(ui.ctx(), tab, id, movement);
+        }
+        // As dobras e o menu põem o cursor depois do TextEdit: a mesma regra do CRLF.
+        if !self.multi.is_active(id)
+            && let Some(mut state) = TextEditState::load(ui.ctx(), id)
+            && let Some(range) = state.cursor.char_range()
+            && let Some(snapped) = snap_crlf(&tab.document.text, range)
+        {
+            state.cursor.set_char_range(Some(snapped));
+            state.store(ui.ctx(), id);
+            ui.ctx().request_repaint();
         }
         cp.at(2718);
         if let Some(vault) = vault
