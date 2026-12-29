@@ -17,10 +17,13 @@ use std::{
     path::PathBuf,
     sync::{
         Arc,
-        mpsc::{self, Receiver},
+        mpsc::{self, Receiver, TryRecvError},
     },
     time::{Duration, Instant, SystemTime},
 };
+
+/// Quantas vezes seguidas um cálculo que morre é refeito antes de desistir.
+const MAX_FAILURES: u8 = 3;
 
 pub enum Action {
     Open { path: PathBuf, kind: Kind },
@@ -209,6 +212,8 @@ pub struct Manager {
     source: Option<Arc<Vault>>,
     graph: Option<Arc<Graph>>,
     worker: Option<Receiver<Ready>>,
+    /// Cálculos seguidos que morreram sem resposta (a thread entrou em pânico).
+    failures: u8,
     generation: u64,
     changed: bool,
 }
@@ -246,6 +251,7 @@ impl Manager {
         self.generation = self.generation.wrapping_add(1);
         self.source = None;
         self.graph = None;
+        self.failures = 0;
     }
 
     pub fn reset(&mut self) {
@@ -256,12 +262,19 @@ impl Manager {
     }
 
     fn poll(&mut self) {
-        let result = self
-            .worker
-            .as_ref()
-            .and_then(|worker| worker.try_recv().ok());
+        let result = match self.worker.as_ref().map(Receiver::try_recv) {
+            Some(Ok(ready)) => Some(ready),
+            // A thread morreu sem responder: solta o "calculando" para pedir outro cálculo.
+            Some(Err(TryRecvError::Disconnected)) => {
+                self.worker = None;
+                self.failures = self.failures.saturating_add(1);
+                None
+            }
+            Some(Err(TryRecvError::Empty)) | None => None,
+        };
         if let Some(ready) = result {
             self.worker = None;
+            self.failures = 0;
             if ready.key.generation == self.generation {
                 self.graph = Some(ready.graph.clone());
                 let pane = if ready.local {
@@ -423,9 +436,11 @@ impl Manager {
         if pane.requested.as_ref() != Some(&key) {
             pane.changed = Instant::now();
             pane.requested = Some(key.clone());
+            self.failures = 0;
         }
         let pending = pane.ready.as_ref().is_none_or(|ready| ready.key != key);
-        if pending && self.worker.is_none() {
+        // Um cálculo que morre sempre não é repetido sem parar: espera o cofre mudar.
+        if pending && self.worker.is_none() && self.failures < MAX_FAILURES {
             if pane.ready.is_none() || pane.changed.elapsed() >= Duration::from_millis(120) {
                 let source = self.source.as_ref().unwrap().clone();
                 let graph = self.graph.clone();
@@ -1506,4 +1521,27 @@ fn paint(
         });
     }
     None
+}
+
+#[cfg(test)]
+mod rev_c15 {
+    use super::*;
+
+    #[test]
+    fn calculo_que_morre_nao_deixa_o_grafo_ocupado_para_sempre() {
+        let mut manager = Manager::default();
+        let (sender, receiver) = mpsc::channel::<Ready>();
+        manager.worker = Some(receiver);
+        manager.poll();
+        assert!(manager.worker.is_some(), "ainda calculando");
+        drop(sender);
+        manager.poll();
+        assert!(
+            manager.worker.is_none(),
+            "a thread morreu: pode pedir outro cálculo"
+        );
+        assert_eq!(manager.failures, 1);
+        manager.invalidate();
+        assert_eq!(manager.failures, 0);
+    }
 }
