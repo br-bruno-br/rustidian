@@ -20,8 +20,10 @@ use serde_json::{Value, json};
 const FPS: f32 = 12.0;
 /// Doze segundos, o teto de cada vídeo (menos o da arte, que leva mais para ser desenhada).
 const MAXIMO: usize = 144;
-/// Vinte segundos.
-const MAXIMO_DA_ARTE: usize = 240;
+/// Trinta segundos: uns dez do fundo em time-lapse e vinte do que vai por cima.
+const MAXIMO_DA_ARTE: usize = 360;
+/// A largura do trilho da opacidade na coluna de estilo.
+const TRILHO_DA_OPACIDADE: f32 = 110.0;
 const NENHUM: egui::Modifiers = egui::Modifiers::NONE;
 
 struct Filme {
@@ -29,6 +31,8 @@ struct Filme {
     dir: PathBuf,
     quadros: usize,
     mouse: egui::Pos2,
+    /// No time-lapse o app anda sem virar quadro; quem filma escolhe os quadros com o `gravar`.
+    acelerado: bool,
     /// (primeiro quadro, legenda), para o montador escrever por cima.
     legendas: Vec<(usize, String)>,
 }
@@ -44,13 +48,21 @@ impl Filme {
             dir,
             quadros: 0,
             mouse: egui::pos2(640.0, 420.0),
+            acelerado: false,
             legendas: Vec::new(),
+        }
+    }
+
+    /// Um quadro do que está na tela, menos no time-lapse.
+    fn foto(&mut self) {
+        if !self.acelerado {
+            self.gravar();
         }
     }
 
     /// Guarda o que está na tela como o próximo quadro. PPM, porque o PNG num build de teste
     /// (sem otimização) custaria mais que o próprio desenho.
-    fn foto(&mut self) {
+    fn gravar(&mut self) {
         let imagem = self
             .session
             .harness
@@ -106,6 +118,8 @@ impl Filme {
 
     fn mover(&mut self, destino: egui::Pos2, quadros: usize) {
         let origem = self.mouse;
+        // No time-lapse não há quadro para suavizar: vai de uma vez.
+        let quadros = if self.acelerado { 1 } else { quadros };
         for passo in 1..=quadros {
             let t = passo as f32 / quadros as f32;
             let suave = t * t * (3.0 - 2.0 * t);
@@ -692,9 +706,10 @@ fn videos_readme_desenho() {
 
 // ------------------------------------------------------------------ "Fim de tarde na serra"
 //
-// A ilustração do README, desenhada aqui em código: o fundo (céu, serra, lago, margem, casa e
-// pinheiros) já vem no arquivo, travado, e o filme desenha por cima com as ferramentas do app o
-// sol, o reflexo, a janela acesa, os pássaros, a grama e a assinatura.
+// A ilustração do README. Começa no papel em branco. O fundo (céu, serra, lago, margem, casa e
+// pinheiros) está descrito aqui em código, forma a forma, e o filme o desenha em time-lapse com
+// as ferramentas do app; depois, na velocidade normal, o sol, o reflexo, a janela acesa, os
+// pássaros, a grama e a assinatura.
 
 type Pt = [f32; 2];
 
@@ -722,13 +737,12 @@ fn curva(controle: &[Pt]) -> Vec<Pt> {
     saida
 }
 
-/// Os elementos do fundo, na ordem de pintura. Vão travados: o laço e o clique não os pegam.
+/// As formas do fundo, na ordem de pintura: o roteiro do que o filme desenha.
 #[derive(Default)]
 struct Fundo(Vec<Value>);
 
 impl Fundo {
-    fn por(&mut self, tipo: &str, caixa: [i32; 4], mut extra: Value) {
-        extra["locked"] = json!(true);
+    fn por(&mut self, tipo: &str, caixa: [i32; 4], extra: Value) {
         let id = format!("fundo{:03}", self.0.len());
         self.0.push(elemento(&id, tipo, caixa, extra));
     }
@@ -1126,32 +1140,45 @@ fn margem_e_casa(fundo: &mut Fundo) {
     }
 }
 
-/// O arquivo do desenho com o fundo pronto.
-fn desenho_da_arte() -> String {
-    let mut fundo = Fundo::default();
-    ceu(&mut fundo);
-    serra(&mut fundo);
-    lago(&mut fundo);
-    margem_e_casa(&mut fundo);
-    let (largura, altura) = (LARGURA_DA_ARTE as i32, ALTURA_DA_ARTE as i32);
-    // A borda do quadro e, por fora, o fio do passe-partout que abraça a assinatura.
-    fundo.por(
-        "rectangle",
-        [0, 0, largura, altura],
-        json!({"strokeColor": "#3a2540", "strokeWidth": 3}),
-    );
-    fundo.por(
-        "rectangle",
-        [-14, -14, largura + 28, altura + 84],
-        json!({"strokeColor": "#cdb89a", "strokeWidth": 1}),
-    );
+/// Um desenho sem nada, só com a cor do papel.
+fn papel_em_branco(cor: &str) -> String {
     let cena = json!({
-        "type": "excalidraw", "version": 2, "source": "rustidian", "elements": fundo.0,
-        "appState": {"gridSize": null, "viewBackgroundColor": "#fbf5ea"}, "files": {}
+        "type": "excalidraw", "version": 2, "source": "rustidian", "elements": [],
+        "appState": {"gridSize": null, "viewBackgroundColor": cor}, "files": {}
     });
     format!(
         "---\n\nexcalidraw-plugin: parsed\ntags: [excalidraw]\n\n---\n\n# Excalidraw Data\n\n## Text Elements\n%%\n## Drawing\n```json\n{cena}\n```\n%%\n"
     )
+}
+
+fn camada(desenhar: impl FnOnce(&mut Fundo)) -> Vec<Value> {
+    let mut fundo = Fundo::default();
+    desenhar(&mut fundo);
+    fundo.0
+}
+
+/// O fundo da primeira arte, camada por camada.
+fn fundo_da_arte() -> [Vec<Value>; 4] {
+    let (largura, altura) = (LARGURA_DA_ARTE as i32, ALTURA_DA_ARTE as i32);
+    [
+        camada(ceu),
+        camada(serra),
+        camada(lago),
+        camada(|fundo| {
+            margem_e_casa(fundo);
+            // A borda do quadro e, por fora, o fio do passe-partout que abraça a assinatura.
+            fundo.por(
+                "rectangle",
+                [0, 0, largura, altura],
+                json!({"strokeColor": "#3a2540", "strokeWidth": 4}),
+            );
+            fundo.por(
+                "rectangle",
+                [-14, -14, largura + 28, altura + 84],
+                json!({"strokeColor": "#cdb89a", "strokeWidth": 1}),
+            );
+        }),
+    ]
 }
 
 /// O reflexo do sol: riscos ondulados que encurtam para baixo.
@@ -1293,16 +1320,251 @@ fn assinatura_da_arte() -> [Vec<Pt>; 4] {
     ]
 }
 
+/// Um campo de texto de uma forma do roteiro.
+fn campo<'a>(forma: &'a Value, chave: &str) -> &'a str {
+    forma[chave].as_str().expect("campo de texto")
+}
+
+/// O time-lapse do fundo: cada forma é feita com as ferramentas do app e vira um quadro.
+impl Filme {
+    /// O app anda sem virar quadro: o que separa dois cliques (para não virarem um duplo) e o que
+    /// a coluna de estilo leva para aparecer.
+    fn esperar(&mut self, passos: usize) {
+        for _ in 0..passos {
+            self.session.harness.step();
+        }
+    }
+
+    /// Zoom e rolagem até a caixa `[x0, y0, x1, y1]` ficar onde o "Ajustar" a poria: num papel
+    /// em branco não há o que ajustar.
+    fn enquadrar(&mut self, [x0, y0, x1, y1]: [f32; 4]) {
+        let onde = |filme: &Filme| {
+            let app = filme.session.app();
+            let estado = app
+                .desenhos
+                .estado(app.tabs[app.active].id())
+                .expect("aba de desenho");
+            (estado.area(), estado.zoom(), estado.pan())
+        };
+        let (area, zoom, _) = onde(self);
+        self.session.harness.hover_at(area.center());
+        self.esperar(2);
+        let cabe = ((area.width() - 80.0) / (x1 - x0))
+            .min((area.height() - 80.0) / (y1 - y0))
+            .min(1.0);
+        if (cabe - zoom).abs() > 0.001 {
+            self.session.harness.event(egui::Event::Zoom(cabe / zoom));
+            self.esperar(2);
+        }
+        for _ in 0..4 {
+            let (area, zoom, pan) = onde(self);
+            let alvo = egui::vec2(
+                (x0 + x1) / 2.0 - area.width() / 2.0 / zoom,
+                (y0 + y1) / 2.0 - area.height() / 2.0 / zoom,
+            );
+            let delta = (egui::vec2(pan[0] as f32, pan[1] as f32) - alvo) * zoom;
+            if delta.length() < 0.5 {
+                break;
+            }
+            self.session.harness.event(egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta,
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Unknown,
+                modifiers: NENHUM,
+            });
+            // A rolagem chega em parcelas, ao longo de vários quadros.
+            self.esperar(30);
+        }
+    }
+
+    /// A cor do traço ou do fundo: pela amostra, se é uma das oito; senão, pelo código digitado.
+    fn escolher_cor(&mut self, rotulo: &str, cor: &str) {
+        let amostra = format!("{rotulo} {cor}");
+        if self
+            .session
+            .harness
+            .query_all_by_label(&amostra)
+            .next()
+            .is_some()
+        {
+            self.toque(&amostra);
+        } else {
+            self.esperar(4);
+            self.toque(&format!("Código da cor do {}", rotulo.to_lowercase()));
+            self.session
+                .harness
+                .event(egui::Event::Text(cor.to_owned()));
+            self.esperar(1);
+            self.tecla(NENHUM, egui::Key::Enter);
+        }
+        self.esperar(1);
+    }
+
+    /// Clica no trilho da opacidade no ponto de `valor` (de 0 a 100).
+    fn opacidade(&mut self, valor: f32) {
+        // O controle e o número ao lado respondem pelo mesmo nome: o trilho começa no mais largo.
+        let controle = self
+            .session
+            .harness
+            .query_all_by_label("Opacidade")
+            .map(|no| no.rect())
+            .max_by(|a, b| a.width().total_cmp(&b.width()))
+            .expect("o controle da opacidade");
+        let raio = controle.height() / 2.5;
+        let x = controle.left() + raio + (TRILHO_DA_OPACIDADE - 2.0 * raio) * valor / 100.0;
+        self.mover(egui::pos2(x, controle.center().y), 1);
+        self.clicar();
+        self.esperar(1);
+    }
+
+    /// Faz a forma do roteiro com a ferramenta que a faria à mão (retângulo, elipse, linha reta
+    /// ou, nos contornos livres, o lápis) e acerta o estilo na coluna.
+    fn desenhar(&mut self, forma: &Value) {
+        let numero = |chave: &str| forma[chave].as_f64().expect("campo numérico") as f32;
+        let (x, y) = (numero("x"), numero("y"));
+        let pontos: Vec<Pt> = forma["points"].as_array().map_or_else(Vec::new, |pontos| {
+            let em = |p: &Value, k: usize| p[k].as_f64().expect("ponto") as f32;
+            pontos
+                .iter()
+                .map(|p| [x + em(p, 0), y + em(p, 1)])
+                .collect()
+        });
+        let tipo = campo(forma, "type");
+        let (traco, fundo) = (campo(forma, "strokeColor"), campo(forma, "backgroundColor"));
+        let onde_fica = if pontos.is_empty() || (tipo == "line" && pontos.len() == 2) {
+            let (ferramenta, de, ate) = match tipo {
+                "line" => ("Linha", pontos[0], pontos[1]),
+                "ellipse" => (
+                    "Elipse",
+                    [x, y],
+                    [x + numero("width"), y + numero("height")],
+                ),
+                _ => (
+                    "Retângulo",
+                    [x, y],
+                    [x + numero("width"), y + numero("height")],
+                ),
+            };
+            self.toque(ferramenta);
+            let de = self.no_desenho(de);
+            self.mover(de, 1);
+            let ate = self.no_desenho(ate);
+            self.arrastar(ate, 1);
+            ate
+        } else {
+            self.toque("Lápis");
+            self.riscar(&pontos, 1, 1);
+            // O lápis não deixa o traço selecionado: um clique nele, o de cima, o pega.
+            self.toque("Selecionar");
+            self.esperar(4);
+            let comeco = self.no_desenho(pontos[0]);
+            self.mover(comeco, 1);
+            self.clicar();
+            comeco
+        };
+        // A coluna de estilo aparece no quadro seguinte ao da seleção.
+        self.esperar(1);
+        if tipo == "rectangle" {
+            self.toque("Cantos retos");
+        }
+        if fundo != "transparent" && campo(forma, "fillStyle") == "hachure" {
+            self.toque("Hachura");
+        }
+        match numero("strokeWidth") as u32 {
+            1 => self.toque("Fino"),
+            4 => self.toque("Grosso"),
+            _ => {}
+        }
+        if traco != "#1e1e1e" {
+            self.escolher_cor("Traço", traco);
+        }
+        if fundo != "transparent" {
+            self.escolher_cor("Fundo", fundo);
+        }
+        if numero("opacity") < 100.0 {
+            self.opacidade(numero("opacity"));
+        }
+        // O quadro do time-lapse: a forma pronta, com o ponteiro sobre ela.
+        self.session.harness.hover_at(onde_fica);
+        self.mouse = onde_fica;
+        self.esperar(1);
+        self.gravar();
+        // Sem seleção, a coluna sai de cima do canto onde a próxima forma pode começar.
+        self.tecla(NENHUM, egui::Key::Escape);
+        self.esperar(1);
+    }
+
+    /// O fundo inteiro, em velocidade acelerada, com uma pausa a cada camada pronta.
+    fn pintar_o_fundo(&mut self, camadas: &[Vec<Value>]) {
+        self.acelerado = true;
+        for camada in camadas {
+            for forma in camada {
+                self.desenhar(forma);
+            }
+            for _ in 0..3 {
+                self.gravar();
+            }
+        }
+        let meio = egui::pos2(640.0, 420.0);
+        self.mover(meio, 1);
+        self.acelerado = false;
+        eprintln!(
+            "cena {}: o fundo em {} quadros",
+            self.dir.display(),
+            self.quadros
+        );
+    }
+
+    /// Confere no arquivo que o fundo desenhado é o do roteiro, sem nada que um laço ou um clique
+    /// de depois tenha mudado, e devolve quantas formas são.
+    fn conferir_fundo(&self, camadas: &[Vec<Value>]) -> usize {
+        let cena = self.cena_gravada();
+        let roteiro: Vec<&Value> = camadas.iter().flatten().collect();
+        let vivos: Vec<_> = cena.vivos().collect();
+        assert!(vivos.len() >= roteiro.len(), "faltam formas do fundo");
+        for (i, (e, forma)) in vivos.iter().zip(&roteiro).enumerate() {
+            let feito = &e.bruto;
+            for chave in ["strokeColor", "backgroundColor"] {
+                assert_eq!(feito[chave], forma[chave], "forma {i}: {chave} de {forma}");
+            }
+            for chave in ["strokeWidth", "opacity"] {
+                assert_eq!(
+                    feito[chave].as_f64(),
+                    forma[chave].as_f64(),
+                    "forma {i}: {chave} de {forma}"
+                );
+            }
+            if forma["backgroundColor"] != "transparent" {
+                assert_eq!(feito["fillStyle"], forma["fillStyle"], "forma {i}: {forma}");
+            }
+            for chave in ["x", "y"] {
+                let (a, b) = (feito[chave].as_f64(), forma[chave].as_f64());
+                // Um contorno começa no primeiro ponto; os retângulos e elipses, no canto.
+                assert!(
+                    (a.unwrap_or(f64::MAX) - b.unwrap_or(0.0)).abs() < 3.0,
+                    "forma {i}: {chave} = {a:?} em {forma}"
+                );
+            }
+        }
+        roteiro.len()
+    }
+}
+
 #[test]
 #[ignore = "README: vídeo da ilustração sendo desenhada; precisa de RUSTIDIAN_PRINTS_DIR"]
 fn videos_readme_arte() {
     const ARQUIVO: &str = "Fim de tarde na serra.excalidraw.md";
-    let desenho = desenho_da_arte();
+    let desenho = papel_em_branco("#fbf5ea");
+    let fundo = fundo_da_arte();
     let cofre = [(ARQUIVO, desenho.as_str()), ("Home.md", "# Início\n")];
     let mut filme = Filme::novo("arte", &cofre, Palette::ElpisGold, false);
     filme.session.app_mut().show_left = false;
     abrir_o_desenho(&mut filme.session, ARQUIVO);
+    filme.enquadrar([-14.0, -14.0, LARGURA_DA_ARTE + 14.0, ALTURA_DA_ARTE + 70.0]);
     filme.mouse = egui::pos2(640.0, 420.0);
+    filme.parar(4);
+    filme.pintar_o_fundo(&fundo);
     filme.parar(2);
 
     // O sol: uma elipse, amarela por dentro e laranja na borda.
@@ -1369,8 +1631,9 @@ fn videos_readme_arte() {
     filme.parar(24);
 
     // O que o vídeo mostra está no arquivo.
+    let do_fundo = filme.conferir_fundo(&fundo);
     let cena = filme.cena_gravada();
-    let novos: Vec<_> = cena.vivos().filter(|e| !e.geo.travado).collect();
+    let novos: Vec<_> = cena.vivos().skip(do_fundo).collect();
     let com = |tipo: &str, traco: &str, fundo: &str| {
         novos
             .iter()
@@ -1417,9 +1680,10 @@ fn videos_readme_arte() {
 
 // ------------------------------------------------------------------ "Balões sobre as nuvens"
 //
-// A segunda ilustração do README. O fundo (céu em faixas, raios, lua, estrelas, balões ao longe e
-// o mar de nuvens) vem no arquivo, travado; o filme desenha por cima, com as ferramentas do app,
-// dois balões inteiros, pinta o traço deles de uma vez com o laço, solta os pássaros e assina.
+// A segunda ilustração do README. Começa no papel em branco: o fundo (céu em faixas, raios, lua,
+// estrelas, balões ao longe e o mar de nuvens) sai em time-lapse, com as ferramentas do app;
+// depois, na velocidade normal, o filme desenha dois balões inteiros, pinta o traço deles de uma
+// vez com o laço, solta os pássaros e assina.
 
 const LARGURA_2: f32 = 800.0;
 const ALTURA_2: f32 = 540.0;
@@ -1629,12 +1893,12 @@ fn ceu_dos_baloes(fundo: &mut Fundo) {
     }
     for (x, y, lado) in [
         (196, 56, 3),
-        (264, 142, 2),
+        (264, 142, 3),
         (330, 44, 3),
         (740, 118, 3),
-        (582, 66, 2),
+        (582, 66, 3),
         (18, 44, 3),
-        (108, 16, 2),
+        (108, 16, 3),
     ] {
         fundo.cheio("ellipse", "#fff6da", [x, y, lado, lado], 70);
     }
@@ -1714,23 +1978,19 @@ fn mar_de_nuvens(fundo: &mut Fundo) {
     );
 }
 
-/// O arquivo do segundo desenho com o fundo pronto.
-fn desenho_da_arte2() -> String {
-    let mut fundo = Fundo::default();
-    ceu_dos_baloes(&mut fundo);
-    mar_de_nuvens(&mut fundo);
-    fundo.por(
-        "rectangle",
-        [0, 0, LARGURA_2 as i32, ALTURA_2 as i32],
-        json!({"strokeColor": "#24345a", "strokeWidth": 3}),
-    );
-    let cena = json!({
-        "type": "excalidraw", "version": 2, "source": "rustidian", "elements": fundo.0,
-        "appState": {"gridSize": null, "viewBackgroundColor": "#f7f4ee"}, "files": {}
-    });
-    format!(
-        "---\n\nexcalidraw-plugin: parsed\ntags: [excalidraw]\n\n---\n\n# Excalidraw Data\n\n## Text Elements\n%%\n## Drawing\n```json\n{cena}\n```\n%%\n"
-    )
+/// O fundo da segunda arte, camada por camada.
+fn fundo_da_arte2() -> [Vec<Value>; 2] {
+    [
+        camada(ceu_dos_baloes),
+        camada(|fundo| {
+            mar_de_nuvens(fundo);
+            fundo.por(
+                "rectangle",
+                [0, 0, LARGURA_2 as i32, ALTURA_2 as i32],
+                json!({"strokeColor": "#24345a", "strokeWidth": 4}),
+            );
+        }),
+    ]
 }
 
 /// Segmentos retos, com um ponto a cada 3 unidades: o lápis faz canto.
@@ -1782,12 +2042,16 @@ impl Filme {
 #[ignore = "README: vídeo da segunda ilustração; precisa de RUSTIDIAN_PRINTS_DIR"]
 fn videos_readme_arte2() {
     const ARQUIVO: &str = "Balões sobre as nuvens.excalidraw.md";
-    let desenho = desenho_da_arte2();
+    let desenho = papel_em_branco("#f7f4ee");
+    let fundo_do_quadro = fundo_da_arte2();
     let cofre = [(ARQUIVO, desenho.as_str()), ("Home.md", "# Início\n")];
     let mut filme = Filme::novo("arte2", &cofre, Palette::Teal, false);
     filme.session.app_mut().show_left = false;
     abrir_o_desenho(&mut filme.session, ARQUIVO);
+    filme.enquadrar([0.0, 0.0, LARGURA_2, ALTURA_2]);
     filme.mouse = egui::pos2(640.0, 420.0);
+    filme.parar(4);
+    filme.pintar_o_fundo(&fundo_do_quadro);
     filme.parar(2);
 
     // O balão grande: três elipses da mesma altura, uma dentro da outra, viram cinco gomos.
@@ -1858,12 +2122,16 @@ fn videos_readme_arte2() {
     filme.tecla(NENHUM, egui::Key::Q);
     let laco = curva(&[
         [98.0, 168.0],
-        [200.0, 140.0],
+        [140.0, 170.0],
+        [176.0, 171.0],
+        [208.0, 152.0],
+        [262.0, 156.0],
         [318.0, 96.0],
         [400.0, 40.0],
         [530.0, 42.0],
-        [604.0, 150.0],
-        [578.0, 300.0],
+        [586.0, 132.0],
+        [583.0, 190.0],
+        [576.0, 280.0],
         [520.0, 430.0],
         [404.0, 428.0],
         [330.0, 310.0],
@@ -1908,8 +2176,9 @@ fn videos_readme_arte2() {
     filme.parar(6);
 
     // O que o vídeo mostra está no arquivo.
+    let do_fundo = filme.conferir_fundo(&fundo_do_quadro);
     let cena = filme.cena_gravada();
-    let novos: Vec<_> = cena.vivos().filter(|e| !e.geo.travado).collect();
+    let novos: Vec<_> = cena.vivos().skip(do_fundo).collect();
     let com = |tipo: &str, traco: &str, fundo: &str| {
         novos
             .iter()
@@ -1964,7 +2233,8 @@ fn abrir_o_desenho(session: &mut Session, arquivo: &str) {
         app.tabs
             .get(app.active)
             .and_then(|tab| app.desenhos.estado(tab.id()))
-            .is_some_and(|estado| estado.itens() > 0 && estado.erro().is_none())
+            // A área só é medida com o desenho carregado; pode não ter nada nele.
+            .is_some_and(|estado| estado.area().width() > 0.0 && estado.erro().is_none())
     });
     session.settle();
 }

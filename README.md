@@ -66,7 +66,7 @@ Gravados quadro a quadro pelo próprio app, sem tela, no CI. Cada um tem a vers�
   </tr>
   <tr>
     <td width="50%"><img src="docs/images/readme/video/abrir.gif" alt="Ctrl+O"><br><sub><b>Ctrl+O</b>. Abrir qualquer nota pelo nome, sem tirar as mãos do teclado. <a href="docs/images/readme/video/abrir.mp4">MP4</a></sub></td>
-    <td width="50%"><img src="docs/images/readme/video/arte.gif" alt="Uma paisagem de fim de tarde sendo desenhada no editor"><br><sub><b>Desenhar</b>. Sol, reflexo, janela acesa, pássaros, grama e assinatura feitos com as ferramentas do próprio editor, sobre o céu, a serra e o lago já prontos. <a href="docs/images/readme/video/arte.mp4">MP4</a></sub></td>
+    <td width="50%"><img src="docs/images/readme/video/arte.gif" alt="Uma paisagem de fim de tarde sendo desenhada no editor"><br><sub><b>Desenhar</b>. Do papel em branco: o céu, a serra, o lago e a margem em velocidade acelerada; depois o sol, o reflexo, a janela acesa, os pássaros, a grama e a assinatura. Tudo com as ferramentas do próprio editor. <a href="docs/images/readme/video/arte.mp4">MP4</a></sub></td>
   </tr>
 </table>
 
@@ -203,13 +203,13 @@ A mesma nota (um roteiro de viagem) em cada paleta. Troca em **Configurações �
 <table>
   <tr>
     <td width="50%"><img src="docs/images/readme/quadro.png" alt="Quadro com cartões vivos de notas"><br><sub><b>Quadro estilo Heptabase</b> (arquivos <code>.canvas</code>): cada nota vira um cartão vivo, editável no lugar, com seções, quadro dentro de quadro, mapa mental e etiquetas.</sub></td>
-    <td width="50%"><img src="docs/images/readme/video/desenho.gif" alt="Um fluxograma sendo editado: caixa nova, seta presa e cor trocada"><br><sub><b>Desenhos do Excalidraw</b> (<code>.excalidraw.md</code>): criar e editar na própria aba, com formas, texto, imagem, lápis, setas presas (as de cotovelo que já estão no desenho se refazem quando a forma anda), grupos, biblioteca, laço, busca, minimapa e exportação em SVG. As molduras que vêm no arquivo se movem e se redimensionam com o conteúdo. O arquivo nunca é regravado só por ser aberto. <a href="docs/images/readme/video/desenho.mp4">MP4</a></sub></td>
+    <td width="50%"><img src="docs/images/readme/video/desenho.gif" alt="Um fluxograma sendo editado: caixa nova, seta presa e cor trocada"><br><sub><b>Desenhos do Excalidraw</b> (<code>.excalidraw.md</code>): criar e editar na própria aba, com formas, texto, imagem, lápis (o traço fechado preenche a área), cor livre por código, setas presas (as de cotovelo que já estão no desenho se refazem quando a forma anda), grupos, biblioteca, laço, busca, minimapa e exportação em SVG. As molduras que vêm no arquivo se movem e se redimensionam com o conteúdo. O arquivo nunca é regravado só por ser aberto. <a href="docs/images/readme/video/desenho.mp4">MP4</a></sub></td>
   </tr>
   <tr>
     <td colspan="2"><img src="docs/images/readme/arte.png" width="100%" alt="Ilustração Fim de tarde na serra aberta no editor de desenho"><br><sub><b>Fim de tarde na serra</b>: a paisagem do vídeo, pronta, num <code>.excalidraw.md</code>. Áreas preenchidas, opacidade, lápis e formas, sem imagem importada.</sub></td>
   </tr>
   <tr>
-    <td colspan="2"><img src="docs/images/readme/video/arte2.gif" width="100%" alt="Balões de ar quente sendo desenhados no editor, sobre um mar de nuvens"><br><sub><b>Balões sobre as nuvens</b>: elipses uma dentro da outra viram os gomos, o lápis puxa as cordas e a guirlanda, e o laço troca a cor do traço de tudo de uma vez. <a href="docs/images/readme/video/arte2.mp4">MP4</a></sub></td>
+    <td colspan="2"><img src="docs/images/readme/video/arte2.gif" width="100%" alt="Balões de ar quente sendo desenhados no editor, sobre um mar de nuvens"><br><sub><b>Balões sobre as nuvens</b>: o céu e o mar de nuvens saem primeiro, em velocidade acelerada; depois, elipses uma dentro da outra viram os gomos, o lápis puxa as cordas e a guirlanda, e o laço troca a cor do traço de tudo de uma vez. <a href="docs/images/readme/video/arte2.mp4">MP4</a></sub></td>
   </tr>
 </table>
 
