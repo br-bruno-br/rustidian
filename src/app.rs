@@ -7185,7 +7185,7 @@ impl NotesApp {
                         if std::mem::take(&mut self.links_from_rename) {
                             self.start_link_updates(updates);
                         } else {
-                            self.apply_move_links(updates);
+                            self.update_move_links(updates, None);
                         }
                         if let Err(error) = self.write_session() {
                             self.error = Some(error);
@@ -8113,13 +8113,7 @@ impl NotesApp {
                     self.relocate_tabs(from, to);
                 }
                 self.reveal_folder = Some(folder.to_owned());
-                if self.always_update_links || moved.updates.counts().0 == 0 {
-                    self.file_move.moved(None);
-                    self.apply_move_links(moved.updates);
-                } else {
-                    self.file_move.moved(Some(moved.updates));
-                }
-                self.status = format!(
+                let status = format!(
                     "{count} itens movidos para {}",
                     if folder.as_os_str().is_empty() {
                         "/".into()
@@ -8127,6 +8121,13 @@ impl NotesApp {
                         folder.display().to_string()
                     }
                 );
+                if self.always_update_links || moved.updates.counts().0 == 0 {
+                    self.file_move.moved(None);
+                    self.update_move_links(moved.updates, Some(status.clone()));
+                } else {
+                    self.file_move.moved(Some(moved.updates));
+                }
+                self.status = status;
                 self.refresh_file_views();
             }
             Ok(None) => self.file_move.moved(None),
@@ -8257,6 +8258,20 @@ impl NotesApp {
         }
     }
 
+    /// Os links de um mover são gravados como os de um renomear, fora da thread da tela. Sem
+    /// nota a reescrever, não há o que esperar.
+    fn update_move_links(
+        &mut self,
+        updates: rustidian::operations::LinkUpdates,
+        status: Option<String>,
+    ) {
+        if updates.notes().is_empty() {
+            self.apply_move_links(updates);
+        } else {
+            self.start_link_updates_then(updates, status);
+        }
+    }
+
     fn apply_move_links(&mut self, updates: rustidian::operations::LinkUpdates) {
         let Some(vault) = &mut self.vault else {
             return;
@@ -8312,7 +8327,7 @@ impl NotesApp {
                 let automatic = self.always_update_links || updates.counts().0 == 0;
                 self.file_move.moved(None);
                 if automatic {
-                    self.apply_move_links(updates);
+                    self.update_move_links(updates, None);
                 } else {
                     self.file_move.moved(Some(updates));
                 }

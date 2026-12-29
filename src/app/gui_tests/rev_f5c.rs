@@ -317,3 +317,28 @@ fn c14_a_barra_de_status_so_conta_quando_o_texto_ou_a_selecao_mudam() {
         "{antes:?} {depois:?}"
     );
 }
+
+#[test]
+fn a11_mover_grava_os_links_em_segundo_plano() {
+    let mut session = Session::open_with(&[
+        ("velha/Alvo.md", b"# Alvo\n" as &[u8]),
+        ("Aponta.md", b"[a](velha/Alvo.md)\n"),
+    ]);
+    session.open_note("Aponta");
+    let app = session.app_mut();
+    app.always_update_links = true;
+    app.rename_wait = Duration::ZERO;
+    app.move_file(Path::new("velha/Alvo.md"), Path::new("nova"), true);
+    assert!(app.renaming(), "os links ficam para a outra thread");
+    assert!(app.rename_locked(Path::new("Aponta.md")), "só leitura");
+    session.wait_for(|app| !app.renaming());
+    let texto = session.active_text();
+    assert!(texto.contains("nova/Alvo.md"), "{texto}");
+    assert_eq!(
+        std::fs::read_to_string(session.path("Aponta.md")).unwrap(),
+        texto
+    );
+    let status = &session.app().status;
+    assert!(status.ends_with("1 arquivos atualizados"), "{status}");
+    assert!(session.app().error.is_none(), "{:?}", session.app().error);
+}
