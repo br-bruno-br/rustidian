@@ -301,7 +301,9 @@ fn leitura_desenha_callouts_marca_e_sublinhado() {
     ] {
         assert!(html.contains(esperado), "faltou {esperado:?} em {html}");
     }
-    assert!(!html.contains("[!"), "{html}");
+    // O CSS (que vem antes) fala do marcador num comentário; no corpo ele não pode sobrar.
+    let corpo = html.rsplit("</style>").next().unwrap();
+    assert!(!corpo.contains("[!"), "{corpo}");
 }
 
 fn leitura(servicos: Servicos, caminho: &str) -> String {

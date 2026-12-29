@@ -307,18 +307,6 @@ pub fn Barra(on_aviso: EventHandler<String>) -> Element {
                     }
                     button {
                         r#type: "button",
-                        "data-acao": "recuar",
-                        "aria-label": "Diminuir o recuo",
-                        {desenho(RECUAR)}
-                    }
-                    button {
-                        r#type: "button",
-                        "data-acao": "avancar",
-                        "aria-label": "Aumentar o recuo",
-                        {desenho(AVANCAR)}
-                    }
-                    button {
-                        r#type: "button",
                         "data-cmd": "desfazer",
                         "aria-label": "Desfazer",
                         {desenho(DESFAZER)}
@@ -328,6 +316,18 @@ pub fn Barra(on_aviso: EventHandler<String>) -> Element {
                         "data-cmd": "refazer",
                         "aria-label": "Refazer",
                         {desenho(REFAZER)}
+                    }
+                    button {
+                        r#type: "button",
+                        "data-acao": "recuar",
+                        "aria-label": "Diminuir o recuo",
+                        {desenho(RECUAR)}
+                    }
+                    button {
+                        r#type: "button",
+                        "data-acao": "avancar",
+                        "aria-label": "Aumentar o recuo",
+                        {desenho(AVANCAR)}
                     }
                 }
                 div { class: "faixa", "data-faixa": "marcas", hidden: true,
