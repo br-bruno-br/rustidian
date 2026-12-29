@@ -6946,7 +6946,19 @@ impl NotesApp {
                                     .map(|(i, _)| i)
                                     .collect(),
                             };
-                            if indices.into_iter().all(|index| self.save(index)) {
+                            // Sair ou trocar de cofre ou de espaço de trabalho larga também
+                            // as notas editadas dentro de cartões: elas se gravam antes.
+                            let larga_cartoes = matches!(
+                                pending,
+                                Pending::Quit
+                                    | Pending::ConfirmQuit
+                                    | Pending::ChangeVault
+                                    | Pending::OpenVault(..)
+                                    | Pending::LoadWorkspace(_)
+                            );
+                            if indices.into_iter().all(|index| self.save(index))
+                                && (!larga_cartoes || self.save_cards())
+                            {
                                 let mut next = pending.clone();
                                 if let Pending::RestoreSnapshot(request) = &mut next
                                     && let Some(tab) = self
@@ -6969,6 +6981,13 @@ impl NotesApp {
                             if !matches!(pending, Pending::RestoreSnapshot(_)) {
                                 let largam = self.abas_do_pendente(&pending);
                                 self.desenhos.largar_campos(largam.as_deref());
+                                self.canvases.largar_edicoes(largam.as_deref());
+                                // As notas editadas em cartões também são descartadas, ou o
+                                // salvamento automático as gravaria depois. Trocar de cofre
+                                // ainda pode ser cancelado no diálogo seguinte.
+                                if largam.is_none() && !matches!(pending, Pending::ChangeVault) {
+                                    self.card_tabs.retain(|tab| !tab.document.dirty());
+                                }
                             }
                             self.run_pending(pending.clone(), ctx);
                         }
