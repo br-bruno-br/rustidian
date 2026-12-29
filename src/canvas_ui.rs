@@ -794,15 +794,35 @@ impl Manager {
 
     /// "Descartar": o texto aberto nos quadros das abas `abas` (todas, com `None`) vai embora.
     pub fn largar_edicoes(&mut self, abas: Option<&[u64]>) {
-        for (id, state) in &mut self.states {
-            if abas.is_none_or(|abas| abas.contains(id)) {
-                state.editing = None;
-                state.section_edit = None;
+        match abas {
+            // Estas abas vão fechar: o estado delas vai junto.
+            Some(abas) => self.states.retain(|id, _| !abas.contains(id)),
+            None => {
+                for state in self.states.values_mut() {
+                    state.editing = None;
+                    state.section_edit = None;
+                }
+                self.orphans.clear();
             }
         }
-        if abas.is_none() {
-            self.orphans.clear();
-        }
+    }
+
+    /// Larga o texto aberto nos quadros das abas cujo arquivo está ilegível (não há onde gravar)
+    /// e o devolve, para o aviso.
+    pub fn largar_ilegiveis(&mut self, tabs: &[Tab]) -> Vec<Perdida> {
+        tabs.iter()
+            .filter_map(|tab| {
+                let state = self.states.get_mut(&tab.id())?;
+                if state.error.is_none() || !state.edit_pending() {
+                    return None;
+                }
+                state.section_edit = None;
+                Some(Perdida {
+                    caminho: state.path.clone(),
+                    texto: state.editing.take()?.buffer,
+                })
+            })
+            .collect()
     }
 
     /// Um arquivo (ou pasta) mudou de nome: os quadros abertos acompanham.
