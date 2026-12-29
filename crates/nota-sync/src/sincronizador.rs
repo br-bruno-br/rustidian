@@ -18,7 +18,7 @@
 //! - todo caminho que sai de `decifrar` passa de novo por `caminho_valido` e o id tem de bater;
 //! - nenhum componente do caminho pode ser symlink.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 
 use chrono::NaiveDateTime;
@@ -126,6 +126,10 @@ pub struct Sincronizador<R: Remoto> {
     mais_novas: HashMap<String, (String, u8)>,
     /// O hash de cada arquivo na última varredura: sem mudança, não é relido.
     lembrados: cofre::Lembrados,
+    /// Recusas deste ciclo que vão para o log, numa transação só no fim dele.
+    a_anotar: Vec<String>,
+    /// As do ciclo anterior: já estão no log e não são gravadas de novo.
+    anotadas: HashSet<String>,
 }
 
 fn io(e: std::io::Error) -> ErroSync {
@@ -159,6 +163,8 @@ impl<R: Remoto> Sincronizador<R> {
             gancho_efeito: None,
             mais_novas: HashMap::new(),
             lembrados: cofre::Lembrados::default(),
+            a_anotar: Vec::new(),
+            anotadas: HashSet::new(),
         })
     }
 
@@ -228,8 +234,26 @@ impl<R: Remoto> Sincronizador<R> {
     }
 
     fn recusar(&mut self, motivo: String) {
-        let _ = self.estado.registrar(&motivo);
+        self.a_anotar.push(motivo.clone());
         self.rel.recusados.push(motivo);
+    }
+
+    /// Grava no log, numa transação, as recusas que não vieram já no ciclo anterior. Um ciclo
+    /// interrompido (`completo` falso) não diz que o que ele não chegou a ver deixou de valer.
+    fn anotar_recusas(&mut self, completo: bool) {
+        let linhas = std::mem::take(&mut self.a_anotar);
+        let novas: Vec<&str> = linhas
+            .iter()
+            .filter(|l| !self.anotadas.contains(*l))
+            .map(String::as_str)
+            .collect();
+        if self.estado.registrar_varias(&novas).is_err() {
+            return;
+        }
+        if completo {
+            self.anotadas.clear();
+        }
+        self.anotadas.extend(linhas);
     }
 
     /// Um ciclo completo. Em caso de erro de rede ou de estado, o que já foi feito está
@@ -238,7 +262,14 @@ impl<R: Remoto> Sincronizador<R> {
         self.agora = (self.relogio)();
         self.rel = Relatorio::default();
         self.cache.clear();
+        self.a_anotar.clear();
 
+        let fim = self.passos_do_ciclo();
+        self.anotar_recusas(fim.is_ok());
+        fim.map(|()| std::mem::take(&mut self.rel))
+    }
+
+    fn passos_do_ciclo(&mut self) -> Result<(), ErroSync> {
         self.executar_diario()?;
         self.puxar()?;
 
@@ -517,8 +548,7 @@ impl<R: Remoto> Sincronizador<R> {
         }
 
         self.estado.gravar_plano(&plano)?;
-        self.executar_diario()?;
-        Ok(std::mem::take(&mut self.rel))
+        self.executar_diario()
     }
 
     /// Recebe as mudanças do servidor para a caixa de entrada.

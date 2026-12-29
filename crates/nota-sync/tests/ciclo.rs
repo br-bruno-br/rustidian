@@ -820,3 +820,30 @@ fn relatorio_lista_os_caminhos_que_o_ciclo_mexeu() {
     esperado.sort();
     assert_eq!(alterados, esperado);
 }
+
+/// A13: as recusas do ciclo vão numa transação só, e a mesma recusa do ciclo anterior não é
+/// gravada de novo; o relatório continua a trazê-las em todo ciclo.
+#[cfg(unix)]
+#[test]
+fn recusas_vao_numa_transacao_e_nao_se_repetem_no_log() {
+    let m = Mundo::novo();
+    let mut a = m.aparelho("pc");
+    // Nomes que não cabem no Windows.
+    a.escrever("x:y.md", "x");
+    a.escrever("CON.md", "x");
+    a.escrever("boa.md", "x");
+    let primeiro = a.ciclo().unwrap().recusados;
+    assert_eq!(primeiro.len(), 2, "{primeiro:?}");
+    assert_eq!(a.sinc.estado().commits_de_log(), 1);
+    assert_eq!(a.sinc.estado().log().unwrap(), primeiro);
+    for _ in 0..3 {
+        assert_eq!(a.ciclo().unwrap().recusados, primeiro);
+    }
+    assert_eq!(a.sinc.estado().commits_de_log(), 1);
+    assert_eq!(a.sinc.estado().log().unwrap(), primeiro);
+    // Uma recusa nova entra; as antigas não se repetem.
+    a.escrever("outra|.md", "x");
+    assert_eq!(a.ciclo().unwrap().recusados.len(), 3);
+    assert_eq!(a.sinc.estado().commits_de_log(), 2);
+    assert_eq!(a.sinc.estado().log().unwrap().len(), 3);
+}
