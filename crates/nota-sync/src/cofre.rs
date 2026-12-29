@@ -1,7 +1,7 @@
 //! Tudo que toca o disco do cofre: varredura, escrita atômica, lixeira e a checagem de
 //! caminho. Nenhuma função daqui decide o que sincronizar.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Component, Path, PathBuf};
@@ -74,11 +74,135 @@ pub fn varrer(cofre: &Path) -> io::Result<Varredura> {
     varrer_com(cofre, &mut |_| {})
 }
 
+/// Quanto a data de um arquivo precisa ter ficado para trás para o hash dele valer na varredura
+/// seguinte: duas gravações no mesmo tique do relógio do disco (2 s no FAT) têm a mesma data.
+const FOLGA_DO_RELOGIO: Duration = Duration::from_secs(3);
+/// A primeira varredura e, depois, uma a cada tantas lê tudo de novo, qualquer que seja o
+/// tamanho e a data.
+pub const CONFERIR_A_CADA: u32 = 10;
+
+/// O que identifica o conteúdo de um arquivo sem lê-lo.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Assinatura {
+    tamanho: u64,
+    modificado: SystemTime,
+    /// Unix: dispositivo, inode e hora da última mudança no inode (que nenhum programa volta
+    /// atrás). Windows: hora de criação.
+    extra: (u64, u64, i64, i64),
+}
+
+impl Assinatura {
+    fn de(m: &fs::Metadata) -> Option<Self> {
+        Some(Self {
+            tamanho: m.len(),
+            modificado: m.modified().ok()?,
+            extra: extra(m),
+        })
+    }
+}
+
+#[cfg(unix)]
+fn extra(m: &fs::Metadata) -> (u64, u64, i64, i64) {
+    use std::os::unix::fs::MetadataExt;
+    (m.dev(), m.ino(), m.ctime(), m.ctime_nsec())
+}
+
+#[cfg(windows)]
+fn extra(m: &fs::Metadata) -> (u64, u64, i64, i64) {
+    use std::os::windows::fs::MetadataExt;
+    (m.creation_time(), 0, 0, 0)
+}
+
+#[cfg(not(any(unix, windows)))]
+fn extra(_: &fs::Metadata) -> (u64, u64, i64, i64) {
+    (0, 0, 0, 0)
+}
+
+/// O hash que cada arquivo tinha na última varredura, para não relê-lo enquanto nada nele mudar.
+/// Só na memória. Um hash velho aqui nunca custa um texto: todo efeito relê o arquivo antes de
+/// trocar ou mover.
+#[derive(Debug, Default)]
+pub struct Lembrados {
+    /// Caminho como no disco → (assinatura, hash).
+    arquivos: HashMap<String, (Assinatura, Hash)>,
+    varreduras: u32,
+    lidos: usize,
+}
+
+impl Lembrados {
+    /// A próxima varredura lê tudo.
+    pub fn esquecer(&mut self) {
+        self.arquivos.clear();
+        self.varreduras = 0;
+    }
+
+    /// Quantos arquivos a última varredura leu (contador de custo).
+    pub fn lidos(&self) -> usize {
+        self.lidos
+    }
+
+    /// O arquivo foi lido fora da varredura e tem `bytes`: se não é o lembrado, esquece.
+    pub fn conferir(&mut self, real: &str, bytes: &[u8]) {
+        if self
+            .arquivos
+            .get(real)
+            .is_some_and(|(_, hash)| *hash != hash_de(bytes))
+        {
+            self.arquivos.remove(real);
+        }
+    }
+}
+
+/// `varrer` sem reler o que não mudou (tamanho, data e identidade) desde a última varredura que
+/// usou os mesmos `lembrados`.
+pub fn varrer_com_memoria(cofre: &Path, lembrados: &mut Lembrados) -> io::Result<Varredura> {
+    let conferir_tudo = lembrados.varreduras % CONFERIR_A_CADA == 0;
+    lembrados.varreduras = lembrados.varreduras.wrapping_add(1);
+    let mut passada = Passada {
+        antigos: std::mem::take(&mut lembrados.arquivos),
+        novos: HashMap::new(),
+        conferir_tudo,
+        lembrar: true,
+        agora: SystemTime::now(),
+        lidos: 0,
+    };
+    let v = varrer_passada(cofre, &mut passada, &mut |_| {});
+    lembrados.lidos = passada.lidos;
+    lembrados.arquivos = passada.novos;
+    v
+}
+
+/// O estado de uma varredura sobre o que já se sabia.
+struct Passada {
+    antigos: HashMap<String, (Assinatura, Hash)>,
+    novos: HashMap<String, (Assinatura, Hash)>,
+    conferir_tudo: bool,
+    lembrar: bool,
+    agora: SystemTime,
+    lidos: usize,
+}
+
 /// `varrer` chamando `antes` com o caminho de cada entrada antes de olhar para ela (os testes
 /// mexem no cofre no meio da varredura).
 fn varrer_com(cofre: &Path, antes: &mut dyn FnMut(&str)) -> io::Result<Varredura> {
+    let mut passada = Passada {
+        antigos: HashMap::new(),
+        novos: HashMap::new(),
+        conferir_tudo: true,
+        lembrar: false,
+        agora: SystemTime::now(),
+        lidos: 0,
+    };
+    varrer_passada(cofre, &mut passada, antes)
+}
+
+fn varrer_passada(
+    cofre: &Path,
+    passada: &mut Passada,
+    antes: &mut dyn FnMut(&str),
+) -> io::Result<Varredura> {
     let mut v = Varredura::default();
-    varrer_dir(cofre, "", &mut v, antes)?;
+    varrer_dir(cofre, "", &mut v, passada, antes)?;
     v.arquivos.sort_by(|a, b| a.caminho.cmp(&b.caminho));
     Ok(v)
 }
@@ -87,6 +211,7 @@ fn varrer_dir(
     cofre: &Path,
     rel_dir: &str,
     v: &mut Varredura,
+    passada: &mut Passada,
     antes: &mut dyn FnMut(&str),
 ) -> io::Result<()> {
     let dir = if rel_dir.is_empty() {
@@ -142,7 +267,7 @@ fn varrer_dir(
             {
                 continue;
             }
-            varrer_dir(cofre, &real, v, antes)?;
+            varrer_dir(cofre, &real, v, passada, antes)?;
             continue;
         }
         if !tipo.is_file() {
@@ -167,25 +292,59 @@ fn varrer_dir(
             ));
             continue;
         }
-        let tamanho = match entrada.metadata() {
-            Ok(m) => m.len(),
+        // No Windows os dados que vêm da listagem da pasta podem estar atrasados (arquivo ainda
+        // aberto por quem grava): pergunta-se ao arquivo.
+        #[cfg(windows)]
+        let metadados = fs::symlink_metadata(entrada.path());
+        #[cfg(not(windows))]
+        let metadados = entrada.metadata();
+        let metadados = match metadados {
+            Ok(m) => m,
             Err(e) => {
                 v.falhou(&real, &e);
                 continue;
             }
         };
-        if tamanho > nota_cripto::TAMANHO_MAXIMO as u64 {
+        if metadados.len() > nota_cripto::TAMANHO_MAXIMO as u64 {
             v.reter(&real);
             v.recusados
                 .push(format!("arquivo acima de 50 MiB: {caminho}"));
             continue;
         }
-        match fs::read(entrada.path()) {
-            Ok(bytes) => v.arquivos.push(ArquivoLocal {
+        let assinatura = Assinatura::de(&metadados);
+        if !passada.conferir_tudo
+            && let Some(assinatura) = assinatura
+            && let Some((antiga, hash)) = passada.antigos.remove(&real)
+            && antiga == assinatura
+        {
+            passada.novos.insert(real.clone(), (assinatura, hash));
+            v.arquivos.push(ArquivoLocal {
                 caminho,
                 real,
-                hash: hash_de(&bytes),
-            }),
+                hash,
+            });
+            continue;
+        }
+        passada.lidos += 1;
+        match fs::read(entrada.path()) {
+            Ok(bytes) => {
+                let hash = hash_de(&bytes);
+                // Data recente demais (ou no futuro) não distingue a próxima gravação.
+                if passada.lembrar
+                    && let Some(assinatura) = assinatura
+                    && passada
+                        .agora
+                        .duration_since(assinatura.modificado)
+                        .is_ok_and(|idade| idade > FOLGA_DO_RELOGIO)
+                {
+                    passada.novos.insert(real.clone(), (assinatura, hash));
+                }
+                v.arquivos.push(ArquivoLocal {
+                    caminho,
+                    real,
+                    hash,
+                });
+            }
             Err(e) => v.falhou(&real, &e),
         }
     }
@@ -627,6 +786,132 @@ mod testes {
         assert_ne!(alvo, alvo2);
         assert_eq!(fs::read(c.join(&alvo)).unwrap(), b"um");
         assert_eq!(fs::read(c.join(&alvo2)).unwrap(), b"dois");
+    }
+
+    /// Põe a data de modificação `segundos` no passado (longe do tique do relógio).
+    fn datar(p: &Path, quando: SystemTime) {
+        fs::File::options()
+            .write(true)
+            .open(p)
+            .unwrap()
+            .set_modified(quando)
+            .unwrap();
+    }
+
+    fn retrato(v: &Varredura) -> (Vec<(String, String, Hash)>, Vec<String>, Vec<String>) {
+        let arquivos = v
+            .arquivos
+            .iter()
+            .map(|a| (a.caminho.clone(), a.real.clone(), a.hash))
+            .collect();
+        let mut recusados = v.recusados.clone();
+        let mut retidos = v.retidos.clone();
+        recusados.sort();
+        retidos.sort();
+        (arquivos, recusados, retidos)
+    }
+
+    /// A10, equivalência: depois de qualquer sequência de gravações, exclusões e renomeações, a
+    /// varredura que lembra dá o mesmo que a que lê tudo.
+    #[test]
+    fn varredura_com_memoria_da_o_mesmo_que_a_completa() {
+        let d = dir();
+        let c = d.path();
+        fs::create_dir_all(c.join("p")).unwrap();
+        fs::write(c.join("nome que: não cabe?.md"), "x").ok();
+        let nomes = ["a.md", "b.md", "p/c.md", "p/d.md", "e.md"];
+        let base = SystemTime::now() - Duration::from_secs(10_000);
+        let mut lembrados = Lembrados::default();
+        let mut sorte = 7u64;
+        let mut reaproveitados = 0;
+        for passo in 0..300u64 {
+            sorte = sorte
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1);
+            let nome = nomes[(sorte >> 33) as usize % nomes.len()];
+            let outro = nomes[(sorte >> 40) as usize % nomes.len()];
+            match (sorte >> 50) % 6 {
+                0 | 1 => {
+                    fs::write(c.join(nome), format!("texto {passo}")).unwrap();
+                    datar(&c.join(nome), base + Duration::from_secs(passo));
+                }
+                // Gravação recente (dentro da folga do relógio): mesmo tamanho, sem mexer na data.
+                2 => fs::write(c.join(nome), format!("{:08}", passo)).unwrap(),
+                3 => {
+                    let _ = fs::remove_file(c.join(nome));
+                }
+                4 => {
+                    let _ = fs::rename(c.join(nome), c.join(outro));
+                }
+                _ => {}
+            }
+            let com = varrer_com_memoria(c, &mut lembrados).unwrap();
+            let completa = varrer(c).unwrap();
+            assert_eq!(retrato(&com), retrato(&completa), "passo {passo}");
+            reaproveitados += com.arquivos.len() - lembrados.lidos();
+        }
+        assert!(
+            reaproveitados > 100,
+            "a memória não serviu: {reaproveitados}"
+        );
+    }
+
+    /// A10, custo: sem mudança, a segunda varredura não lê nada; uma a cada `CONFERIR_A_CADA`
+    /// lê tudo de novo.
+    #[test]
+    fn varredura_sem_mudanca_nao_rele() {
+        let d = dir();
+        let c = d.path();
+        let antes = SystemTime::now() - Duration::from_secs(3600);
+        for p in ["a.md", "b.md"] {
+            fs::write(c.join(p), "1").unwrap();
+            datar(&c.join(p), antes);
+        }
+        let mut lembrados = Lembrados::default();
+        let mut lidos = Vec::new();
+        for _ in 0..=CONFERIR_A_CADA {
+            varrer_com_memoria(c, &mut lembrados).unwrap();
+            lidos.push(lembrados.lidos());
+        }
+        assert_eq!(lidos[0], 2);
+        assert!(
+            lidos[1..CONFERIR_A_CADA as usize].iter().all(|n| *n == 0),
+            "{lidos:?}"
+        );
+        assert_eq!(lidos[CONFERIR_A_CADA as usize], 2, "{lidos:?}");
+        // Pedir para conferir tudo relê na hora.
+        lembrados.esquecer();
+        varrer_com_memoria(c, &mut lembrados).unwrap();
+        assert_eq!(lembrados.lidos(), 2);
+        // Data recente não é lembrada.
+        fs::write(c.join("a.md"), "2").unwrap();
+        varrer_com_memoria(c, &mut lembrados).unwrap();
+        varrer_com_memoria(c, &mut lembrados).unwrap();
+        assert_eq!(lembrados.lidos(), 1);
+    }
+
+    /// Mesmo tamanho e mesma data (um `rsync -t`): no Unix a hora do inode denuncia na hora; em
+    /// todo sistema, a conferência completa pega.
+    #[test]
+    fn mudanca_de_mesmo_tamanho_e_data_aparece_ate_a_conferencia_completa() {
+        let d = dir();
+        let c = d.path();
+        let antes = SystemTime::now() - Duration::from_secs(3600);
+        fs::write(c.join("a.md"), "aaaa").unwrap();
+        datar(&c.join("a.md"), antes);
+        let mut lembrados = Lembrados::default();
+        varrer_com_memoria(c, &mut lembrados).unwrap();
+        fs::write(c.join("a.md"), "bbbb").unwrap();
+        datar(&c.join("a.md"), antes);
+        let mut visto = Vec::new();
+        for _ in 0..CONFERIR_A_CADA {
+            let v = varrer_com_memoria(c, &mut lembrados).unwrap();
+            visto.push(v.arquivos[0].hash == hash_de(b"bbbb"));
+        }
+        assert!(visto.last().unwrap(), "{visto:?}");
+        if cfg!(unix) {
+            assert!(visto[0], "{visto:?}");
+        }
     }
 
     #[test]

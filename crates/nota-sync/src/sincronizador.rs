@@ -121,6 +121,8 @@ pub struct Sincronizador<R: Remoto> {
     /// blob, formato). Só na memória: evita baixar o mesmo blob a cada ciclo, e some quando
     /// o programa é atualizado e reiniciado.
     mais_novas: HashMap<String, (String, u8)>,
+    /// O hash de cada arquivo na última varredura: sem mudança, não é relido.
+    lembrados: cofre::Lembrados,
 }
 
 fn io(e: std::io::Error) -> ErroSync {
@@ -153,6 +155,7 @@ impl<R: Remoto> Sincronizador<R> {
             queda: None,
             gancho_efeito: None,
             mais_novas: HashMap::new(),
+            lembrados: cofre::Lembrados::default(),
         })
     }
 
@@ -165,6 +168,17 @@ impl<R: Remoto> Sincronizador<R> {
     /// Libera a guarda contra exclusão em massa (use só quando o usuário apagou de propósito).
     pub fn permitir_exclusao_em_massa(&mut self, permitir: bool) {
         self.permitir_massa = permitir;
+    }
+
+    /// O próximo ciclo relê e refaz o hash de todos os arquivos ("Sincronizar agora").
+    pub fn conferir_tudo(&mut self) {
+        self.lembrados.esquecer();
+    }
+
+    /// Quantos arquivos a última varredura leu.
+    #[doc(hidden)]
+    pub fn arquivos_lidos(&self) -> usize {
+        self.lembrados.lidos()
     }
 
     pub fn remoto(&mut self) -> &mut R {
@@ -225,7 +239,8 @@ impl<R: Remoto> Sincronizador<R> {
         self.executar_diario()?;
         self.puxar()?;
 
-        let varredura = cofre::varrer(&self.opcoes.cofre).map_err(io)?;
+        let varredura =
+            cofre::varrer_com_memoria(&self.opcoes.cofre, &mut self.lembrados).map_err(io)?;
         for r in &varredura.recusados {
             self.recusar(r.clone());
         }
@@ -659,8 +674,14 @@ impl<R: Remoto> Sincronizador<R> {
         cofre::achar_real(&self.opcoes.cofre, caminho)
     }
 
-    fn ler_local(&self, caminho: &str) -> Result<Option<Vec<u8>>, ErroSync> {
-        cofre::ler(&self.opcoes.cofre, &self.real(caminho)).map_err(io)
+    /// Lê um arquivo para um efeito. O disco manda: um hash lembrado que já não bate é esquecido.
+    fn ler_local(&mut self, caminho: &str) -> Result<Option<Vec<u8>>, ErroSync> {
+        let real = self.real(caminho);
+        let lido = cofre::ler(&self.opcoes.cofre, &real).map_err(io)?;
+        if let Some(bytes) = &lido {
+            self.lembrados.conferir(&real, bytes);
+        }
+        Ok(lido)
     }
 
     fn executar(&mut self, chave: u64, intencao: &Intencao) -> Result<(), ErroSync> {

@@ -731,3 +731,63 @@ fn baixar_sobre_uma_copia_de_conflito_editada_no_meio_guarda_a_edicao() {
         b.vivos()
     );
 }
+
+/// Põe a data do arquivo uma hora atrás (fora do tique do relógio: o hash dele é lembrado).
+fn datar(a: &comum::Aparelho, rel: &str, quando: std::time::SystemTime) {
+    std::fs::File::options()
+        .write(true)
+        .open(a.caminho(rel))
+        .unwrap()
+        .set_modified(quando)
+        .unwrap();
+}
+
+fn uma_hora_atras() -> std::time::SystemTime {
+    std::time::SystemTime::now() - std::time::Duration::from_secs(3600)
+}
+
+/// A10: o ciclo sem mudança não relê o cofre; o editado é relido e enviado.
+#[test]
+fn ciclo_sem_mudanca_nao_rele_o_cofre() {
+    let m = Mundo::novo();
+    let mut a = m.aparelho("pc");
+    for p in ["a.md", "p/b.md"] {
+        a.escrever(p, p);
+        datar(&a, p, uma_hora_atras());
+    }
+    assert_eq!(a.ciclo().unwrap().enviados, 2);
+    assert_eq!(a.sinc.arquivos_lidos(), 2);
+    assert_eq!(a.ciclo().unwrap(), Default::default());
+    assert_eq!(a.sinc.arquivos_lidos(), 0);
+    a.escrever("a.md", "editada");
+    assert_eq!(a.ciclo().unwrap().enviados, 1);
+    assert_eq!(a.sinc.arquivos_lidos(), 1);
+    a.sinc.conferir_tudo();
+    a.ciclo().unwrap();
+    assert_eq!(a.sinc.arquivos_lidos(), 2);
+}
+
+/// A10: mesmo que a memória não veja uma edição (mesmo tamanho e data), o que vem do servidor
+/// não passa por cima dela sem cópia de conflito.
+#[test]
+fn edicao_que_a_memoria_nao_viu_vira_conflito_quando_o_servidor_manda_outra() {
+    let m = Mundo::novo();
+    let mut a = m.aparelho("pc");
+    let mut b = m.aparelho("celular");
+    a.escrever("n.md", "base");
+    estabilizar(&mut [&mut a, &mut b]);
+    let antes = uma_hora_atras();
+    datar(&b, "n.md", antes);
+    b.ciclo().unwrap(); // lembra o hash
+    b.escrever("n.md", "daqu");
+    datar(&b, "n.md", antes);
+    a.escrever("n.md", "do pc");
+    a.ciclo().unwrap();
+    b.ciclo().unwrap();
+    assert_eq!(b.ler("n.md").as_deref(), Some("do pc"));
+    assert!(
+        b.vivos().into_values().any(|t| t == "daqu"),
+        "{:?}",
+        b.vivos()
+    );
+}
