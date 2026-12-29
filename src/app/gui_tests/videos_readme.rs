@@ -1401,21 +1401,67 @@ impl Filme {
         self.esperar(1);
     }
 
-    /// Clica no trilho da opacidade no ponto de `valor` (de 0 a 100).
+    /// Leva a opacidade da forma selecionada a `valor` (de 10 em 10) pelo controle da coluna:
+    /// um clique no trilho; se ele não pegar, um arrasto; por fim, as setas com o controle focado.
     fn opacidade(&mut self, valor: f32) {
-        // O controle e o número ao lado respondem pelo mesmo nome: o trilho começa no mais largo.
-        let controle = self
+        let atual = |filme: &Filme| {
+            let cena = filme.cena_gravada();
+            let ultimo = cena.vivos().last();
+            ultimo
+                .and_then(|e| e.bruto["opacity"].as_f64())
+                .expect("a opacidade da forma") as f32
+        };
+        // O nome, o trilho e o número respondem por "Opacidade": o trilho é o mais baixo e largo.
+        let mut nos: Vec<egui::Rect> = self
             .session
             .harness
             .query_all_by_label("Opacidade")
             .map(|no| no.rect())
-            .max_by(|a, b| a.width().total_cmp(&b.width()))
-            .expect("o controle da opacidade");
-        let raio = controle.height() / 2.5;
-        let x = controle.left() + raio + (TRILHO_DA_OPACIDADE - 2.0 * raio) * valor / 100.0;
-        self.mover(egui::pos2(x, controle.center().y), 1);
-        self.clicar();
-        self.esperar(1);
+            .collect();
+        nos.sort_by(|a, b| {
+            (b.center().y, b.width())
+                .partial_cmp(&(a.center().y, a.width()))
+                .expect("medidas finitas")
+        });
+        let ponto = |controle: egui::Rect, valor: f32| {
+            let raio = controle.height() / 2.5;
+            let x = controle.left() + raio + (TRILHO_DA_OPACIDADE - 2.0 * raio) * valor / 100.0;
+            egui::pos2(x, controle.center().y)
+        };
+        for &controle in &nos {
+            self.mover(ponto(controle, valor), 1);
+            self.clicar();
+            self.esperar(1);
+            if atual(self) == valor {
+                return;
+            }
+            let de = atual(self);
+            self.mover(ponto(controle, de), 1);
+            self.arrastar(ponto(controle, valor), 2);
+            self.esperar(1);
+            if atual(self) == valor {
+                eprintln!("opacidade {valor}: pegou no arrasto, {nos:?}");
+                return;
+            }
+            for _ in 0..10 {
+                let de = atual(self);
+                if de == valor {
+                    eprintln!("opacidade {valor}: pegou nas setas, {nos:?}");
+                    return;
+                }
+                let seta = if de > valor {
+                    egui::Key::ArrowLeft
+                } else {
+                    egui::Key::ArrowRight
+                };
+                self.tecla(NENHUM, seta);
+                self.esperar(1);
+            }
+        }
+        panic!(
+            "a opacidade ficou em {}, era para ser {valor}; controles: {nos:?}",
+            atual(self)
+        );
     }
 
     /// Faz a forma do roteiro com a ferramenta que a faria à mão (retângulo, elipse, linha reta
@@ -1523,30 +1569,37 @@ impl Filme {
         let roteiro: Vec<&Value> = camadas.iter().flatten().collect();
         let vivos: Vec<_> = cena.vivos().collect();
         assert!(vivos.len() >= roteiro.len(), "faltam formas do fundo");
+        // Junta tudo o que saiu diferente, para uma falha mostrar o quadro inteiro.
+        let mut diferencas = Vec::new();
         for (i, (e, forma)) in vivos.iter().zip(&roteiro).enumerate() {
             let feito = &e.bruto;
+            let mut difere = |chave: &str, igual: bool| {
+                if !igual {
+                    diferencas.push(format!(
+                        "forma {i} ({} {}): {chave} = {} em vez de {}",
+                        forma["type"], forma["id"], feito[chave], forma[chave]
+                    ));
+                }
+            };
             for chave in ["strokeColor", "backgroundColor"] {
-                assert_eq!(feito[chave], forma[chave], "forma {i}: {chave} de {forma}");
+                difere(chave, feito[chave] == forma[chave]);
             }
             for chave in ["strokeWidth", "opacity"] {
-                assert_eq!(
-                    feito[chave].as_f64(),
-                    forma[chave].as_f64(),
-                    "forma {i}: {chave} de {forma}"
-                );
+                difere(chave, feito[chave].as_f64() == forma[chave].as_f64());
             }
             if forma["backgroundColor"] != "transparent" {
-                assert_eq!(feito["fillStyle"], forma["fillStyle"], "forma {i}: {forma}");
+                difere("fillStyle", feito["fillStyle"] == forma["fillStyle"]);
             }
+            // Um contorno começa no primeiro ponto; os retângulos e elipses, no canto.
             for chave in ["x", "y"] {
                 let (a, b) = (feito[chave].as_f64(), forma[chave].as_f64());
-                // Um contorno começa no primeiro ponto; os retângulos e elipses, no canto.
-                assert!(
+                difere(
+                    chave,
                     (a.unwrap_or(f64::MAX) - b.unwrap_or(0.0)).abs() < 3.0,
-                    "forma {i}: {chave} = {a:?} em {forma}"
                 );
             }
         }
+        assert!(diferencas.is_empty(), "{}", diferencas.join("\n"));
         roteiro.len()
     }
 }
