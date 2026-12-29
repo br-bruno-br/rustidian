@@ -147,3 +147,27 @@ fn c8_paineis_so_recalculam_quando_o_texto_ou_o_cofre_mudam() {
     );
     conferir(&mut session);
 }
+
+#[test]
+fn c9_arvore_e_busca_so_sao_remontadas_quando_caminhos_ou_apelidos_mudam() {
+    let mut session = Session::open();
+    session.open_note("Alpha");
+    session.command("Source editing");
+    let antes = session.app().listings_built;
+    mudar_e_salvar(&mut session, |text| format!("{text} mais texto"));
+    assert_eq!(session.app().listings_built, antes, "mesmos caminhos");
+
+    mudar_e_salvar(&mut session, |text| {
+        format!("---\naliases: [Apelido]\n---\n{text}")
+    });
+    assert_eq!(
+        session.app().listings_built,
+        antes + 1,
+        "apelido novo: só a busca"
+    );
+    let app = session.app_mut();
+    let vault = app.vault.clone().expect("cofre");
+    let direto = rustidian::search::FileMatcher::from_vault(&vault).rank("Apelido", 10);
+    assert_eq!(app.files.rank("Apelido", 10), direto);
+    assert!(app.tree.is_current(&vault) && app.files.is_current(&vault));
+}

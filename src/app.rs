@@ -4,6 +4,7 @@ mod conflito;
 pub(crate) mod escritor_ui;
 #[path = "historico_ui.rs"]
 pub(crate) mod historico_ui;
+mod listagem;
 mod memo;
 mod renomear_fundo;
 #[path = "replace_ui.rs"]
@@ -94,7 +95,7 @@ struct DraggedTab(u64);
 struct PreparedVault {
     vault: Vault,
     tree: Tree,
-    files: rustidian::search::FileMatcher,
+    files: listagem::Files,
     /// A new watcher, or `None` when the current one was updated in place.
     monitoring: Option<Monitoring>,
     /// Folders gained watches after the scan.
@@ -207,7 +208,10 @@ pub struct NotesApp {
     dialog_select_name: bool,
     dialog_selected: usize,
     settings_page: settings_ui::Page,
-    files: rustidian::search::FileMatcher,
+    files: listagem::Files,
+    /// Quantas vezes a árvore ou a busca foram remontadas depois de gravar.
+    #[cfg(test)]
+    listings_built: usize,
     pending: Option<Pending>,
     /// H2b: a nota `X.md` que o app oferece criar, perguntando antes ("Criar a nota X?"), quando
     /// o usuário pede "Nota" num quadro `X.canvas` sem nota par.
@@ -396,7 +400,9 @@ impl NotesApp {
             dialog_select_name: false,
             dialog_selected: 0,
             settings_page: Default::default(),
-            files: rustidian::search::FileMatcher::new(Vec::new()),
+            files: listagem::Files::empty(),
+            #[cfg(test)]
+            listings_built: 0,
             pending: None,
             pair_note_ask: None,
             error: None,
@@ -803,7 +809,7 @@ impl NotesApp {
                         vault.open_document(path)?;
                     }
                     let tree = Tree::from_vault(&vault);
-                    let files = rustidian::search::FileMatcher::from_vault(&vault);
+                    let files = listagem::Files::from_vault(&vault);
                     let update = |watch: &mut rustidian::watcher::Watch| {
                         watch.update(&vault.folders, || cancelled.load(Ordering::Relaxed))
                     };
@@ -1229,7 +1235,7 @@ impl NotesApp {
                             let reconciled = vault.reconcile(previous, &mut self.doubtful_missing);
                             if reconciled.changed {
                                 tree = Tree::from_vault(&vault);
-                                files = rustidian::search::FileMatcher::from_vault(&vault);
+                                files = listagem::Files::from_vault(&vault);
                             }
                             if reconciled.recheck {
                                 self.refresh_required = true;
@@ -1614,7 +1620,7 @@ impl NotesApp {
                 }
                 if let Some(vault) = &self.vault {
                     self.tree = Tree::from_vault(vault);
-                    self.files = rustidian::search::FileMatcher::from_vault(vault);
+                    self.files = listagem::Files::from_vault(vault);
                 }
                 self.cache = Default::default();
                 self.search_cache.invalidate();
@@ -1916,7 +1922,7 @@ impl NotesApp {
             Some(Ok(document)) => {
                 if let Some(vault) = &self.vault {
                     self.tree = Tree::from_vault(vault);
-                    self.files = rustidian::search::FileMatcher::from_vault(vault);
+                    self.files = listagem::Files::from_vault(vault);
                     self.search_cache.invalidate();
                 }
                 if other_pane {
@@ -2333,8 +2339,20 @@ impl NotesApp {
             self.error = None;
         }
         if let Some(vault) = &self.vault {
-            self.tree = Tree::from_vault(vault);
-            self.files = rustidian::search::FileMatcher::from_vault(vault);
+            if !self.tree.is_current(vault) {
+                self.tree = Tree::from_vault(vault);
+                #[cfg(test)]
+                {
+                    self.listings_built += 1;
+                }
+            }
+            if !self.files.is_current(vault) {
+                self.files = listagem::Files::from_vault(vault);
+                #[cfg(test)]
+                {
+                    self.listings_built += 1;
+                }
+            }
         }
         self.search_cache.invalidate();
         match (&self.vault, note) {
@@ -7958,7 +7976,7 @@ impl NotesApp {
     fn refresh_file_views(&mut self) {
         if let Some(vault) = &self.vault {
             self.tree = Tree::from_vault(vault);
-            self.files = rustidian::search::FileMatcher::from_vault(vault);
+            self.files = listagem::Files::from_vault(vault);
         }
         self.search_cache.invalidate();
         self.graph.invalidate();
@@ -8645,7 +8663,7 @@ impl NotesApp {
             }
             if let Some(vault) = &self.vault {
                 self.tree = Tree::from_vault(vault);
-                self.files = rustidian::search::FileMatcher::from_vault(vault);
+                self.files = listagem::Files::from_vault(vault);
                 self.search_cache.invalidate();
             }
             self.cache = CommonMarkCache::default();
@@ -8693,7 +8711,7 @@ impl NotesApp {
         match vault.save(&mut document) {
             Ok(()) => {
                 self.tree = Tree::from_vault(vault);
-                self.files = rustidian::search::FileMatcher::from_vault(vault);
+                self.files = listagem::Files::from_vault(vault);
                 self.search_cache.invalidate();
                 self.error = None;
                 self.status = format!("{} criado", rustidian::paths::display_path(&document.path));
@@ -9871,7 +9889,7 @@ impl NotesApp {
         match create(&self.note_aids, vault, chrono::Local::now().fixed_offset()) {
             Ok(path) => {
                 self.tree = Tree::from_vault(vault);
-                self.files = rustidian::search::FileMatcher::from_vault(vault);
+                self.files = listagem::Files::from_vault(vault);
                 self.search_cache.invalidate();
                 self.error = None;
                 if other_pane {
