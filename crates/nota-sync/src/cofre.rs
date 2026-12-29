@@ -156,7 +156,7 @@ impl Lembrados {
 /// `varrer` sem reler o que não mudou (tamanho, data e identidade) desde a última varredura que
 /// usou os mesmos `lembrados`.
 pub fn varrer_com_memoria(cofre: &Path, lembrados: &mut Lembrados) -> io::Result<Varredura> {
-    let conferir_tudo = lembrados.varreduras % CONFERIR_A_CADA == 0;
+    let conferir_tudo = lembrados.varreduras.is_multiple_of(CONFERIR_A_CADA);
     lembrados.varreduras = lembrados.varreduras.wrapping_add(1);
     let mut passada = Passada {
         antigos: std::mem::take(&mut lembrados.arquivos),
