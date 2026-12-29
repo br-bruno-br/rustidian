@@ -648,7 +648,71 @@ pub enum ImageTarget {
     Cursor(Option<CCursorRange>),
 }
 
+/// O submenu "Formatar" do botão direito: rótulo (chave do `i18n::t`), atalho e a ação.
+const FORMAT_MENU: [(&str, &str, EditTool); 10] = [
+    ("Bold", "Ctrl+B", EditTool::Wrap("**", "**")),
+    ("Italic", "Ctrl+I", EditTool::Wrap("*", "*")),
+    ("Underline", "", EditTool::Underline),
+    ("Strikethrough", "", EditTool::Wrap("~~", "~~")),
+    ("Code", "", EditTool::Wrap("`", "`")),
+    ("Highlight", "Ctrl+Shift+H", EditTool::Wrap("==", "==")),
+    ("Equation", "", EditTool::Wrap("$", "$")),
+    ("Internal link", "", EditTool::Wrap("[[", "]]")),
+    ("External link", "", EditTool::ExternalLink),
+    ("Clear formatting", "", EditTool::ClearFormatting),
+];
+
+/// "Transformar em", dentro de "Formatar".
+const TURN_MENU: [(&str, BlockKind); 10] = [
+    ("Text", BlockKind::Paragraph),
+    ("Heading 1", BlockKind::Heading(1)),
+    ("Heading 2", BlockKind::Heading(2)),
+    ("Heading 3", BlockKind::Heading(3)),
+    ("Heading 4", BlockKind::Heading(4)),
+    ("Bulleted list", BlockKind::Bullet),
+    ("Numbered list", BlockKind::Numbered),
+    ("To-do list", BlockKind::Task),
+    ("Quote", BlockKind::Quote),
+    ("Code block", BlockKind::CodeBlock),
+];
+
+/// O submenu "Inserir": os blocos do menu "/" que não são transformar uma linha.
+const INSERT_MENU: [SlashItem; 9] = [
+    SlashItem::Table,
+    SlashItem::Rule,
+    SlashItem::Callout,
+    SlashItem::CodeBlock,
+    SlashItem::Equation,
+    SlashItem::Mermaid,
+    SlashItem::Image,
+    SlashItem::NoteEmbed,
+    SlashItem::Contents,
+];
+
 const NO_HEADINGS: &str = "This note has no headings, so there is no table of contents to insert.";
+
+/// Um submenu do botão direito: rola se a janela for baixa.
+fn menu_list(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
+    crate::theme::menu_style(ui);
+    let height = (ui.ctx().content_rect().height() - 32.0).max(120.0);
+    egui::ScrollArea::vertical()
+        .max_height(height)
+        .show(ui, |ui| {
+            ui.set_min_width(200.0);
+            add(ui);
+        });
+}
+
+/// Um item de submenu; `probe` é o nome dele nos testes de tela.
+fn menu_entry(ui: &mut egui::Ui, probe: &str, label: &str, shortcut: &str, enabled: bool) -> bool {
+    let mut button = egui::Button::new(rustidian::i18n::t(label));
+    if !shortcut.is_empty() {
+        button = button.shortcut_text(shortcut);
+    }
+    let response = ui.add_enabled(enabled, button);
+    crate::ui_probe::record(ui.ctx(), format!("editor-menu:{probe}"), response.rect);
+    response.clicked()
+}
 
 /// What the palette's table commands do to the note.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1918,6 +1982,50 @@ impl Editor {
         }
     }
 
+    /// Os submenus "Formatar" e "Inserir" do botão direito; `true` se algo foi escolhido.
+    fn note_menu_tools(&mut self, ui: &mut egui::Ui, tab: &Tab, selected: bool) -> bool {
+        let t = rustidian::i18n::t;
+        let mut chosen = None;
+        let format = ui.menu_button(t("Format"), |ui| {
+            menu_list(ui, |ui| {
+                for (label, shortcut, tool) in FORMAT_MENU {
+                    let enabled = selected || tool != EditTool::ClearFormatting;
+                    if menu_entry(ui, &format!("format:{label}"), label, shortcut, enabled) {
+                        chosen = Some(tool);
+                    }
+                }
+                ui.separator();
+                let turn = ui.menu_button(t("Turn into"), |ui| {
+                    menu_list(ui, |ui| {
+                        for (label, kind) in TURN_MENU {
+                            if menu_entry(ui, &format!("turn:{label}"), label, "", true) {
+                                chosen = Some(EditTool::Turn(kind));
+                            }
+                        }
+                    });
+                });
+                crate::ui_probe::record(ui.ctx(), "editor-menu:Turn into", turn.response.rect);
+            });
+        });
+        crate::ui_probe::record(ui.ctx(), "editor-menu:Format", format.response.rect);
+        let insert = ui.menu_button(t("Insert"), |ui| {
+            menu_list(ui, |ui| {
+                for item in INSERT_MENU {
+                    let label = item.english();
+                    if menu_entry(ui, &format!("insert:{label}"), label, "", true) {
+                        chosen = Some(EditTool::Insert(item));
+                    }
+                }
+            });
+        });
+        crate::ui_probe::record(ui.ctx(), "editor-menu:Insert", insert.response.rect);
+        let Some(tool) = chosen else {
+            return false;
+        };
+        self.run_tool(tab, tool);
+        true
+    }
+
     /// Item do menu "/" escolhido. Imagem pede o arquivo antes de mexer na nota, e o sumário de
     /// uma nota sem títulos só avisa.
     fn choose_slash(
@@ -2242,7 +2350,9 @@ impl Editor {
             crate::ui_probe::record(ui.ctx(), format!("editor-menu:{label}"), response.rect);
             response.clicked()
         };
-        let mut done = false;
+        // Num arquivo de código, "Formatar" e "Inserir" não aparecem: não é Markdown.
+        let mut done =
+            !tab.document.is_plain_text() && self.note_menu_tools(ui, tab, selected.is_some());
         for (label, shortcut, opening, closing) in FORMATS {
             if item(ui, label, shortcut, true) {
                 self.edit(tab, Edit::Wrap(opening, closing));
