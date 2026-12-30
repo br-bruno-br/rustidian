@@ -109,5 +109,58 @@ for (const [nome, caso, esperado] of [
 }
 console.log('texto: 4 casos de aviso na saída do campo');
 
+// Enter do teclado da tela com palavra sublinhada: a quebra entra sem `beforeinput` cancelável e
+// o marcador é posto depois, a partir do `input`.
+const comQuebra = async (antes, depois) => {
+  const ouvintes = {};
+  const campo = {
+    value: antes, readOnly: false, isConnected: true,
+    selectionStart: antes.length, selectionEnd: antes.length,
+    setSelectionRange(a, b) { this.selectionStart = a; this.selectionEnd = b; },
+    setRangeText(novo, a, b) {
+      this.value = this.value.slice(0, a) + novo + this.value.slice(b);
+      this.setSelectionRange(a + novo.length, a + novo.length);
+    },
+    focus() {}, dispatchEvent() {},
+  };
+  const pagina = {
+    activeElement: campo,
+    documentElement: { style: { setProperty() {}, removeProperty() {} } },
+    addEventListener: (nome, f) => (ouvintes[nome] ||= []).push(f),
+    removeEventListener() {},
+    querySelector: (s) => (s === 'textarea.editor' ? campo : null),
+    querySelectorAll: () => [],
+    execCommand: () => false,
+  };
+  const Assincrona = (async () => {}).constructor;
+  new Assincrona('window', 'document', 'history', 'dioxus', ler('ui/enter.js') + ler('ui/barra.js'))(
+    {}, pagina, {}, { send() {}, recv: () => new Promise(() => {}) },
+  ).catch((e) => confere('barra.js sobe', false, e.message));
+  const dispara = (nome, alvo, extra) => (ouvintes[nome] || []).forEach((f) => f({ target: alvo, preventDefault() {}, ...extra }));
+  dispara('compositionstart', campo, { type: 'compositionstart' });
+  dispara('beforeinput', campo, { inputType: 'insertCompositionText', data: depois.slice(antes.length), isComposing: true, cancelable: false });
+  campo.value = depois;
+  campo.setSelectionRange(depois.length, depois.length);
+  dispara('input', {}, {}); // o `input` do canal do texto.js chega antes
+  dispara('input', campo, { inputType: 'insertCompositionText', isComposing: true });
+  await new Promise((ok) => setTimeout(ok, 2));
+  const comSublinhado = campo.value;
+  dispara('compositionend', campo, { type: 'compositionend' });
+  await new Promise((ok) => setTimeout(ok, 2));
+  return [comSublinhado, campo.value];
+};
+const quebrasSublinhadas = [
+  ['- um\n- dois', '- um\n- dois\n', '- um\n- dois\n- '],
+  ['- [x] um', '- [x] um\n', '- [x] um\n- [ ] '],
+  ['1. um', '1. um\n', '1. um\n2. '],
+  ['- um\n- ', '- um\n- \n', '- um\n'],
+  ['texto', 'texto\n', 'texto\n'],
+];
+for (const [antes, quebrado, esperado] of quebrasSublinhadas) {
+  const [durante, fim] = await comQuebra(antes, quebrado);
+  confere('enter sublinhado ' + JSON.stringify(antes), durante === quebrado && fim === esperado, { durante, fim, esperado });
+}
+console.log(`enter: ${quebrasSublinhadas.length} casos com palavra sublinhada`);
+
 console.log(falhas ? `${falhas} FALHA(S)` : 'tudo ok');
 process.exit(falhas ? 1 : 0);
