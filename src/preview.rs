@@ -37,6 +37,8 @@ struct Block {
     loose_item: bool,
     callout: Option<CalloutBlock>,
     ordinal: usize,
+    /// Título do Markdown: qual é, na ordem da nota (os de HTML não contam).
+    outline: Option<usize>,
     /// Inside `align="center"` HTML.
     center: bool,
     /// Where a linked image leads.
@@ -171,6 +173,8 @@ struct Parsed {
     fallback: bool,
     /// `strictLineBreaks` do Obsidian com que o texto foi lido.
     strict_breaks: bool,
+    /// Quantos títulos do Markdown o texto tem.
+    headings: usize,
 }
 
 fn strict_breaks_id() -> egui::Id {
@@ -229,6 +233,7 @@ impl Parsed {
         let mut quote_frames: Vec<Option<CalloutFrame>> = Vec::new();
         let mut callout_ordinal = 0;
         let mut code_ordinal = 0;
+        let mut heading_ordinal = 0;
         let mut table_ordinal = 0;
         let mut original_code = None;
         let mut table_row = Vec::new();
@@ -389,7 +394,11 @@ impl Parsed {
                     join_or_flush(&mut block, &mut parsed.blocks);
                     image_row = true;
                 }
-                Event::Start(Tag::Heading { level, .. }) => block.heading = level as u8,
+                Event::Start(Tag::Heading { level, .. }) => {
+                    block.heading = level as u8;
+                    block.outline = Some(heading_ordinal);
+                    heading_ordinal += 1;
+                }
                 Event::Start(Tag::CodeBlock(kind)) => {
                     flush(&mut block, &mut parsed.blocks);
                     block.ordinal = code_ordinal;
@@ -742,6 +751,7 @@ impl Parsed {
             }
         }
         flush(&mut block, &mut parsed.blocks);
+        parsed.headings = heading_ordinal;
         parsed
     }
 }
@@ -892,10 +902,10 @@ pub fn prepare(text: &str) -> (String, Vec<(String, String)>) {
             continue;
         }
         let destination = format!("rust-note-{}", links.len());
-        let label = target
-            .split_once('|')
-            .map(|(_, label)| label)
-            .unwrap_or(&target);
+        let label = target.split_once('|').map_or_else(
+            || rustidian::structure::shown_target(&target),
+            |(_, label)| label,
+        );
         output.push_str(&text[previous..span.start]);
         output.push_str(&format!("[{label}]({destination})"));
         previous = span.end;
@@ -1134,11 +1144,13 @@ fn render(
                 .input_mut(|input| input.events.push(egui::Event::Copy));
         }
         let top = ui.cursor().top();
+        let target =
+            anchor.and_then(|anchor| Anchor::find(&tab.document.text, parsed.headings, anchor));
         let follow = show_blocks(
             ui,
             &parsed.blocks,
             links,
-            anchor,
+            target.as_ref(),
             &mut task,
             from,
             document_id,
@@ -1294,20 +1306,41 @@ fn plain_text(blocks: &[Block]) -> String {
     lines.join("\n")
 }
 
-fn matches_anchor(block: &Block, anchor: &str) -> bool {
+/// O destino de um salto na Leitura.
+enum Anchor {
+    /// O título de número `.0` entre os do Markdown: o mesmo que o modo ao vivo escolhe.
+    Heading(usize),
+    /// `^id` no fim de um bloco.
+    Block(String),
+}
+
+impl Anchor {
+    /// `note` é o texto da nota como está no arquivo; `shown` é quantos títulos a Leitura mostra,
+    /// que passam dos da nota quando ela mostra propriedades com erro.
+    fn find(note: &str, shown: usize, anchor: &str) -> Option<Self> {
+        if anchor.starts_with('^') {
+            return Some(Self::Block(anchor.to_owned()));
+        }
+        let headings = rustidian::structure::outline(note);
+        let index = rustidian::structure::find_heading(note, &headings, anchor)?;
+        Some(Self::Heading(index + shown.saturating_sub(headings.len())))
+    }
+}
+
+fn matches_anchor(block: &Block, anchor: &Anchor) -> bool {
     if let Some(callout) = &block.callout {
         return callout
             .children
             .iter()
             .any(|block| matches_anchor(block, anchor));
     }
-    let content: String = block.parts.iter().map(|part| part.text.as_str()).collect();
-    // Um link do sumário escreve o título sem a pontuação que quebraria o `[[#…]]`.
-    let linked = |title: &str| rustidian::structure::link_heading(title).to_lowercase();
-    (block.heading > 0
-        && (content.to_lowercase() == anchor.to_lowercase()
-            || !anchor.starts_with('^') && linked(&content) == linked(anchor)))
-        || (anchor.starts_with('^') && content.split_whitespace().last() == Some(anchor))
+    match anchor {
+        Anchor::Heading(wanted) => block.outline == Some(*wanted),
+        Anchor::Block(id) => {
+            let content: String = block.parts.iter().map(|part| part.text.as_str()).collect();
+            content.split_whitespace().last() == Some(id)
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1315,7 +1348,7 @@ fn show_blocks(
     ui: &mut egui::Ui,
     blocks: &[Block],
     native_links: &[(String, String)],
-    anchor: Option<&str>,
+    anchor: Option<&Anchor>,
     task: &mut Option<usize>,
     from: &std::path::Path,
     document_id: egui::Id,

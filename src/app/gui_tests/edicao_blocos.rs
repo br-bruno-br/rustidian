@@ -396,7 +396,7 @@ fn sublinhado_com_crlf_acento_emoji_e_front_matter() {
 fn nota_de_vitrine() -> String {
     let mut text = String::from(
         "# Plano de edição\n\n## Texto\n\nUm texto com <u>sublinhado</u>, **negrito** e \
-         ==destaque==.\n\n#### Um título 4\n\n## Diagrama\n\n",
+         ==destaque==.\n\n#### Um título 4\n\n## Ver [a fonte](http://x.y)\n\n## Diagrama\n\n",
     );
     for item in [SlashItem::Mermaid, SlashItem::Equation] {
         let end = text.chars().count();
@@ -428,6 +428,9 @@ fn prints_readme_edicao_completa() {
         session.harness.set_size(egui::vec2(1280.0, 1300.0));
         session.key(CTRL, egui::Key::Home);
         gravar(&mut session, &format!("edicao-blocos-{tema}.png"));
+        session.command("Reading view");
+        session.settle();
+        gravar(&mut session, &format!("edicao-sumario-leitura-{tema}.png"));
 
         let mut session = vitrine(escuro, "# Plano\n\nDigite a barra.\n\n");
         session.type_chars("/");
@@ -455,6 +458,14 @@ fn prints_readme_edicao_completa() {
             session.select_chars(2, 3, 5);
             session.botao_direito_na_selecao();
             session.abrir_submenu(menu, item);
+            let app = session.app();
+            assert_eq!(
+                app.editor
+                    .selected_chars(&app.tabs[app.active])
+                    .map(|range| range.len()),
+                Some(5),
+                "{nome}: a seleção sumiu com o menu aberto"
+            );
             gravar(
                 &mut session,
                 &format!("edicao-botao-direito-{nome}-{tema}.png"),

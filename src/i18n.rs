@@ -119,8 +119,11 @@ pub fn t(english: &str) -> &str {
         "This note has no headings, so there is no table of contents to insert." => {
             "Esta nota não tem títulos, então não há sumário para inserir."
         }
-        "Underline does not work inside code or properties." => {
-            "Não dá para sublinhar dentro de código ou das propriedades."
+        "Underline does not work here: code, properties, equations, rules, link definitions or HTML." => {
+            "Aqui não dá para sublinhar: código, propriedades, equação, linha divisória, definição de link ou HTML."
+        }
+        "This code block was never closed. Close it before inserting a block." => {
+            "Este bloco de código não foi fechado. Feche-o antes de inserir um bloco."
         }
         "The note changed while the image was being chosen. Nothing was inserted." => {
             "A nota mudou enquanto a imagem era escolhida. Nada foi inserido."

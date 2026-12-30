@@ -690,6 +690,9 @@ const INSERT_MENU: [SlashItem; 9] = [
 ];
 
 const NO_HEADINGS: &str = "This note has no headings, so there is no table of contents to insert.";
+const NO_UNDERLINE: &str =
+    "Underline does not work here: code, properties, equations, rules, link definitions or HTML.";
+const OPEN_FENCE: &str = "This code block was never closed. Close it before inserting a block.";
 
 /// Um submenu do botão direito: rola se a janela for baixa.
 fn menu_list(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
@@ -1962,6 +1965,18 @@ impl Editor {
     }
 
     fn request_image(&mut self, tab: &Tab, target: ImageTarget) {
+        // Numa cerca aberta não há onde pôr a imagem: avisa antes de abrir o seletor.
+        if let ImageTarget::Cursor(range) = &target {
+            let end = tab.document.text.chars().count();
+            let selection = range.map_or(end..end, |range| {
+                let range = range.as_sorted_char_range();
+                range.start.0..range.end.0
+            });
+            if rustidian::editor::inside_open_fence(&tab.document.text, selection) {
+                self.error = Some(rustidian::i18n::t(OPEN_FENCE).into());
+                return;
+            }
+        }
         self.image_request = Some(ImageRequest {
             tab: tab.id(),
             path: tab.document.path.clone(),
@@ -2041,9 +2056,7 @@ impl Editor {
                 self.slash.dismiss();
                 self.request_image(tab, ImageTarget::Slash(query.clone()));
             }
-            SlashItem::Contents
-                if rustidian::editor::table_of_contents(&tab.document.text).is_none() =>
-            {
+            SlashItem::Contents if !rustidian::editor::has_headings(&tab.document.text) => {
                 self.slash.dismiss();
                 self.error = Some(rustidian::i18n::t(NO_HEADINGS).into());
             }
@@ -3136,18 +3149,26 @@ impl Editor {
                         )
                         .unwrap_or_else(|| {
                             refused = true;
-                            self.error = Some(
-                                rustidian::i18n::t(
-                                    "Underline does not work inside code or properties.",
-                                )
-                                .into(),
-                            );
+                            // Só espaço selecionado: não há o que marcar, nem o que avisar.
+                            let blank = !characters.is_empty()
+                                && tab
+                                    .document
+                                    .text
+                                    .chars()
+                                    .skip(characters.start)
+                                    .take(characters.len())
+                                    .all(char::is_whitespace);
+                            if !blank {
+                                self.error = Some(rustidian::i18n::t(NO_UNDERLINE).into());
+                            }
                             characters
                         })
                     } else if let Some(Edit::InsertBlock(item)) = operation {
                         let text = &mut tab.document.text;
-                        if *item == SlashItem::Contents
-                            && rustidian::editor::table_of_contents(text).is_none()
+                        if rustidian::editor::inside_open_fence(text, characters.clone()) {
+                            self.error = Some(rustidian::i18n::t(OPEN_FENCE).into());
+                        } else if *item == SlashItem::Contents
+                            && !rustidian::editor::has_headings(text)
                         {
                             self.error = Some(rustidian::i18n::t(NO_HEADINGS).into());
                         }
@@ -3174,6 +3195,12 @@ impl Editor {
                         match empty.and_then(|at| rustidian::editor::fill_embed(text, at, link)) {
                             Some(caret) => caret..caret,
                             None => {
+                                if rustidian::editor::inside_open_fence(
+                                    &original,
+                                    characters.clone(),
+                                ) {
+                                    self.error = Some(rustidian::i18n::t(OPEN_FENCE).into());
+                                }
                                 *text = original;
                                 refused = true;
                                 characters
