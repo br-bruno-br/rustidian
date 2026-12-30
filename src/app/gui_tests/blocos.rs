@@ -147,6 +147,35 @@ fn o_segundo_clique_de_um_clique_duplo_nao_resolve_o_comentario_de_baixo() {
 }
 
 #[test]
+fn o_comentario_recusado_fica_na_janelinha_com_o_motivo() {
+    let texto = "um dois --> fim\n\nfim\n";
+    let mut session = nota(texto, "Source editing");
+    session.select_chars(0, 0, 2);
+    session.botao_direito_na_selecao();
+    session.clicar_rotulo("Comentar");
+    session.type_chars("<!--");
+    session.key(NONE, egui::Key::Enter);
+    session.settle();
+    assert_eq!(session.active_text(), texto);
+    assert!(session.has_label("Aqui não dá para comentar"), "o motivo");
+    assert!(session.has_label("Cancelar"), "a janelinha continua aberta");
+    // Digitar tira o aviso, e o que já estava digitado continua lá.
+    session.type_chars("y");
+    session.settle();
+    assert!(!session.has_label("Aqui não dá para comentar"));
+}
+
+#[test]
+fn colunas_com_sinal_de_menos_abrem_recolhidas() {
+    let texto = "> [!multi-column]- Resumo\n> > [!note] Um\n> > dentro\n\nfim\n";
+    let mut session = nota(texto, "Reading view");
+    assert!(session.has_label("Resumo"));
+    assert!(!session.has_label("dentro"), "recolhidas");
+    session.clicar_rotulo("Resumo");
+    assert!(session.has_label("dentro"), "o título abre as colunas");
+}
+
+#[test]
 fn links_sozinhos_na_linha_viram_cartoes() {
     let session = nota(LINKS, "Reading view");
     for rotulo in [

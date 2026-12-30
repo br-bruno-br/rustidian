@@ -4,15 +4,19 @@
 use eframe::egui;
 use egui_commonmark::CommonMarkCache;
 use rustidian::{blocks, editor::Markdown};
-use std::{ops::Range, path::Path};
+use std::{ops::Range, path::Path, sync::Arc};
 
 /// Um bloco que pode ser desenhado.
 #[derive(Clone, Debug, PartialEq)]
 pub struct LiveBlock {
     pub bytes: Range<usize>,
     pub characters: Range<usize>,
-    /// Vazio: um bloco de colunas.
-    pub cards: Vec<blocks::LinkCard>,
+    /// Vazio: um bloco de colunas. Repartido: o bloco é copiado a cada quadro.
+    pub cards: Arc<Vec<blocks::LinkCard>>,
+    /// O texto do bloco, resumido uma vez por versão da nota: chave da altura medida.
+    source: egui::Id,
+    /// A altura suposta enquanto não foi desenhado.
+    estimate: f32,
     /// A altura medida da última vez que foi desenhado, e a largura para a qual vale.
     pub height: f32,
     pub width: f32,
@@ -62,12 +66,22 @@ impl Marks {
                 Some((start..end, Vec::new()))
             })
             .chain(links)
-            .map(|(bytes, cards)| LiveBlock {
-                characters: characters(&bytes),
-                bytes,
-                cards,
-                height: 0.0,
-                width: 0.0,
+            .map(|(bytes, cards)| {
+                let source = &text[bytes.clone()];
+                let estimate = if cards.is_empty() {
+                    source.lines().count() as f32 * 24.0 + 24.0
+                } else {
+                    cards.len() as f32 * 72.0
+                };
+                LiveBlock {
+                    characters: characters(&bytes),
+                    source: egui::Id::unique(source),
+                    estimate,
+                    bytes,
+                    cards: Arc::new(cards),
+                    height: 0.0,
+                    width: 0.0,
+                }
             })
             .collect();
         found.sort_by_key(|block| block.bytes.start);
@@ -82,7 +96,6 @@ impl Marks {
     pub fn drawn(
         &self,
         ctx: &egui::Context,
-        text: &str,
         width: f32,
         active_line: Option<&Range<usize>>,
         matched: Option<&Range<usize>>,
@@ -107,28 +120,18 @@ impl Marks {
                     !touched
                 }
             })
-            .filter_map(|block| {
-                let source = text.get(block.bytes.clone())?;
-                let height = ctx
-                    .data(|data| data.get_temp::<f32>(height_id(source, width)))
-                    .unwrap_or_else(|| {
-                        if block.cards.is_empty() {
-                            source.lines().count() as f32 * 24.0 + 24.0
-                        } else {
-                            block.cards.len() as f32 * 72.0
-                        }
-                    });
-                Some(LiveBlock {
-                    height,
-                    width,
-                    ..block.clone()
-                })
+            .map(|block| LiveBlock {
+                height: ctx
+                    .data(|data| data.get_temp::<f32>(height_id(block.source, width)))
+                    .unwrap_or(block.estimate),
+                width,
+                ..block.clone()
             })
             .collect()
     }
 }
 
-fn height_id(source: &str, width: f32) -> egui::Id {
+fn height_id(source: egui::Id, width: f32) -> egui::Id {
     egui::Id::unique(("live-block", source, width.round() as i32))
 }
 
@@ -288,7 +291,7 @@ pub fn paint(
         let height = child.min_rect().height() + 4.0;
         if (height - block.height).abs() > 0.5 {
             ui.ctx()
-                .data_mut(|data| data.insert_temp(height_id(source, block.width), height));
+                .data_mut(|data| data.insert_temp(height_id(block.source, block.width), height));
             ui.ctx().request_repaint();
         }
         let clicked = ui
@@ -306,4 +309,18 @@ pub fn paint(
         }
     }
     outcome
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// O que se copia a cada quadro (o bloco, também o que está fora da tela) não copia os cartões.
+    #[test]
+    fn os_blocos_de_cada_quadro_repartem_os_cartoes() {
+        let text = "https://a.com\n\nfim\n";
+        let marks = Marks::new(Path::new("n.md"), text, &Markdown::parse(text));
+        let drawn = marks.drawn(&egui::Context::default(), 400.0, None, None, &[]);
+        assert!(Arc::ptr_eq(&marks.blocks[0].cards, &drawn[0].cards));
+    }
 }

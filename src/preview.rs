@@ -236,6 +236,7 @@ impl Parsed {
                 );
             }
         }
+        let marked = escape_prices(marked);
         let source = marked.as_str();
         let math = rustidian::math::spans(source);
         let mut block = Block::default();
@@ -1364,16 +1365,8 @@ fn render(
                 .input_mut(|input| input.events.push(egui::Event::Copy));
         }
         let top = ui.cursor().top();
-        let target = anchor.and_then(|anchor| {
-            // Um comentário não faz parte do nome do título.
-            let note = &tab.document.text;
-            let shown = note
-                .contains("%%")
-                .then(|| rustidian::blocks::hide_comments(note, false))
-                .flatten();
-            let note = shown.as_ref().map_or(note.as_str(), |shown| &shown.text);
-            Anchor::find(note, parsed.headings, anchor)
-        });
+        let target =
+            anchor.and_then(|anchor| Anchor::find(&tab.document.text, parsed.headings, anchor));
         // A margem direita da coluna de leitura, onde cabem os cartões de comentário.
         let lane = (!embedded && !prepared.notes.is_empty())
             .then(|| {
@@ -1450,8 +1443,11 @@ fn render(
                     // O Ctrl+Z da Leitura, onde não há editor, é aplicado pelo app.
                     let key = egui::Id::unique(("resolved-comment", &tab.document.path));
                     ui.ctx().data_mut(|data| {
-                        data.get_temp_mut_or_default::<Vec<(String, String)>>(key)
-                            .push((before.text.clone(), tab.document.text.clone()));
+                        remember_resolved(
+                            data.get_temp_mut_or_default(key),
+                            before.text.clone(),
+                            tab.document.text.clone(),
+                        );
                     });
                 }
                 tab.edited();
@@ -1471,6 +1467,57 @@ fn render(
     links.iter().find_map(|(destination, target)| {
         (cache.get_link_hook(destination) == Some(true)).then(|| target.clone())
     })
+}
+
+/// O `$` que abre um "fórmula" cujo fecho vem seguido de dígito (`R$10 ==hoje== R$20`) é preço:
+/// escapado, o que há entre os dois é analisado como texto, com destaque, negrito e código. Cada
+/// passada escapa metade dos que sobraram, no pior caso.
+fn escape_prices(mut source: String) -> String {
+    if !source.contains('$') {
+        return source;
+    }
+    for _ in 0..16 {
+        let prices: Vec<usize> = Parser::new_ext(
+            &source,
+            Options::ENABLE_STRIKETHROUGH
+                | Options::ENABLE_TABLES
+                | Options::ENABLE_TASKLISTS
+                | Options::ENABLE_MATH,
+        )
+        .into_offset_iter()
+        .filter(|(event, range)| {
+            matches!(event, Event::InlineMath(_))
+                && source
+                    .as_bytes()
+                    .get(range.end)
+                    .is_some_and(u8::is_ascii_digit)
+        })
+        .map(|(_, range)| range.start)
+        .collect();
+        if prices.is_empty() {
+            break;
+        }
+        let mut escaped = String::with_capacity(source.len() + prices.len());
+        let mut copied = 0;
+        for at in prices {
+            escaped.push_str(&source[copied..at]);
+            escaped.push('\\');
+            copied = at;
+        }
+        escaped.push_str(&source[copied..]);
+        source = escaped;
+    }
+    source
+}
+
+/// Quantos "Resolver" a Leitura desfaz: cada um guarda a nota inteira duas vezes.
+const RESOLVED_KEPT: usize = 20;
+
+fn remember_resolved(history: &mut Vec<(String, String)>, before: String, after: String) {
+    if history.len() >= RESOLVED_KEPT {
+        history.remove(0);
+    }
+    history.push((before, after));
 }
 
 /// Obsidian's reading-view menu: Copy and Select all.
@@ -1603,8 +1650,30 @@ impl Anchor {
         if anchor.starts_with('^') {
             return Some(Self::Block(anchor.to_owned()));
         }
-        let headings = rustidian::structure::outline(note);
-        let index = rustidian::structure::find_heading(note, &headings, anchor)?;
+        use rustidian::structure::{Heading, find_heading, outline};
+        // Os comentários não aparecem na Leitura, nem os títulos de dentro deles.
+        let hidden = note
+            .contains("%%")
+            .then(|| rustidian::blocks::hide_comments(note, false))
+            .flatten();
+        let visible = hidden.as_ref().map_or(note, |hidden| hidden.text.as_str());
+        let headings = outline(visible);
+        // O Sumário pede o título como está escrito, com o `%%…%%` dele: procura na nota crua e
+        // conta só os títulos à vista. Um `[[Nota#Título]]` pede sem o comentário.
+        let written = || {
+            hidden.as_ref()?;
+            let written = outline(note);
+            let wanted = find_heading(note, &written, anchor)?;
+            let comments = rustidian::blocks::comment_ranges(note);
+            let bytes: Vec<usize> = note.char_indices().map(|(at, _)| at).collect();
+            let seen = |heading: &Heading| {
+                bytes
+                    .get(heading.character)
+                    .is_some_and(|at| !rustidian::blocks::covers(&comments, *at))
+            };
+            seen(written.get(wanted)?).then(|| written[..wanted].iter().filter(|h| seen(h)).count())
+        };
+        let index = written().or_else(|| find_heading(visible, &headings, anchor))?;
         Some(Self::Heading(index + shown.saturating_sub(headings.len())))
     }
 }
@@ -1689,7 +1758,39 @@ fn show_blocks(
             && callout.children.iter().any(|child| child.callout.is_some())
         {
             ui.add_space(8.0);
-            if callout.model.has_written_title() {
+            if callout.model.has_written_title() && callout.model.folded.is_some() {
+                // Com `-` ou `+` o título recolhe as colunas.
+                let id = ui.make_persistent_id(("reading-callout", document_id, callout.ordinal));
+                let mut folded = ui
+                    .ctx()
+                    .data(|data| data.get_temp::<bool>(id))
+                    .unwrap_or(callout.model.folded == Some(true));
+                if anchor.is_some_and(|anchor| matches_anchor(block, anchor)) {
+                    folded = false;
+                }
+                let (header, link) = ui
+                    .push_id(("columns", callout.ordinal), |ui| {
+                        crate::callout_ui::styled_header(
+                            ui,
+                            &callout.model,
+                            callout.ordinal,
+                            folded,
+                            false,
+                        )
+                    })
+                    .inner;
+                if let Some(link) = link {
+                    clicked = follow_destination(&link, native_links);
+                } else if header.clicked() {
+                    folded = !folded;
+                    side.consumed = true;
+                }
+                ui.ctx().data_mut(|data| data.insert_temp(id, folded));
+                ui.add_space(6.0);
+                if folded {
+                    continue;
+                }
+            } else if callout.model.has_written_title() {
                 let title = egui::RichText::new(&callout.model.title).strong();
                 ui.label(title.size(crate::theme::prose_size(ui, 0)));
                 ui.add_space(6.0);
@@ -2911,8 +3012,43 @@ mod callout_tests;
 
 #[cfg(test)]
 mod tests {
-    use super::{Parsed, TableCell, prepare};
+    use super::{Anchor, Parsed, TableCell, prepare, remember_resolved};
     use eframe::egui;
+
+    #[test]
+    fn destaque_entre_precos_nao_mostra_a_marca_crua() {
+        let parsed = Parsed::new("R$10 ==hoje== R$20");
+        let text: String = parsed
+            .blocks
+            .iter()
+            .flat_map(|block| block.parts.iter().map(|part| part.text.as_str()))
+            .collect();
+        assert_eq!(text, "R$10 hoje R$20");
+    }
+
+    #[test]
+    fn o_sumario_pula_para_um_titulo_com_comentario() {
+        let found = |note: &str, anchor: &str| match Anchor::find(note, 0, anchor) {
+            Some(Anchor::Heading(index)) => Some(index),
+            _ => None,
+        };
+        let note = "## Prazo %%rever%%";
+        assert_eq!(found(note, "Prazo %%rever%%"), Some(0));
+        assert_eq!(found(note, "Prazo"), Some(0));
+        // O título escondido num comentário não conta.
+        let note = "%%\n# Escondido\n%%\n\n# Um\n\n## Prazo %%rever%%\n";
+        assert_eq!(found(note, "Prazo %%rever%%"), Some(1));
+    }
+
+    #[test]
+    fn o_historico_do_resolver_tem_teto() {
+        let mut history = Vec::new();
+        for number in 0..50 {
+            remember_resolved(&mut history, number.to_string(), String::new());
+        }
+        assert_eq!(history.len(), 20);
+        assert_eq!(history[0].0, "30");
+    }
 
     #[test]
     fn markdown_layout_html_breaks_render_in_paragraphs_quotes_and_table_cells() {

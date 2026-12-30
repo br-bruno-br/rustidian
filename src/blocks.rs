@@ -3,8 +3,8 @@
 //! cada bloco.
 use crate::{callouts::Callout, editor::Markdown};
 use chrono::{Datelike, NaiveDate};
-use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
-use std::{borrow::Cow, ops::Range};
+use pulldown_cmark::{Event, LinkType, Options, Parser, Tag, TagEnd};
+use std::{borrow::Cow, ops::Range, path::Path};
 
 /// O identificador do callout que põe os filhos em colunas.
 pub const MULTI_COLUMN: &str = "multi-column";
@@ -16,19 +16,31 @@ pub const MIN_COLUMN: f32 = 180.0;
 const OPEN: char = '\u{10FE00}';
 const CLOSE: char = '\u{10FE01}';
 
+/// Sem fórmulas: um `$…$` recusado (preço) esconderia o código e o link que há dentro dele. As
+/// fórmulas de verdade saem de [`formulas`], numa segunda passada.
 fn options() -> Options {
     Options::ENABLE_STRIKETHROUGH
         | Options::ENABLE_TABLES
         | Options::ENABLE_TASKLISTS
-        | Options::ENABLE_MATH
+        | Options::ENABLE_FOOTNOTES
 }
 
-/// Onde o corpo começa: depois das propriedades.
+fn formulas(source: &str) -> Vec<crate::math::Span> {
+    if !source.contains('$') {
+        return Vec::new();
+    }
+    Parser::new_ext(source, options() | Options::ENABLE_MATH)
+        .into_offset_iter()
+        .filter_map(|(event, range)| crate::math::span(source, &event, range))
+        .collect()
+}
+
+/// Onde o corpo começa: depois das propriedades, também das que o YAML recusou.
 fn body_start(text: &str) -> usize {
-    crate::metadata::frontmatter(text)
-        .ok()
-        .flatten()
-        .map_or(0, |properties| properties.range.end)
+    match crate::metadata::frontmatter(text) {
+        Ok(found) => found.map_or(0, |properties| properties.range.end),
+        Err(_) => crate::editor::broken_properties_end(text),
+    }
 }
 
 /// O que há no corpo e não pode ser partido por um comentário nem por uma marca.
@@ -44,32 +56,26 @@ struct Regions {
     wiki: Vec<Range<usize>>,
     /// Definições de link: `[r]: https://…`.
     definitions: Vec<Range<usize>>,
+    tables: Vec<Range<usize>>,
 }
 
 fn regions(text: &str) -> Regions {
     let body = body_start(text);
     let source = &text[body..];
     let mut found = Regions::default();
-    let mut maths = Vec::new();
     let parser = Parser::new_ext(source, options());
-    for (label, definition) in parser.reference_definitions().iter() {
-        // Sem a extensão de notas de rodapé, `[^1]: texto` passaria por definição.
-        if !label.starts_with('^') {
-            let span = &definition.span;
-            found.definitions.push(body + span.start..body + span.end);
-        }
+    for (_, definition) in parser.reference_definitions().iter() {
+        let span = &definition.span;
+        found.definitions.push(body + span.start..body + span.end);
     }
     for (event, range) in parser.into_offset_iter() {
         let shifted = body + range.start..body + range.end;
-        if let Some(math) = crate::math::span(source, &event, range.clone()) {
-            maths.push(math);
-            found.inline.push(shifted);
-            continue;
-        }
         match event {
             Event::Code(_) => found.inline.push(shifted),
             Event::Start(Tag::CodeBlock(_)) => found.code_blocks.push(shifted),
-            Event::Start(Tag::Link { .. } | Tag::Image { .. }) => {
+            // Na imagem, o texto alternativo também é texto: nada nele é comentário.
+            Event::Start(Tag::Image { .. }) => found.links.push((shifted.clone(), shifted)),
+            Event::Start(Tag::Link { .. }) => {
                 let raw = &source[range];
                 let destination = match raw.rfind("](") {
                     Some(at) => shifted.start + at..shifted.end,
@@ -79,9 +85,16 @@ fn regions(text: &str) -> Regions {
                 found.links.push((shifted, destination));
             }
             Event::Html(_) | Event::InlineHtml(_) => found.html.push(shifted),
+            Event::Start(Tag::Table(_)) => found.tables.push(shifted),
             _ => {}
         }
     }
+    let maths = formulas(source);
+    found.inline.extend(
+        maths
+            .iter()
+            .map(|math| body + math.range.start..body + math.range.end),
+    );
     if source.contains("[[") {
         found.wiki = crate::vault::wiki_spans_outside(source, &maths)
             .into_iter()
@@ -227,11 +240,11 @@ fn annotation(inner: &str) -> Option<(String, NaiveDate, String)> {
             continue;
         };
         let date = date.ok()?;
-        return Some((
-            inner[..at].trim_end().to_owned(),
-            date,
-            inner[at + 12..].trim().to_owned(),
-        ));
+        let message = inner[at + 12..].trim();
+        if message.is_empty() {
+            return None;
+        }
+        return Some((inner[..at].trim_end().to_owned(), date, message.to_owned()));
     }
     None
 }
@@ -307,6 +320,15 @@ pub fn resolve(text: &mut String, note: &Note) -> bool {
     let trecho = text[note.highlight.start + 2..note.highlight.end - 2].to_owned();
     text.replace_range(range, &trecho);
     true
+}
+
+/// "Resolver comentário" no byte `at` da nota em `path`. Um desenho do Excalidraw usa `%%` na
+/// estrutura: nele nada muda.
+pub fn resolve_at(path: &Path, text: &mut String, at: usize) -> Option<Note> {
+    if crate::excalidraw::e_desenho(path, text) {
+        return None;
+    }
+    note_at(text, at).filter(|note| resolve(text, note))
 }
 
 fn sentinel(index: usize) -> String {
@@ -386,9 +408,7 @@ pub fn hide_comments(text: &str, numbered: bool) -> Option<Hidden> {
             line = scanned + index + 1;
         }
         scanned = note.highlight.start;
-        !text[line..note.highlight.start]
-            .trim_start_matches([' ', '\t', '>'])
-            .starts_with("[!")
+        !callout_header(&text[line..note.highlight.start])
     });
     let mut out = String::with_capacity(text.len());
     let mut line_start = 0;
@@ -430,6 +450,25 @@ pub fn hide_comments(text: &str, numbered: bool) -> Option<Hidden> {
         out.truncate(line_start);
     }
     Some(Hidden { text: out, notes })
+}
+
+/// Se o começo de uma linha (até o trecho) é o de um cabeçalho de callout, também dentro de um
+/// item de lista.
+fn callout_header(before: &str) -> bool {
+    let mut rest = before;
+    loop {
+        rest = rest.trim_start_matches([' ', '\t', '>']);
+        let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+        let marker = if digits > 0 && rest[digits..].starts_with(['.', ')']) {
+            digits + 1
+        } else {
+            usize::from(rest.starts_with(['-', '*', '+']))
+        };
+        if marker == 0 || !rest[marker..].starts_with([' ', '\t']) {
+            return rest.starts_with("[!");
+        }
+        rest = &rest[marker..];
+    }
 }
 
 /// Só recuo, marcas de citação e fim de linha.
@@ -502,20 +541,20 @@ pub enum Refusal {
 
 impl Refusal {
     pub fn message(self) -> &'static str {
-        match self {
-            Self::Empty => "Selecione um trecho para comentar.",
-            Self::Lines => "O comentário vale para um trecho de uma linha só.",
+        crate::i18n::t(match self {
+            Self::Empty => "Select the text to comment on.",
+            Self::Lines => "A comment covers text on a single line.",
             Self::Forbidden => {
-                "Aqui não dá para comentar: código, fórmula, link, propriedades ou HTML."
+                "Comments are not allowed here: code, formula, link, properties or HTML."
             }
-            Self::Partial => "A seleção atravessa um destaque. Selecione dentro ou fora dele.",
-            Self::Already => "Este trecho já tem um comentário.",
-            Self::Table => "O trecho não pode passar de uma célula da tabela para outra.",
+            Self::Partial => "The selection crosses a highlight. Select inside or outside it.",
+            Self::Already => "This text already has a comment.",
+            Self::Table => "The selection cannot span table cells.",
             Self::Formatting => {
-                "Comentar aqui mudaria a formatação. Selecione a palavra ou o trecho inteiro."
+                "Commenting here would change the formatting. Select the whole word or passage."
             }
-            Self::NoMessage => "Escreva o comentário.",
-        }
+            Self::NoMessage => "Write the comment.",
+        })
     }
 }
 
@@ -569,19 +608,23 @@ fn line_prefix(line: &str) -> usize {
 /// Se `selection` (em bytes) aceita um comentário, e onde ele entraria.
 pub fn comment_target(text: &str, selection: Range<usize>) -> Result<Target, Refusal> {
     let target = place(text, selection)?;
-    // Experimenta com um comentário qualquer: a nota tem de continuar igual na Leitura.
+    // Experimenta com um comentário qualquer, antes de haver o que a pessoa vai digitar.
     let comment = "%%2000-01-01: x%%";
     let (result, at, _) = insert(text, &target, comment);
-    if !notes(&result)
-        .iter()
-        .any(|note| note.comment == (at..at + comment.len()))
-    {
+    prove(text, &result, at..at + comment.len())?;
+    Ok(target)
+}
+
+/// Se, com o comentário em `comment`, ele fica preso ao trecho e a nota continua igual na
+/// Leitura.
+fn prove(text: &str, result: &str, comment: Range<usize>) -> Result<(), Refusal> {
+    if !notes(result).iter().any(|note| note.comment == comment) {
         return Err(Refusal::Forbidden);
     }
-    if shape(text) != shape(&result) {
+    if shape(text) != shape(result) {
         return Err(Refusal::Formatting);
     }
-    Ok(target)
+    Ok(())
 }
 
 /// O texto sem os comentários, como a Leitura o analisa.
@@ -589,16 +632,21 @@ fn shown(text: &str) -> Cow<'_, str> {
     hide_comments(text, false).map_or(Cow::Borrowed(text), |hidden| Cow::Owned(hidden.text))
 }
 
-/// Tudo o que não é texto corrido (blocos, ênfases, links, código), as etiquetas e os `^id`.
-fn shape(text: &str) -> (Vec<String>, Vec<String>, Vec<String>) {
+/// Tudo o que não é texto corrido: blocos, ênfases, links e código; as fórmulas; as etiquetas; os
+/// `^id`. Um preço (`R$10 … R$20`) não é fórmula: o que há entre os `$` é texto.
+type Shape = (Vec<String>, Vec<String>, Vec<String>, Vec<String>);
+
+fn shape(text: &str) -> Shape {
     let shown = shown(text);
-    let events = Parser::new_ext(
-        &shown[body_start(&shown)..],
-        options() | Options::ENABLE_FOOTNOTES,
-    )
-    .filter(|event| !matches!(event, Event::Text(_) | Event::SoftBreak))
-    .map(|event| format!("{event:?}"))
-    .collect();
+    let body = &shown[body_start(&shown)..];
+    let events = Parser::new_ext(body, options())
+        .filter(|event| !matches!(event, Event::Text(_) | Event::SoftBreak))
+        .map(|event| format!("{event:?}"))
+        .collect();
+    let maths = formulas(body)
+        .into_iter()
+        .map(|math| math.formula)
+        .collect();
     let anchors = shown
         .lines()
         .filter_map(|line| {
@@ -607,7 +655,12 @@ fn shape(text: &str) -> (Vec<String>, Vec<String>, Vec<String>) {
                 .then(|| id.to_owned())
         })
         .collect();
-    (events, crate::metadata::analyze(&shown).tags, anchors)
+    (
+        events,
+        maths,
+        crate::metadata::analyze(&shown).tags,
+        anchors,
+    )
 }
 
 /// O texto com o comentário posto em `target`, onde ele começa e onde ficou o trecho.
@@ -766,28 +819,58 @@ pub fn add_comment(
     date: NaiveDate,
 ) -> Result<Range<usize>, Refusal> {
     let target = comment_target(text, selection)?;
-    let mut message = one_line(message);
+    // Numa tabela, um `|` digitado partiria a célula.
+    let in_table = regions(text)
+        .tables
+        .iter()
+        .any(|table| table.contains(&target.trecho.start));
+    let clean = |typed: &str| {
+        let line = one_line(typed);
+        if in_table {
+            line.replace('|', "/")
+        } else {
+            line
+        }
+    };
+    let message = clean(message);
     if message.is_empty() {
         return Err(Refusal::NoMessage);
     }
-    // Um `%` no fim juntaria com as marcas e fecharia o comentário antes da hora.
-    if message.ends_with('%') {
-        message.push(' ');
-    }
-    let author = one_line(author);
+    let author = clean(author);
+    let author = author.trim_matches('%').trim();
     let space = if author.is_empty() { "" } else { " " };
-    let comment = format!("%%{author}{space}{}: {message}%%", date.format("%Y-%m-%d"));
-    let (result, at, trecho) = insert(text, &target, &comment);
-    // Confere que a nota lê de volta o que se quis escrever (uma crase solta no comentário, por
-    // exemplo, poderia engolir o `%%` que o fecha).
-    let written = notes(&result)
-        .into_iter()
-        .any(|note| note.comment == (at..at + comment.len()) && note.text == message.trim_end());
-    if !written {
-        return Err(Refusal::Forbidden);
+    // Uma crase solta no comentário pode prender o `%%` que o fecha: vira apóstrofo.
+    let mut refusal = Refusal::Forbidden;
+    for message in [message.clone(), message.replace('`', "'")] {
+        // Um `%` colado no fecho viraria o fecho, e uma `\` o anularia: entra um espaço.
+        let gap = if message.ends_with(['%', '\\']) {
+            " "
+        } else {
+            ""
+        };
+        let comment = format!(
+            "%%{author}{space}{}: {message}{gap}%%",
+            date.format("%Y-%m-%d")
+        );
+        let (result, at, trecho) = insert(text, &target, &comment);
+        // Confere que a nota lê de volta o que se quis escrever e continua como estava.
+        let at = at..at + comment.len();
+        let proved = prove(text, &result, at.clone()).and_then(|()| {
+            notes(&result)
+                .iter()
+                .any(|note| note.comment == at && note.text == message.trim())
+                .then_some(())
+                .ok_or(Refusal::Forbidden)
+        });
+        match proved {
+            Ok(()) => {
+                *text = result;
+                return Ok(trecho);
+            }
+            Err(found) => refusal = found,
+        }
     }
-    *text = result;
-    Ok(trecho)
+    Err(refusal)
 }
 
 /// Um link `http` ou `https` sozinho na linha, com o que o cartão mostra.
@@ -806,9 +889,11 @@ const BLUE: [u8; 3] = [52, 101, 176];
 const AMBER: [u8; 3] = [168, 112, 24];
 const PURPLE: [u8; 3] = [111, 84, 153];
 const RED: [u8; 3] = [176, 78, 58];
-const ORANGE: [u8; 3] = [196, 92, 36];
-const TEAL: [u8; 3] = [28, 122, 128];
+const PINK: [u8; 3] = [168, 68, 122];
 const GRAY: [u8; 3] = [96, 106, 122];
+
+/// Um servidor mais comprido que isto mostra só o fim, que é o que diz de quem é o site.
+const HOST_SHOWN: usize = 60;
 
 fn is_web(url: &str) -> bool {
     ["http://", "https://"].iter().any(|scheme| {
@@ -817,173 +902,197 @@ fn is_web(url: &str) -> bool {
     })
 }
 
-/// O servidor e o caminho de um endereço, como o navegador os separa: a barra invertida vale como
-/// barra, e o que vem antes de `@` é usuário, não servidor.
-fn host_and_path(url: &str) -> (String, &str) {
+/// O servidor (em minúsculas, sem usuário nem porta) e o caminho, como o navegador os separa: a
+/// barra invertida vale como barra.
+fn host_and_path(url: &str) -> (String, String) {
     let rest = url.split_once("://").map_or("", |(_, rest)| rest);
-    let end = rest.find(['/', '?', '#', '\\']).unwrap_or(rest.len());
-    let authority = &rest[..end];
-    let host = authority
-        .rsplit_once('@')
-        .map_or(authority, |(_, host)| host);
+    let end = rest.find(['/', '\\', '?', '#']).unwrap_or(rest.len());
+    let (authority, rest) = rest.split_at(end);
+    let host = authority.rsplit('@').next().unwrap_or(authority);
     let host = match host.rsplit_once(':') {
         Some((name, port)) if port.bytes().all(|byte| byte.is_ascii_digit()) => name,
         _ => host,
     };
+    let path = rest.split(['?', '#']).next().unwrap_or("");
     (
         host.trim_end_matches('.').to_ascii_lowercase(),
-        &rest[end..],
+        path.replace('\\', "/"),
     )
 }
 
-/// O serviço reconhecido pelo servidor exato ou por um subdomínio verdadeiro.
-fn service(host: &str, path: &str) -> Option<(&'static str, &'static str, char, [u8; 3])> {
+fn shortened_host(host: &str) -> String {
+    let count = host.chars().count();
+    if count <= HOST_SHOWN {
+        return host.to_owned();
+    }
+    let end: String = host.chars().skip(count - (HOST_SHOWN - 1)).collect();
+    format!("…{end}")
+}
+
+/// Serviço, tipo, letra e cor de um site conhecido, pelo servidor exato ou um subdomínio
+/// verdadeiro.
+type Service = (&'static str, Option<&'static str>, char, [u8; 3]);
+
+fn service(host: &str, path: &str) -> Option<Service> {
+    let parts: Vec<&str> = path.split('/').filter(|part| !part.is_empty()).collect();
+    let first = parts.first().copied().unwrap_or("");
     let at = |domain: &str| {
-        host == domain
-            || host
-                .strip_suffix(domain)
-                .is_some_and(|before| before.ends_with('.'))
+        host.strip_suffix(domain)
+            .is_some_and(|before| before.is_empty() || (before.len() > 1 && before.ends_with('.')))
     };
-    let under = |prefix: &str| path.starts_with(prefix);
-    let segments = path
-        .split(['?', '#'])
-        .next()
-        .unwrap_or("")
-        .split('/')
-        .filter(|segment| !segment.is_empty())
-        .count();
-    Some(if at("docs.google.com") {
-        if under("/spreadsheets") {
-            ("Google Drive", "planilha", 'P', GREEN)
-        } else if under("/document") {
-            ("Google Drive", "documento", 'D', BLUE)
-        } else if under("/presentation") {
-            ("Google Drive", "apresentação", 'A', AMBER)
-        } else if under("/forms") {
-            ("Google Drive", "formulário", 'F', PURPLE)
-        } else {
-            ("Google Docs", "", 'D', BLUE)
-        }
-    } else if at("forms.gle") {
-        ("Google Drive", "formulário", 'F', PURPLE)
-    } else if at("drive.google.com") {
-        let kind = if under("/drive/folders") {
-            "pasta"
-        } else if under("/file") {
-            "arquivo"
-        } else {
-            ""
+    let maps = Some(("Google Maps", Some("lugar"), 'M', RED));
+    // Os mais específicos primeiro.
+    if at("drive.google.com") {
+        let kind = match (first, parts.get(1).copied()) {
+            ("file", _) => Some("arquivo"),
+            ("drive", Some("folders")) => Some("pasta"),
+            _ => None,
         };
-        ("Google Drive", kind, 'D', GREEN)
-    } else if at("maps.google.com")
-        || at("maps.google.com.br")
-        || at("maps.app.goo.gl")
-        || matches!(
-            host,
-            "google.com" | "www.google.com" | "google.com.br" | "www.google.com.br"
-        ) && under("/maps")
-    {
-        ("Google Maps", "lugar", 'M', RED)
-    } else if at("calendar.google.com") || at("calendar.app.google") {
-        ("Google Agenda", "agenda", 'A', BLUE)
-    } else if at("github.com") || at("gitlab.com") {
-        let kind = if path.contains("/pull/") || path.contains("/merge_requests/") {
-            "pedido de mudança"
-        } else if path.contains("/issues/") {
-            "tarefa"
-        } else if segments == 2 {
-            "repositório"
-        } else {
-            ""
+        return Some(("Google Drive", kind, 'D', GREEN));
+    }
+    if at("docs.google.com") {
+        return Some(match first {
+            "document" => ("Google Docs", Some("documento"), 'D', BLUE),
+            "spreadsheets" => ("Google Drive", Some("planilha"), 'P', GREEN),
+            "presentation" => ("Google Drive", Some("apresentação"), 'A', AMBER),
+            "forms" => ("Google Drive", Some("formulário"), 'F', PURPLE),
+            _ => ("Google Drive", None, 'D', GREEN),
+        });
+    }
+    if at("forms.gle") {
+        return Some(("Google Drive", Some("formulário"), 'F', PURPLE));
+    }
+    if at("calendar.google.com") {
+        return Some(("Google Agenda", None, 'A', BLUE));
+    }
+    let google = matches!(
+        host,
+        "google.com" | "www.google.com" | "google.com.br" | "www.google.com.br" | "goo.gl"
+    );
+    if at("maps.google.com") || at("maps.app.goo.gl") || (google && first == "maps") {
+        return maps;
+    }
+    if at("gist.github.com") {
+        return Some(("GitHub", Some("gist"), 'G', PURPLE));
+    }
+    if at("github.com") {
+        let kind = match (parts.len(), parts.get(2).copied()) {
+            (0, _) => None,
+            (1, _) => Some("perfil"),
+            (2, _) => Some("repositório"),
+            (_, Some("issues")) => Some("issue"),
+            (_, Some("pull")) => Some("pull request"),
+            (_, Some("blob")) => Some("arquivo"),
+            _ => None,
         };
-        if at("github.com") {
-            ("GitHub", kind, 'G', PURPLE)
-        } else {
-            ("GitLab", kind, 'G', ORANGE)
-        }
-    } else if at("figma.com") {
-        ("Figma", "design", 'F', PURPLE)
-    } else if at("notion.so") || at("notion.site") {
-        ("Notion", "página", 'N', GRAY)
-    } else if at("trello.com") {
-        let kind = if under("/b/") {
-            "quadro"
-        } else if under("/c/") {
-            "cartão"
-        } else {
-            ""
+        return Some(("GitHub", kind, 'G', PURPLE));
+    }
+    if at("gitlab.com") {
+        let kind = (parts.len() >= 2).then_some("projeto");
+        return Some(("GitLab", kind, 'G', AMBER));
+    }
+    if at("figma.com") {
+        let kind = match first {
+            "file" | "design" => Some("design"),
+            "board" => Some("quadro"),
+            "proto" => Some("protótipo"),
+            _ => None,
         };
-        ("Trello", kind, 'T', BLUE)
-    } else if at("dropbox.com") || at("db.tt") {
-        ("Dropbox", "arquivo", 'D', BLUE)
-    } else if at("onedrive.live.com") || at("1drv.ms") {
-        ("OneDrive", "arquivo", 'O', BLUE)
-    } else if at("spotify.com") {
-        let kind = if under("/track/") {
-            "música"
-        } else if under("/album/") {
-            "álbum"
-        } else if under("/playlist/") {
-            "lista"
-        } else if under("/episode/") || under("/show/") {
-            "podcast"
-        } else {
-            ""
+        return Some(("Figma", kind, 'F', PURPLE));
+    }
+    if at("notion.so") || at("notion.site") {
+        return Some(("Notion", Some("página"), 'N', GRAY));
+    }
+    if at("trello.com") {
+        let kind = match first {
+            "b" => Some("quadro"),
+            "c" => Some("cartão"),
+            _ => None,
         };
-        ("Spotify", kind, 'S', GREEN)
-    } else if at("vimeo.com") {
-        ("Vimeo", "vídeo", 'V', TEAL)
-    } else if at("loom.com") {
-        ("Loom", "vídeo", 'L', PURPLE)
-    } else if at("miro.com") {
-        ("Miro", "quadro", 'M', AMBER)
-    } else if at("canva.com") {
-        ("Canva", "design", 'C', TEAL)
-    } else if at("slack.com") {
-        ("Slack", "conversa", 'S', PURPLE)
-    } else if at("discord.com") || at("discord.gg") {
-        let kind = if at("discord.gg") || under("/invite/") {
-            "convite"
-        } else {
-            "conversa"
+        return Some(("Trello", kind, 'T', BLUE));
+    }
+    if at("dropbox.com") {
+        return Some(("Dropbox", None, 'D', BLUE));
+    }
+    if at("onedrive.live.com") || at("1drv.ms") {
+        return Some(("OneDrive", None, 'O', BLUE));
+    }
+    if at("spotify.com") {
+        let kind = match first {
+            "track" => Some("música"),
+            "album" => Some("álbum"),
+            "playlist" => Some("playlist"),
+            "episode" => Some("episódio"),
+            "show" => Some("podcast"),
+            "artist" => Some("artista"),
+            _ => None,
         };
-        ("Discord", kind, 'D', PURPLE)
-    } else if at("whatsapp.com") || at("wa.me") {
-        ("WhatsApp", "conversa", 'W', GREEN)
-    } else if at("instagram.com") {
-        let kind = if under("/p/") || under("/reel/") {
-            "publicação"
-        } else {
-            "perfil"
+        return Some(("Spotify", kind, 'S', GREEN));
+    }
+    if at("vimeo.com") {
+        return Some(("Vimeo", Some("vídeo"), 'V', BLUE));
+    }
+    if at("loom.com") {
+        return Some(("Loom", Some("vídeo"), 'L', PURPLE));
+    }
+    if at("miro.com") {
+        return Some(("Miro", Some("quadro"), 'M', AMBER));
+    }
+    if at("canva.com") {
+        return Some(("Canva", Some("design"), 'C', BLUE));
+    }
+    if at("slack.com") {
+        return Some(("Slack", None, 'S', PURPLE));
+    }
+    if at("discord.gg") {
+        return Some(("Discord", Some("convite"), 'D', PURPLE));
+    }
+    if at("discord.com") {
+        return Some(("Discord", None, 'D', PURPLE));
+    }
+    if at("chat.whatsapp.com") {
+        return Some(("WhatsApp", Some("grupo"), 'W', GREEN));
+    }
+    if at("wa.me") || at("whatsapp.com") {
+        return Some(("WhatsApp", None, 'W', GREEN));
+    }
+    if at("instagram.com") {
+        let kind = match first {
+            "p" => Some("publicação"),
+            "reel" => Some("reel"),
+            "" => None,
+            _ => Some("perfil"),
         };
-        ("Instagram", kind, 'I', RED)
-    } else if at("wikipedia.org") {
-        ("Wikipédia", "artigo", 'W', GRAY)
-    } else {
-        return None;
-    })
+        return Some(("Instagram", kind, 'I', PINK));
+    }
+    if at("wikipedia.org") {
+        return Some(("Wikipédia", Some("artigo"), 'W', GRAY));
+    }
+    None
 }
 
 fn card(url: &str, label: &str) -> Option<LinkCard> {
-    if !is_web(url) || url.chars().any(|c| c.is_whitespace() || c.is_control()) {
+    if !is_web(url) || url.chars().any(char::is_control) {
         return None;
     }
-    let (host, path) = host_and_path(url);
-    if host.is_empty() {
+    let url = url.trim().replace(' ', "%20");
+    let after = url.split_once("://").map_or("", |(_, rest)| rest);
+    if after.is_empty() || after.starts_with('/') {
         return None;
     }
-    let title = label.split_whitespace().collect::<Vec<_>>().join(" ");
-    let title = if title.is_empty() {
+    let label = label.trim();
+    let title = if !label.is_empty() {
+        label.to_owned()
+    } else {
         match url.get(..8) {
             Some(scheme) if scheme.eq_ignore_ascii_case("https://") => url[8..].to_owned(),
-            _ => url.to_owned(),
+            _ => url.clone(),
         }
-    } else {
-        title
     };
-    let (caption, letter, color) = match service(&host, path) {
-        Some((name, "", letter, color)) => (name.to_owned(), letter, color),
-        Some((name, kind, letter, color)) => (format!("{name} · {kind}"), letter, color),
+    let (host, path) = host_and_path(&url);
+    let (caption, letter, color) = match service(&host, &path) {
+        Some((name, Some(kind), letter, color)) => (format!("{name} · {kind}"), letter, color),
+        Some((name, None, letter, color)) => (name.to_owned(), letter, color),
         None => {
             let letter = host
                 .strip_prefix("www.")
@@ -991,12 +1100,12 @@ fn card(url: &str, label: &str) -> Option<LinkCard> {
                 .chars()
                 .find(|c| c.is_alphanumeric())
                 .and_then(|c| c.to_uppercase().next())
-                .unwrap_or('L');
-            (host.clone(), letter, GRAY)
+                .unwrap_or('#');
+            (shortened_host(&host), letter, GRAY)
         }
     };
     Some(LinkCard {
-        url: url.to_owned(),
+        url,
         title,
         caption,
         letter,
@@ -1004,47 +1113,59 @@ fn card(url: &str, label: &str) -> Option<LinkCard> {
     })
 }
 
+/// Um endereço escrito inteiro, sem nada em volta.
+fn bare(text: &str) -> Option<&str> {
+    (is_web(text) && !text.contains(|c: char| c.is_whitespace() || c == '<' || c == '>'))
+        .then_some(text)
+}
+
 /// O cartão de uma linha que só tem um link: `https://…`, `<https://…>` ou `[texto](https://…)`.
 pub fn link_line(line: &str) -> Option<LinkCard> {
     let line = line.trim();
-    if is_web(line) {
-        return (!line.contains(['<', '>']))
-            .then(|| card(line, ""))
-            .flatten();
+    // A barra no fim é só a quebra de linha do Markdown.
+    let line = line.strip_suffix('\\').unwrap_or(line).trim_end();
+    // Há a marca de um comentário na linha: o cartão a engoliria.
+    if line.contains(OPEN) {
+        return None;
+    }
+    if let Some(url) = bare(line) {
+        return card(url, "");
     }
     if let Some(inner) = line
         .strip_prefix('<')
         .and_then(|rest| rest.strip_suffix('>'))
     {
-        return (!inner.contains(['<', '>']))
-            .then(|| card(inner, ""))
-            .flatten();
+        return bare(inner).and_then(|url| card(url, ""));
     }
-    if !line.starts_with('[') || !line.ends_with(')') {
+    if !line.starts_with('[') || line.starts_with("[[") || !line.ends_with(')') {
         return None;
     }
     let mut url = None;
     let mut label = String::new();
     let mut closed = false;
-    for (event, range) in Parser::new_ext(line, options()).into_offset_iter() {
+    for (event, range) in Parser::new_ext(line, Options::ENABLE_STRIKETHROUGH).into_offset_iter() {
         match event {
             Event::Start(Tag::Paragraph) | Event::End(TagEnd::Paragraph) => {}
-            Event::Start(Tag::Link { dest_url, .. })
-                if url.is_none() && range == (0..line.len()) =>
-            {
+            Event::Start(Tag::Link {
+                link_type: LinkType::Inline,
+                dest_url,
+                ..
+            }) if url.is_none() && range == (0..line.len()) => {
                 url = Some(dest_url.into_string());
             }
             Event::End(TagEnd::Link) if url.is_some() && !closed => closed = true,
+            // Antes ou depois do link não pode haver nada.
             _ if url.is_none() || closed => return None,
-            Event::Start(Tag::Image { .. } | Tag::Link { .. }) => return None,
             Event::Text(text) | Event::Code(text) => label.push_str(&text),
-            _ => {}
+            Event::Start(Tag::Emphasis | Tag::Strong | Tag::Strikethrough)
+            | Event::End(TagEnd::Emphasis | TagEnd::Strong | TagEnd::Strikethrough) => {}
+            _ => return None,
         }
     }
-    let url = url?;
-    // `[https://…](https://…)` não tem texto próprio.
-    let label = if label == url { "" } else { &label };
-    card(&url, label)
+    if !closed {
+        return None;
+    }
+    card(&url?, &label)
 }
 
 /// Os cartões de um parágrafo, se todas as linhas dele são links sozinhos.
@@ -1082,9 +1203,7 @@ pub fn link_paragraphs(text: &str) -> Vec<(Range<usize>, Vec<LinkCard>)> {
     let body = body_start(text);
     let mut depth = 0usize;
     let mut found = Vec::new();
-    for (event, range) in
-        Parser::new_ext(&text[body..], options() | Options::ENABLE_FOOTNOTES).into_offset_iter()
-    {
+    for (event, range) in Parser::new_ext(&text[body..], options()).into_offset_iter() {
         match event {
             Event::Start(
                 Tag::BlockQuote(_) | Tag::List(_) | Tag::Table(_) | Tag::FootnoteDefinition(_),
@@ -1253,6 +1372,174 @@ mod tests {
         // Um `==` solto antes na linha já abre um destaque (regra do editor): o comentário some,
         // mas não vira cartão.
         assert!(notes("a == b ==https://a.com==%%2026-12-30: x%% c").is_empty());
+    }
+
+    #[test]
+    fn um_preco_nao_esconde_o_codigo_nem_o_endereco_de_dentro_dele() {
+        for text in [
+            "R$10 `%%y%%` R$20",
+            "R$10 [t](https://a.com/1%%2%%3) por R$20",
+        ] {
+            assert_eq!(shown(text), text);
+        }
+        // Fórmula de verdade continua protegendo, e o comentário entre preços some.
+        assert_eq!(shown("$a %%b%% c$ x"), "$a %%b%% c$ x");
+        assert_eq!(shown("de R$10 por %%x%% R$20"), "de R$10 por  R$20");
+    }
+
+    #[test]
+    fn comentar_entre_precos() {
+        for (text, part, seen) in [
+            (
+                "de R$10 por hoje R$20",
+                "hoje",
+                "de R$10 por ==hoje==%%2026-12-30: ver%% R$20",
+            ),
+            (
+                "R$10 ==hoje== R$20",
+                "hoje",
+                "R$10 ==hoje==%%2026-12-30: ver%% R$20",
+            ),
+        ] {
+            let mut note = text.to_owned();
+            let at = note.find(part).unwrap();
+            add_comment(&mut note, at..at + part.len(), "", "ver", date()).unwrap();
+            assert_eq!(note, seen);
+        }
+    }
+
+    #[test]
+    fn na_tabela_a_barra_vertical_digitada_vira_barra() {
+        let mut note = "| a |\n|---|\n".to_owned();
+        add_comment(&mut note, 2..3, "A|B", "x|y", date()).unwrap();
+        assert_eq!(note, "| ==a==%%A/B 2026-12-30: x/y%% |\n|---|\n");
+        // Fora de tabela fica como foi digitada.
+        let mut note = "a".to_owned();
+        add_comment(&mut note, 0..1, "", "x|y", date()).unwrap();
+        assert_eq!(note, "==a==%%2026-12-30: x|y%%");
+    }
+
+    #[test]
+    fn barra_invertida_e_crase_solta_sao_aceitas() {
+        for (typed, written) in [("C:\\", "C:\\ "), ("crase ` solta", "crase ` solta")] {
+            let mut note = "x fim".to_owned();
+            add_comment(&mut note, 0..1, "", typed, date()).unwrap();
+            assert_eq!(note, format!("==x==%%2026-12-30: {written}%% fim"));
+            assert_eq!(notes(&note)[0].text, typed);
+        }
+        // Com outra crase adiante, a digitada vira apóstrofo para o `%%` de fecho valer.
+        let mut note = "x e `y`".to_owned();
+        add_comment(&mut note, 0..1, "", "usa `z", date()).unwrap();
+        assert_eq!(note, "==x==%%2026-12-30: usa 'z%% e `y`");
+    }
+
+    #[test]
+    fn a_prova_vale_para_o_texto_digitado() {
+        // O `<!--` digitado engoliria o fecho até o `-->` da nota.
+        let mut note = "um dois --> fim".to_owned();
+        assert!(add_comment(&mut note, 0..2, "", "<!--", date()).is_err());
+        assert_eq!(note, "um dois --> fim");
+    }
+
+    #[test]
+    fn comentario_no_rodape_e_escondido() {
+        let text = "a[^1]\n\n[^1]: nota\n\n    %%segredo%%\n";
+        assert!(!shown(text).contains("segredo"), "{:?}", shown(text));
+        let html = crate::export::note_to_html("n", text, &|_| None);
+        assert!(!html.contains("segredo"));
+    }
+
+    #[test]
+    fn propriedades_com_yaml_errado_continuam_propriedades() {
+        let text = "---\ntitle: a: b\nx: %%a%%\n---\n%%b%% fim";
+        assert_eq!(shown(text), "---\ntitle: a: b\nx: %%a%%\n---\n fim");
+    }
+
+    #[test]
+    fn resolver_nao_mexe_num_desenho() {
+        let text = "==a==%%2026-12-30: x%%";
+        let mut note = text.to_owned();
+        assert!(resolve_at(Path::new("Plano.excalidraw.md"), &mut note, 2).is_none());
+        assert_eq!(note, text);
+        assert!(resolve_at(Path::new("Nota.md"), &mut note, 2).is_some());
+        assert_eq!(note, "a");
+    }
+
+    #[test]
+    fn a_marca_interna_nao_aparece_num_callout_dentro_de_lista() {
+        let text = "- > [!note] T ==a==%%2026-12-30: x%%";
+        let hidden = hide_comments(text, true).unwrap();
+        assert_eq!(hidden.text, "- > [!note] T ==a==");
+        assert!(hidden.notes.is_empty());
+    }
+
+    #[test]
+    fn comentario_preso_sem_texto_fica_so_escondido() {
+        let text = "==a==%%2026-12-30: %%";
+        assert!(notes(text).is_empty());
+        assert_eq!(shown(text), "==a==");
+    }
+
+    #[test]
+    fn barra_no_fim_da_linha_nao_entra_no_endereco() {
+        for line in ["[a](https://a.com)\\", "https://a.com\\"] {
+            assert_eq!(link_line(line).unwrap().url, "https://a.com", "{line:?}");
+            assert_eq!(link_paragraphs(line).len(), 1, "{line:?}");
+        }
+    }
+
+    #[test]
+    fn por_cento_no_texto_alternativo_de_imagem_e_texto() {
+        for text in ["![%%a%%](x.png)", "![a %% b](x.png) %% c"] {
+            assert_eq!(shown(text), text);
+        }
+    }
+
+    /// As mesmas entradas e legendas de `android/src/logica/cartoes.rs`.
+    #[test]
+    fn as_legendas_dos_cartoes_sao_as_do_celular() {
+        for (url, caption) in [
+            (
+                "https://drive.google.com/drive/folders/x",
+                "Google Drive · pasta",
+            ),
+            (
+                "https://docs.google.com/document/d/x",
+                "Google Docs · documento",
+            ),
+            ("https://www.google.com/maps/place/x", "Google Maps · lugar"),
+            ("https://maps.app.goo.gl/x", "Google Maps · lugar"),
+            ("https://calendar.google.com/x", "Google Agenda"),
+            ("https://github.com/a/rustidian", "GitHub · repositório"),
+            ("https://pt.wikipedia.org/wiki/x", "Wikipédia · artigo"),
+            ("https://open.spotify.com/track/x", "Spotify · música"),
+            ("https://usuario@github.com:443/a", "GitHub · perfil"),
+            ("https://youtube.com/watch?v=x", "youtube.com"),
+            (
+                "https://docs.google.com.golpe.com/document",
+                "docs.google.com.golpe.com",
+            ),
+            (
+                "https://golpedocs.google.com.br/document",
+                "golpedocs.google.com.br",
+            ),
+            ("https://falsogithub.com/a/b", "falsogithub.com"),
+            ("https://github.com@evil.com/a", "evil.com"),
+            ("https://evil.com\\@github.com/a", "evil.com"),
+            ("https://evil.com/github.com", "evil.com"),
+            ("https://evil.com?u=https://github.com", "evil.com"),
+            ("https://.github.com/a", ".github.com"),
+        ] {
+            assert_eq!(link_line(url).unwrap().caption, caption, "{url}");
+        }
+        let long = format!("https://docs.google.com.{}.golpe.com/x", "a".repeat(100));
+        let caption = link_line(&long).unwrap().caption;
+        assert!(caption.starts_with('…') && caption.ends_with(".golpe.com"));
+        assert_eq!(caption.chars().count(), 60);
+        assert_eq!(
+            Refusal::Empty.message(),
+            "Selecione um trecho para comentar."
+        );
     }
 
     #[test]
@@ -1573,7 +1860,7 @@ mod tests {
     fn o_servico_e_o_do_servidor_verdadeiro() {
         let caption = |url: &str| link_line(url).unwrap().caption;
         assert_eq!(caption("https://github.com/a/b"), "GitHub · repositório");
-        assert_eq!(caption("https://GIST.GitHub.com/a"), "GitHub");
+        assert_eq!(caption("https://GIST.GitHub.com/a"), "GitHub · gist");
         assert_eq!(
             caption("https://www.google.com/maps/place/x"),
             "Google Maps · lugar"

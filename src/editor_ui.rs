@@ -222,6 +222,8 @@ pub struct Editor {
     /// O nome que vai nos comentários novos (o ajuste "Seu nome nos comentários").
     pub comment_author: String,
     comment_prompt: Option<CommentPrompt>,
+    /// Se há comentário onde o menu foi aberto, por (aba, versão do texto, tamanho, byte).
+    menu_comment: Option<((u64, u64, usize, usize), bool)>,
     /// Onde foi o clique direito que abriu o menu da nota: aba e caractere.
     menu_at: Option<(u64, usize)>,
     /// Um comando recusado pela paleta devolve o teclado ao editor.
@@ -666,6 +668,8 @@ struct CommentPrompt {
     bytes: Range<usize>,
     message: String,
     focus: bool,
+    /// Por que o comentário não entrou; some quando se digita.
+    refused: Option<&'static str>,
 }
 
 /// O byte do caractere `character` (o fim do texto se passar dele).
@@ -2051,6 +2055,7 @@ impl Editor {
             bytes,
             message: String::new(),
             focus: true,
+            refused: None,
         });
         // A barra devolve o teclado ao editor; aqui ele vai para o campo da janelinha.
         self.focus = false;
@@ -2075,8 +2080,11 @@ impl Editor {
             let field = ui.add(
                 TextEdit::singleline(&mut prompt.message)
                     .desired_width(f32::INFINITY)
-                    .hint_text("Escreva o comentário"),
+                    .hint_text(t("Write the comment")),
             );
+            if field.changed() {
+                prompt.refused = None;
+            }
             crate::ui_probe::record(ui.ctx(), "comment-prompt:field", field.rect);
             // Pede até o campo ter o teclado: no quadro em que a janelinha abre, o editor ainda
             // pode tomá-lo de volta.
@@ -2089,6 +2097,11 @@ impl Editor {
                 }
             }
             submit |= field.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter));
+            if let Some(reason) = prompt.refused {
+                ui.add_space(crate::theme::space::S);
+                let shown = ui.colored_label(ui.visuals().error_fg_color, reason);
+                crate::ui_probe::record(ui.ctx(), "comment-prompt:refused", shown.rect);
+            }
             ui.add_space(crate::theme::space::S);
             ui.horizontal(|ui| {
                 let confirm = ui.button(t("Comment"));
@@ -2102,14 +2115,31 @@ impl Editor {
             self.comment_prompt = None;
             self.focus = true;
         } else if submit && !prompt.message.trim().is_empty() {
+            // Ensaia antes de fechar: recusado, a janelinha fica, com o que foi digitado.
+            let refused = if prompt.path != tab.document.path || prompt.source != tab.document.text
+            {
+                Some(t("This note changed: select the text again."))
+            } else {
+                rustidian::blocks::add_comment(
+                    &mut prompt.source.clone(),
+                    prompt.bytes.clone(),
+                    &self.comment_author,
+                    &prompt.message,
+                    chrono::Local::now().date_naive(),
+                )
+                .err()
+                .map(rustidian::blocks::Refusal::message)
+            };
+            if refused.is_some() {
+                prompt.refused = refused;
+                prompt.focus = true;
+                ui.ctx().request_repaint();
+                return;
+            }
             let Some(prompt) = self.comment_prompt.take() else {
                 return;
             };
             self.focus = true;
-            if prompt.path != tab.document.path || prompt.source != tab.document.text {
-                self.error = Some("Esta nota mudou: selecione o trecho de novo.".into());
-                return;
-            }
             let characters = |byte: usize| CCursor::new(prompt.source[..byte].chars().count());
             let selection =
                 CCursorRange::two(characters(prompt.bytes.start), characters(prompt.bytes.end));
@@ -2554,9 +2584,18 @@ impl Editor {
                     |(_, character)| character,
                 );
             let at = byte_of(&tab.document.text, character);
-            if rustidian::blocks::note_at(&tab.document.text, at).is_some()
-                && item(ui, "Resolve comment", "", true)
-            {
+            let key = (tab.id(), self.source_version, tab.document.text.len(), at);
+            let commented = match self.menu_comment {
+                Some((found, commented)) if found == key => commented,
+                _ => {
+                    let text = &tab.document.text;
+                    let commented = !rustidian::excalidraw::e_desenho(&tab.document.path, text)
+                        && rustidian::blocks::note_at(text, at).is_some();
+                    self.menu_comment = Some((key, commented));
+                    commented
+                }
+            };
+            if commented && item(ui, "Resolve comment", "", true) {
                 self.edit(tab, Edit::ResolveComment { at });
                 done = true;
             }
@@ -3427,15 +3466,14 @@ impl Editor {
                         }
                     } else if let Some(Edit::ResolveComment { at }) = operation {
                         let text = &mut tab.document.text;
-                        match rustidian::blocks::note_at(text, *at)
-                            .filter(|note| rustidian::blocks::resolve(text, note))
-                        {
+                        match rustidian::blocks::resolve_at(&tab.document.path, text, *at) {
                             Some(note) => {
                                 let start = text[..note.highlight.start].chars().count();
                                 start..start
                             }
                             None => {
-                                self.error = Some("Não há comentário aqui.".into());
+                                self.error =
+                                    Some(rustidian::i18n::t("There is no comment here.").into());
                                 refused = true;
                                 characters
                             }
@@ -3708,7 +3746,6 @@ impl Editor {
             drawn_blocks = if live && !plain_text && !many_cursors {
                 let mut drawn = marks.drawn(
                     ui.ctx(),
-                    text,
                     width,
                     active_line.as_ref(),
                     selected_match.as_ref(),
