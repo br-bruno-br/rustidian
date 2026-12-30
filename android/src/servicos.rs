@@ -8,13 +8,16 @@ use std::path::PathBuf;
 use crate::logica::agenda::Tempos;
 use crate::logica::ajustes::Arquivos;
 use crate::logica::cofre::Cofre;
-use crate::logica::local::{Local, local_do_cofre, pasta_de_estado};
+use crate::logica::local::{Local, amarrar_estado, local_do_cofre, pasta_de_estado};
 use crate::logica::sincronia::Sincronia;
+
+const AVISO_PASTA_TROCADA: &str = "A pasta das notas mudou desde a última sincronização. O \
+     próximo ciclo junta as notas daqui com as do servidor, sem apagar nada lá.";
 
 #[derive(Clone, PartialEq, Eq)]
 pub struct Servicos {
     pub cofre: Cofre,
-    /// Aviso (se o cofre caiu na pasta de reserva) para a lista mostrar.
+    /// Aviso sobre a pasta do cofre (reserva, notas nas duas, pasta trocada) para a lista mostrar.
     pub aviso: Option<String>,
     /// A sincronização deste cofre.
     pub sync: Sincronia,
@@ -41,11 +44,25 @@ impl Servicos {
                 crate::logica::cofre::explicar(&e)
             )
         })?;
+        // Antes de a sincronização existir: controle de outra pasta apagaria notas no servidor.
+        let trocou = amarrar_estado(&estado, &local.raiz).map_err(|e| {
+            format!(
+                "Não consegui separar o controle da sincronização da pasta antiga do cofre ({}). \
+                 Nada foi apagado. Feche e abra o app.",
+                crate::logica::cofre::explicar(&e)
+            )
+        })?;
+        let aviso = match (local.aviso, trocou) {
+            (aviso, false) => aviso,
+            (aviso, true) => Some(
+                aviso
+                    .into_iter()
+                    .chain([AVISO_PASTA_TROCADA.to_string()])
+                    .collect::<Vec<_>>()
+                    .join(" "),
+            ),
+        };
         let sync = Sincronia::nova(cofre.clone(), Arquivos::em(estado), Tempos::default());
-        Ok(Self {
-            cofre,
-            aviso: local.aviso,
-            sync,
-        })
+        Ok(Self { cofre, aviso, sync })
     }
 }
