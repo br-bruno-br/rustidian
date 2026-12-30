@@ -444,8 +444,50 @@ const aoFocar = (e) => {
 
 const aoCompor = (e) => { compondo = e.type !== 'compositionend'; };
 
+// Com uma palavra sublinhada, o teclado da tela pode pôr a quebra sem um `beforeinput` que se
+// possa cancelar. Aí o marcador entra depois: guarda-se quantas quebras havia e confere-se no
+// `input` se o que acabou de entrar foi uma.
+let visto = null; // o campo e as quebras no último `beforeinput`
+const quebras = (s) => {
+  let n = 0;
+  for (let i = s.indexOf('\n'); i >= 0; i = s.indexOf('\n', i + 1)) n++;
+  return n;
+};
+const DIGITACAO = /^(insertLineBreak|insertParagraph|insertText|insertCompositionText)$/;
+
+const depoisDeDigitar = (e) => {
+  const ta = campo();
+  // O `input` do canal do texto.js chega antes, de dentro do `input` do campo: não é este.
+  if (!ta || e.target !== ta) return;
+  const v = visto;
+  visto = null;
+  if (!v || aplicando || v.ta !== ta || !DIGITACAO.test(e.inputType)) return;
+  const fim = ta.selectionStart;
+  if (fim !== ta.selectionEnd || ta.value[fim - 1] !== '\n' || quebras(ta.value) !== v.n + 1) return;
+  const valor = ta.value;
+  const continuar = () => {
+    if (!vivo || campo() !== ta || ta.readOnly || ta.value !== valor || ta.selectionStart !== fim) return;
+    // Só com a composição encerrada se mexe no texto.
+    if (compondo) {
+      document.addEventListener('compositionend', () => setTimeout(continuar, 0), { once: true });
+      return;
+    }
+    const p = fim - 1; // a quebra
+    const sem = valor.slice(0, p) + valor.slice(fim);
+    const antes = sem.slice(0, p);
+    if (!ITEM.test(antes.slice(antes.lastIndexOf('\n') + 1))) return;
+    const m = enterMarkdown(sem, p, p);
+    // A troca é sobre o texto sem a quebra; no campo ela está lá, um a mais depois de `p`.
+    if (!m || m.ini > p || m.fim < p) return;
+    trocar(ta, valor, { ini: m.ini, fim: m.fim + 1, novo: m.novo });
+    ta.setSelectionRange(m.sini, m.sfim);
+  };
+  setTimeout(continuar, 0);
+};
+
 // Enter em lista, tarefa ou citação. Durante a composição do teclado, não se mexe.
 const antesDeDigitar = (e) => {
+  visto = !aplicando && e.target === campo() ? { ta: e.target, n: quebras(e.target.value) } : null;
   // O refazer do teclado segue a mesma regra do botão.
   if (e.inputType === 'historyRedo' && e.target === campo() && !podeRefazer(e.target)) {
     e.preventDefault();
@@ -484,6 +526,7 @@ const ouvintes = [
   ['compositionend', aoCompor],
   ['beforeinput', antesDeDigitar],
   ['input', aoMudar],
+  ['input', depoisDeDigitar],
 ];
 ouvintes.forEach(([nome, f]) => document.addEventListener(nome, f, true));
 if (visivel) visivel.addEventListener('resize', medirTeclado);
