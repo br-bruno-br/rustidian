@@ -181,6 +181,7 @@ A mesma nota (um roteiro de viagem) em cada paleta. Troca em **Configurações �
 
 - **Interface em português do Brasil** e **corretor ortográfico pt-BR** (dicionário baixado pelo botão "Baixar dicionário pt-BR" e conferido por sha256).
 - **Vários cursores**: Alt+clique acrescenta um cursor, Ctrl+D seleciona a próxima ocorrência, Ctrl+Alt+↑/↓ sobe ou desce um cursor; o que se digita vale em todos, e um Ctrl+Z desfaz tudo junto.
+- **Menu `/`, botão direito e paleta** inserem os mesmos blocos: títulos, listas, tarefa, tabela, callout, código, equação, Mermaid, imagem, nota incorporada e sumário clicável. A **barra de seleção** formata o texto, com sublinhado e destaque colorido.
 - **Propriedades** editadas no painel sem reescrever o cabeçalho: comentários, ordem e fim de linha ficam como estavam. Um `[[link]]` numa propriedade é clicável.
 - **Renomear com segurança**: links dentro de código não são tocados, notas com o mesmo nome em pastas diferentes são desambiguadas, e com "Atualizar links" desligado o app pergunta antes.
 - **Menções sem link**: o painel de backlinks lista as notas que citam o título da nota aberta, e o botão **Link** transforma a menção em `[[link]]`.
@@ -256,7 +257,7 @@ flowchart LR
 ```
 
 - **Sync de ponta a ponta**: `nota-cripto` cifra no aparelho; o servidor (`nota-servidor`) guarda só conteúdo cifrado. Cada aparelho tem a cópia completa e funciona sem rede. Se a nota mudou nos dois lados, as duas versões ficam.
-- **Android** (fase inicial, em Dioxus): lista, busca, editor com salvamento automático, leitura formatada, lixeira e sync com o mesmo motor do desktop. A frase secreta nunca vai para arquivo.
+- **Android** (fase inicial, em Dioxus): lista, busca, editor com salvamento automático e barra de formatação acima do teclado, imagens da galeria, leitura formatada, lixeira e sync com o mesmo motor do desktop. A frase secreta nunca vai para arquivo.
 - **`nota`, o Rustidian sem tela**, para servidor e para agentes de IA:
 
 ```sh

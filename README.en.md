@@ -183,6 +183,7 @@ The same note (a travel plan) in each palette. Switch in **Settings → Appearan
 
 - **Brazilian Portuguese interface** and **pt-BR spell checker** (dictionary downloaded on request and checked by sha256).
 - **Multiple cursors**: Alt+click adds a cursor, Ctrl+D selects the next occurrence, Ctrl+Alt+Up/Down adds one above or below; typing applies to all of them, and one Ctrl+Z undoes it all.
+- **`/` menu, right-click and palette** insert the same blocks: headings, lists, task, table, callout, code, equation, Mermaid, image, embedded note and a clickable table of contents. The **selection toolbar** formats text, including underline and coloured highlight.
 - **Properties** edited in the panel without rewriting the header: comments, order and line endings stay as they were. A `[[link]]` in a property is clickable.
 - **Safe renaming**: links inside code are left alone, notes with the same name in different folders are disambiguated, and with "Update links" off the app asks first.
 - **Unlinked mentions**: the backlinks panel lists notes that mention the open note's title, and **Link** turns the mention into a `[[link]]`.
@@ -258,7 +259,7 @@ flowchart LR
 ```
 
 - **End-to-end sync**: `nota-cripto` encrypts on the device; the server (`nota-servidor`) stores only ciphertext. Every device keeps a full copy and works offline. If a note changed on both sides, both versions are kept.
-- **Android** (early stage, Dioxus): list, search, autosaving editor, formatted reading, trash, and sync with the same engine as the desktop. The passphrase never goes to a file.
+- **Android** (early stage, Dioxus): list, search, autosaving editor with a formatting bar above the keyboard, gallery images, formatted reading, trash, and sync with the same engine as the desktop. The passphrase never goes to a file.
 - **`nota`, Rustidian without a screen**, for servers and AI agents:
 
 ```sh
