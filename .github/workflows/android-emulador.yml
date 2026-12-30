@@ -91,7 +91,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        grupo: [basico, grandes, ciclo, blocos]
+        grupo: [basico, grandes, ciclo, blocos, png]
     env:
       IMAGEM: 'system-images;android-34;google_apis;x86_64'
     steps:

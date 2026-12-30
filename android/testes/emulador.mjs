@@ -2,6 +2,7 @@
 //
 //   node --experimental-websocket testes/emulador.mjs <basico|grandes|ciclo|blocos> <pasta de saída>
 //
+//   (o grupo `png` é diagnóstico da leitura da foto: alterna com e sem as leituras do roteiro)
 // Toques e teclas saem do `adb shell input`. O devtools da WebView só LÊ a tela (para saber onde
 // tocar e o que está escrito). O resultado é conferido no arquivo da nota, dentro do aparelho.
 // Notas e imagens são inventadas; nada de servidor nem de token.
@@ -258,13 +259,15 @@ async function digitarESair(nome, texto, esperado) {
 }
 
 // Anota na página o arquivo escolhido e todo aviso que aparecer (o aviso solto some sozinho).
-const observar = () => js(`(() => { window.__registro = [];
+const observar = (ler_tambem = true) => js(`(() => { window.__registro = []; window.__extra = ${ler_tambem}; window.__arquivo = null;
   if (window.__olho) return 1; window.__olho = true;
   const anotar = (t) => window.__registro.includes(t) || window.__registro.push(t);
   const erro = (e) => (e ? e.name + ': ' + e.message : 'sem erro');
   // Diagnóstico da leitura da imagem (só leitura): cada caminho que a WebView tem até os bytes.
   document.addEventListener('change', (e) => { const f = e.target.files?.[0]; if (!f) return;
     anotar('escolhido ' + f.type + ' ' + f.size + ' data ' + f.lastModified);
+    window.__arquivo = f;
+    if (!window.__extra) return;
     f.arrayBuffer().then((b) => anotar('arrayBuffer leu ' + b.byteLength), (x) => anotar('arrayBuffer falhou ' + erro(x)));
     fetch(URL.createObjectURL(f)).then((r) => r.blob()).then((b) => anotar('blob url leu ' + b.size), (x) => anotar('blob url falhou ' + erro(x)));
   }, true);
@@ -600,10 +603,10 @@ const grupos = {
       await dorme(500);
       foto('painel-colunas');
       await tocar(itemPainel('novo-colunas2'), 900);
-      await arquivoFica(nota, `abc\n${moldura('', '')}`);
+      await arquivoFica(nota, `abc\n\n${moldura('', '')}`);
       await focarCampo();
       digitar('um');
-      await arquivoFica(nota, `abc\n${moldura('um', '')}`);
+      await arquivoFica(nota, `abc\n\n${moldura('um', '')}`);
       foto('colunas-inseridas');
       await tocar(q('.topo button.alterna'), 2000);
       await ate('as duas colunas na Leitura', () => js(`document.querySelectorAll('.leitura .colunas-corpo > .callout').length === 2`));
@@ -622,6 +625,11 @@ const grupos = {
       await tocar(botaoBarra('comentar'), 1500);
       await ate('o diálogo do comentário', () => js(`!!${q('.dialogo input[aria-label="Comentário"]')}`));
       exigir((await js(`${q('.dialogo input[aria-label="Seu nome nos comentários"]')}.value`)) === '', 'o nome não nasceu vazio');
+      // Recusa (comentário vazio): o diálogo continua aberto e diz o motivo.
+      await tocar(comTexto('.dialogo button', 'Comentar'), 900);
+      await ate('o motivo no diálogo', () => js(`(${q('.recusa-dialogo')}?.textContent ?? '').includes('vazio')`));
+      exigir(ler(nota) === 'deve durar duas', 'a recusa mudou o arquivo');
+      foto('dialogo-recusa');
       await tocar(q('.dialogo input[aria-label="Comentário"]'), 1200);
       digitar('confirmar o prazo');
       await tocar(q('.dialogo input[aria-label="Seu nome nos comentários"]'), 1200);
@@ -682,25 +690,141 @@ const grupos = {
       await arquivoFica('Blocos.md', linkado.replace('- [ ] ação', '- [x] ação'));
       foto('tarefa-na-coluna');
     });
-    // O cartão usa o caminho de abertura dos links de hoje (`am start` de dentro do app). O caso
-    // confere que o toque chega lá e compara com um link comum; o que o Android fez vai escrito.
-    await caso('tocar no cartão faz o mesmo que tocar num link comum', async () => {
-      const recusas = () => Number(sh(`logcat -d -s ActivityTaskManager:W | grep -c 'Permission Denial: package=com.android.shell' || true`).trim());
-      const tocarEVer = async (seletor) => {
+    // A prova da abertura: quem foi chamado, com qual endereço, por qual processo, e a volta.
+    await caso('cartão e link comum: outra atividade recebe o endereço e a volta mantém a nota', async () => {
+      const uid = sh(`dumpsys package ${PACOTE} | grep -m1 userId=`).match(/userId=(\d+)/)[1];
+      const inicios = () => sh(`logcat -d -s ActivityTaskManager:I | grep 'START u0' | grep 'act=android.intent.action.VIEW' || true`).split('\n').filter(Boolean);
+      const obs = [];
+      for (const [rotulo, seletor, url] of [
+        ['cartão', '.leitura .cartao-link', 'https://docs.google.com/spreadsheets/d/exemplo'],
+        ['link comum', '.leitura .link-web', 'https://exemplo.com/'],
+      ]) {
+        sh('am force-stop com.android.chrome');
         await abrirBlocos();
-        const antes = recusas();
-        await tocar(q(seletor), 4000);
+        const pid = sh(`pidof ${PACOTE}`).trim();
+        const antes = inicios().length;
+        await tocar(q(seletor), 6000);
+        const novos = inicios().slice(antes);
+        const meu = novos.find((l) => l.includes(`from uid ${uid} `));
+        const host = url.match(/^https:\/\/[^/]+\//)[0];
+        exigir(meu && meu.includes(`dat=${host}`), `${rotulo}: sem START pedido pelo app (uid ${uid}) para ${host}: ${JSON.stringify(novos)}`);
         const frente = naFrente();
-        foto('depois-do-toque');
-        if (!frente.includes(PACOTE)) return 'abriu outro app';
-        if (recusas() > antes) return 'o Android recusou o `am start` do app (Permission Denial)';
-        throw new Error(`${seletor}: o toque não chegou a abrir nada: ${frente}`);
-      };
-      const cartao = await tocarEVer('.leitura .cartao-link');
-      const comum = await tocarEVer('.leitura .link-web');
-      await reiniciar();
-      exigir(cartao === comum, `cartão: ${cartao}; link comum: ${comum}`);
-      return `cartão e link comum: ${cartao}`;
+        foto(`aberto-${rotulo === 'cartão' ? 'cartao' : 'link'}`);
+        exigir(!frente.includes(PACOTE), `${rotulo}: o app continuou na frente: ${frente}`);
+        const recebido = sh(`dumpsys activity activities | grep -F 'dat=https://' || true`).trim();
+        exigir(recebido.includes(`dat=${url} `) || recebido.includes(`dat=${url}}`), `${rotulo}: a atividade aberta não mostra ${url}: ${recebido.slice(0, 900)}`);
+        dizer(`${rotulo}: ${meu.trim()}`);
+        dizer(`${rotulo}: na frente ${frente}`);
+        dizer(`${rotulo}: ${recebido}`);
+        let voltas = 0;
+        while (!naFrente().includes(PACOTE) && voltas < 4) {
+          tecla(VOLTAR);
+          voltas++;
+          await dorme(2000);
+        }
+        exigir(naFrente().includes(PACOTE), `${rotulo}: ${voltas} toques em Voltar não trouxeram o app: ${naFrente()}`);
+        exigir(sh(`pidof ${PACOTE}`).trim() === pid, `${rotulo}: o app reiniciou`);
+        await ate('a mesma nota na Leitura', () => js(`!!${q('.leitura .cartao-link')}`));
+        exigir(ler('Blocos.md') === linkado, `${rotulo}: a nota mudou`);
+        exigir(!(await js(`${q('.aviso')}?.textContent ?? ''`)).includes('navegador'), `${rotulo}: a tela avisou que não abriu`);
+        foto(`de-volta-${rotulo === 'cartão' ? 'cartao' : 'link'}`);
+        obs.push(`${rotulo}: ${url} em ${frente.match(/u0 ([^ }]+)/)?.[1]}, ${voltas} Voltar`);
+      }
+      return obs.join('; ');
+    });
+    await caso('sem navegador: o endereço aparece na tela e o app continua', async () => {
+      sh('am force-stop com.android.chrome');
+      await abrirBlocos();
+      const pid = sh(`pidof ${PACOTE}`).trim();
+      sh('pm disable-user --user 0 com.android.chrome');
+      try {
+        await tocar(q('.leitura .cartao-link'), 4000);
+        exigir(sh(`pidof ${PACOTE} || true`).trim() === pid, 'o app morreu');
+        const frente = naFrente();
+        if (!frente.includes(PACOTE)) return `outro app atende http sem o Chrome: ${frente}`;
+        const aviso = await js(`${q('.aviso span')}?.textContent ?? ''`);
+        foto('sem-navegador');
+        exigir(aviso.includes('Não consegui abrir o navegador') && aviso.includes('docs.google.com'), `aviso: ${JSON.stringify(aviso)}`);
+        return aviso;
+      } finally {
+        sh('pm enable com.android.chrome');
+      }
+    });
+    await caso('tema escuro: colunas, cartão, comentário e diálogo', async () => {
+      sh('cmd uimode night yes');
+      await dorme(3500);
+      try {
+        await abrirBlocos();
+        exigir(await js(`matchMedia('(prefers-color-scheme: dark)').matches`), 'a WebView não ficou escura');
+        const fundo = await js(`getComputedStyle(document.body).backgroundColor`);
+        foto('escuro-cartao-e-colunas');
+        const comentada = '# Garantia\n\ndeve durar ==duas semanas==%%Bruno 2026-12-29: confirmar o prazo%% no máximo.\n\nprazo';
+        writeFileSync(`${SAIDA}/garantia.md`, comentada);
+        colocar(`${SAIDA}/garantia.md`, `${COFRE}/Garantia.md`);
+        await reiniciar();
+        await abrirNota('Garantia');
+        await tocar(q('.topo button.alterna'), 2000);
+        await tocar(q('.leitura .num-comentario'), 1500);
+        await ate('o cartão do comentário', () => js(`!${q('.leitura .cartao-comentario')}.hidden`));
+        foto('escuro-comentario');
+        await tocar(q('.topo button.alterna'), 1500);
+        await focarCampo();
+        sh('input keycombination 113 123');
+        for (let i = 0; i < 5; i++) sh('input keycombination 59 21');
+        await ate('a seleção', () => js(`(() => { const c = ${q('textarea.editor')}; return c.value.slice(c.selectionStart, c.selectionEnd) === 'prazo'; })()`));
+        await tocar(botaoBarra('marcas'), 900);
+        await tocar(botaoBarra('comentar'), 1500);
+        await ate('o diálogo', () => js(`!!${q('.dialogo input[aria-label="Comentário"]')}`));
+        await tocar(comTexto('.dialogo button', 'Comentar'), 900);
+        await ate('o motivo no diálogo', () => js(`!!${q('.recusa-dialogo')}`));
+        foto('escuro-dialogo-recusa');
+        await tocar(comTexto('.dialogo button', 'Cancelar'), 1200);
+        exigir(ler('Garantia.md') === comentada, 'a nota mudou');
+        return `fundo ${fundo}`;
+      } finally {
+        sh('cmd uimode night no');
+      }
+    });
+  },
+
+  // Diagnóstico (uma rodada): o `NotReadableError` é do app ou das leituras que o roteiro faz
+  // ao mesmo tempo? Alterna sem e com elas; na falha, tenta ler o mesmo arquivo depois.
+  async png() {
+    await caso('PNG: oito escolhas, alternando sem e com as leituras do roteiro', async () => {
+      const local = `${process.env.FOTOS}/a.png`;
+      const linhas = [];
+      for (let vez = 0; vez < 8; vez++) {
+        const extra = vez % 2 === 1;
+        sh('rm -f /sdcard/Pictures/a.png /sdcard/Pictures/b.jpg');
+        adb('push', local, '/sdcard/Pictures/a.png');
+        sh('content call --uri content://media/ --method scan_volume --arg external_primary >/dev/null 2>&1 || true');
+        await dorme(3000);
+        const nota = await novaNota();
+        await focarCampo();
+        digitar('foto');
+        await arquivoFica(nota, 'foto');
+        const anexos = () => sh(`ls '${COFRE}'`).split('\n').filter((n) => n.endsWith('.png'));
+        const antes = new Set(anexos());
+        await observar(extra);
+        await tocar(botaoBarra('imagem'), 2500);
+        await escolherNoSistema('a.png');
+        const fim = await ate('a imagem ou o aviso', async () => {
+          if (anexos().some((n) => !antes.has(n))) return 'entrou';
+          return (await registro()).some((l) => l.startsWith('aviso Não consegui')) ? 'recusada' : null;
+        }, 60000).catch((e) => e.message);
+        await dorme(1500);
+        let depois = '';
+        if (fim !== 'entrou') {
+          depois = await cdp('Runtime.evaluate', { awaitPromise: true, returnByValue: true, expression:
+            `(async () => { await new Promise((ok) => setTimeout(ok, 3000));
+              try { return 'releitura depois: ' + (await window.__arquivo.arrayBuffer()).byteLength + ' bytes'; }
+              catch (e) { return 'releitura depois falhou: ' + e.name; } })()` }).then((r) => r.result.value, (e) => e.message);
+        }
+        const linha = `vez ${vez + 1} ${extra ? 'COM' : 'sem'} leituras do roteiro: ${fim}; ${(await registro()).join(' / ')}${depois ? '; ' + depois : ''}`;
+        dizer(linha);
+        linhas.push(linha);
+      }
+      return linhas.join(' || ');
     });
   },
 
