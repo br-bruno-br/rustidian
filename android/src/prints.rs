@@ -652,8 +652,8 @@ fn gravar_html_das_telas() {
             "data-faixa=\"principal\" hidden",
         );
     let mais = nota.replacen(
-        "aria-label=\"Inserir bloco\" hidden",
-        "aria-label=\"Inserir bloco\" data-era",
+        "aria-label=\"Inserir\" hidden",
+        "aria-label=\"Inserir\" data-era",
         1,
     );
     let comentarios = leitura(servicos.clone(), "Projetos/Garantia.md").replacen(
