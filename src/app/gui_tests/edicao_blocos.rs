@@ -472,3 +472,163 @@ fn prints_readme_edicao_completa() {
         );
     }
 }
+
+/// Títulos que o sumário escreve de um jeito e a Leitura mostra de outro.
+const SECOES: [&str; 9] = [
+    "# C",
+    "# C#",
+    "## Passo 1",
+    "## Passo: 1",
+    "## Ver [apelido](http://x.y)",
+    "## A <span style=\"color:red\">B</span>",
+    "## Ver [[Alpha|outro]]",
+    "## ==marca==",
+    "## Último",
+];
+
+/// Uma seção por título, cada uma mais alta que a janela e com a sua marca `alvo N`.
+fn nota_longa() -> String {
+    use std::fmt::Write;
+    let filler = "linha\n\n".repeat(40);
+    let mut note = String::new();
+    for (index, title) in SECOES.iter().enumerate() {
+        write!(note, "{title}\n\nalvo {index}\n\n{filler}").unwrap();
+    }
+    note
+}
+
+impl Session {
+    /// As marcas `alvo N` que estão dentro da janela.
+    fn alvos_na_tela(&self) -> Vec<usize> {
+        (0..SECOES.len())
+            .filter(|index| {
+                self.harness
+                    .query_by_label(&format!("alvo {index}"))
+                    .is_some_and(|node| (0.0..800.0).contains(&node.rect().top()))
+            })
+            .collect()
+    }
+}
+
+#[test]
+fn leitura_vai_ao_titulo_que_o_link_aponta() {
+    let note = nota_longa();
+    let headings = rustidian::structure::outline(&note);
+    let list = rustidian::editor::table_of_contents(&note).expect("sumário");
+    let mut links: Vec<String> = list
+        .lines()
+        .map(|line| {
+            let start = line.find("[[").expect("link") + 2;
+            line[start..line.len() - 2]
+                .split('|')
+                .next()
+                .unwrap_or_default()
+                .to_owned()
+        })
+        .collect();
+    links.extend(["#C".to_owned(), "#Passo 1".to_owned(), "#Último".to_owned()]);
+    let mut session = Session::open_with(&[("Longa.md", note.as_bytes())]);
+    session.open_note("Longa");
+    session.command("Reading view");
+    session.settle();
+    let mut wrong = Vec::new();
+    // De trás para a frente e de novo: cada salto parte de outro lugar.
+    for link in links.iter().rev().chain(&links) {
+        let wanted = rustidian::structure::find_heading(&note, &headings, &link[1..])
+            .unwrap_or_else(|| panic!("o modo ao vivo não acha {link}"));
+        session.app_mut().jump_to_link_fragment(link);
+        for _ in 0..3 {
+            session.settle();
+        }
+        let shown = session.alvos_na_tela();
+        if shown != [wanted] {
+            wrong.push(format!("{link}: queria {wanted}, mostrou {shown:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[test]
+fn leitura_mostra_o_link_para_a_propria_nota_sem_o_jogo_da_velha() {
+    let mut session = Session::open_with(&[("Menu.md", b"# Alvo\n\n- [[#Alvo]]\n")]);
+    session.open_note("Menu");
+    session.command("Reading view");
+    session.settle();
+    assert!(!session.has_label("#Alvo"));
+}
+
+#[test]
+fn bloco_em_cerca_aberta_avisa_e_nao_escreve() {
+    let note = "# Menu\n\n```\ncódigo";
+    for comando in [
+        "Inserir: Linha divisória",
+        "Inserir: Imagem",
+        "Inserir: Sumário",
+    ] {
+        let mut session = Session::menu_note(note, "Source editing");
+        session.command(comando);
+        assert_eq!(session.active_text(), note, "{comando}");
+        assert!(session.app().image_request.is_none(), "{comando}");
+        assert!(
+            session.has_label("não foi fechado"),
+            "{comando}: {:?}",
+            session.app().error
+        );
+    }
+}
+
+#[test]
+fn sublinhar_so_um_espaco_pela_paleta_nao_derruba_nem_avisa() {
+    for mode in MODES {
+        let mut session = Session::menu_note("um dois", mode);
+        session.select_chars(0, 2, 1);
+        session.command("Formatar: Sublinhado");
+        assert_eq!(session.active_text(), "um dois", "{mode}");
+        assert_eq!(session.app().error, None, "{mode}");
+    }
+}
+
+#[test]
+fn imagem_nao_entra_depois_de_trocar_ou_fechar_a_aba() {
+    let fora = tempfile::tempdir().expect("pasta de fora do cofre");
+    let foto = fora.path().join("foto.png");
+    std::fs::write(&foto, PNG).expect("imagem");
+    for fechar in [false, true] {
+        let mut session = Session::menu_note(BASE, "Source editing");
+        session.command("Inserir: Imagem");
+        assert!(session.app().image_request.is_some(), "{fechar}");
+        if fechar {
+            let active = session.app().active;
+            session.app_mut().close_tab(active);
+        } else {
+            let other = session.path("Home.md");
+            session.app_mut().open_note_at(&other, true);
+        }
+        session.settle();
+        session.app_mut().finish_image_pick(Ok(Some(foto.clone())));
+        session.settle();
+        assert!(
+            session
+                .app()
+                .error
+                .as_deref()
+                .is_some_and(|error| error.contains("Nada foi inserido")),
+            "{fechar}: {:?}",
+            session.app().error
+        );
+        assert!(!session.path("foto.png").exists(), "{fechar}: nada copiado");
+        assert!(
+            session
+                .app()
+                .tabs
+                .iter()
+                .all(|tab| !tab.document.text.contains("![[")),
+            "{fechar}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(session.path("Menu.md")).expect("nota"),
+            BASE,
+            "{fechar}"
+        );
+    }
+}

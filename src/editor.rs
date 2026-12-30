@@ -4634,7 +4634,7 @@ mod regua {
     use std::fmt::Write;
 
     /// FNV-1a de 64 bits: não muda com a versão nem com a máquina, ao contrário do `DefaultHasher`.
-    struct Fnv(u64);
+    pub(super) struct Fnv(pub(super) u64);
 
     impl Write for Fnv {
         fn write_str(&mut self, text: &str) -> std::fmt::Result {
@@ -4645,7 +4645,7 @@ mod regua {
         }
     }
 
-    fn somar(fnv: &mut Fnv, text: &str) {
+    pub(super) fn somar(fnv: &mut Fnv, text: &str) {
         // Sem `..`: um campo novo tem de entrar no resumo.
         let Markdown {
             spans,
@@ -5171,5 +5171,287 @@ mod edicao_completa_tests {
         let (mut text, selection) = marked("¦<u>a</u> e <u>b</u>¦");
         clear_inline_formatting(&mut text, selection);
         assert_eq!(text, "a e b");
+    }
+
+    #[test]
+    fn sublinhar_trecho_so_de_espaco_nao_derruba() {
+        for source in [
+            "um¦ ¦dois",
+            "-¦  ¦",
+            "¦-  ¦",
+            "> [!note]¦ ¦",
+            "## ¦ ¦",
+            "a ¦   ¦ b",
+        ] {
+            let (mut text, selection) = marked(source);
+            let original = text.clone();
+            assert_eq!(toggle_underline(&mut text, selection), None, "{source:?}");
+            assert_eq!(text, original, "{source:?}");
+        }
+        // A primeira linha só entra com o espaço do fim: fica como estava.
+        let (mut text, selection) = marked("um¦ \r\n\r\ndois¦");
+        toggle_underline(&mut text, selection).expect("sublinha a segunda linha");
+        assert_eq!(text, "um \r\n\r\n<u>dois</u>");
+    }
+
+    #[test]
+    fn nenhuma_ferramenta_derruba_com_a_selecao_em_qualquer_lugar() {
+        let notes = [
+            "um dois \n três",
+            "-  \n- [ ] \n1. \n> \n",
+            "> [!note] \n> a \n>  b",
+            "## \n#  t # \n  \n",
+            "| a |  |\n|---|--|\n|  | ç |\n",
+            "```\n  \n```\n  `x`  \n",
+            "---\n a: 1\n---\n \n",
+            "[ref]: u \n<br> \n$$\n \n$$\n",
+            "==a== <u> </u> <mark> </mark> **  ** 🎉 ",
+            "a\r\n \r\n\r\nb ",
+        ];
+        let kinds = [
+            BlockKind::Paragraph,
+            BlockKind::Heading(1),
+            BlockKind::Heading(4),
+            BlockKind::Bullet,
+            BlockKind::Numbered,
+            BlockKind::Task,
+            BlockKind::Quote,
+            BlockKind::CodeBlock,
+        ];
+        for note in notes {
+            let end = note.chars().count();
+            for from in 0..=end {
+                for to in from..=end {
+                    // A mensagem do pânico não diz onde: a linha abaixo diz.
+                    let _context = Context(note, from, to);
+                    toggle_underline(&mut note.to_owned(), from..to);
+                    clear_inline_formatting(&mut note.to_owned(), from..to);
+                    external_link(&mut note.to_owned(), from..to);
+                    wrap(&mut note.to_owned(), from..to, "**", "**");
+                    crate::highlight::toggle_native(
+                        &mut note.to_owned(),
+                        from..to,
+                        crate::highlight::NativeColor::Yellow,
+                    );
+                    for item in SlashItem::ALL {
+                        insert_block(&mut note.to_owned(), from..to, item);
+                    }
+                    for kind in kinds {
+                        turn_into(&mut note.to_owned(), from..to, kind);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Diz qual nota e qual seleção estavam em uso quando um teste entra em pânico.
+    struct Context<'a>(&'a str, usize, usize);
+
+    impl Drop for Context<'_> {
+        fn drop(&mut self) {
+            if std::thread::panicking() {
+                eprintln!("nota {:?}, seleção {}..{}", self.0, self.1, self.2);
+            }
+        }
+    }
+
+    #[test]
+    fn bloco_novo_vai_depois_da_citacao_do_callout_e_da_lista_com_codigo() {
+        assert_eq!(
+            insert("> [!note] T\n> a¦\n> b", SlashItem::Rule),
+            "> [!note] T\n> a\n> b\n\n---\n¦"
+        );
+        assert_eq!(
+            insert("> um¦\n> dois\n\nfim", SlashItem::NoteEmbed),
+            "> um\n> dois\n\n![[¦]]\n\nfim"
+        );
+        assert_eq!(
+            insert("> ```\n> co¦de\n> ```", SlashItem::Equation),
+            "> ```\n> code\n> ```\n\n$$\n¦\n$$"
+        );
+        assert_eq!(
+            insert("> a\n> > b¦\n> c\n\nfim", SlashItem::NoteEmbed),
+            "> a\n> > b\n> c\n\n![[¦]]\n\nfim"
+        );
+        assert_eq!(
+            insert(
+                "- item\n\n  ```\n  co¦de\n  ```\n\n  mais\n- outro",
+                SlashItem::NoteEmbed
+            ),
+            "- item\n\n  ```\n  code\n  ```\n\n  mais\n- outro\n\n![[¦]]"
+        );
+        // Uma lista sem código continua aceitando o bloco no meio.
+        assert_eq!(
+            insert("- um¦\n- dois", SlashItem::NoteEmbed),
+            "- um\n\n![[¦]]\n\n- dois"
+        );
+    }
+
+    #[test]
+    fn cerca_sem_fechamento_recusa_o_bloco() {
+        for source in ["```\nco¦de", "```\nco¦de\n\nfim", "a\n\n~~~\n¦"] {
+            let (mut text, selection) = marked(source);
+            let original = text.clone();
+            assert_eq!(
+                insert_block(&mut text, selection, SlashItem::Rule),
+                None,
+                "{source:?}"
+            );
+            assert_eq!(text, original, "{source:?}");
+        }
+        // Antes da cerca aberta continua podendo.
+        assert_eq!(
+            insert("antes¦\n\n```\nx", SlashItem::NoteEmbed),
+            "antes\n\n![[¦]]\n\n```\nx"
+        );
+    }
+
+    #[test]
+    fn sublinhar_pula_as_linhas_que_sao_marca() {
+        let all = |note: &str| {
+            let mut text = note.to_owned();
+            toggle_underline(&mut text, 0..note.chars().count()).expect("sublinha");
+            text
+        };
+        assert_eq!(
+            all("| a | b c |\n| - | :-: |\n| d\\|e |  |"),
+            "| <u>a</u> | <u>b c</u> |\n| - | :-: |\n| <u>d\\|e</u> |  |"
+        );
+        assert_eq!(
+            all("> | q | r |\n> |---|---|"),
+            "> | <u>q</u> | <u>r</u> |\n> |---|---|"
+        );
+        assert_eq!(
+            all("x\n\n---\n\n* * *\n___\n\ny"),
+            "<u>x</u>\n\n---\n\n* * *\n___\n\n<u>y</u>"
+        );
+        assert_eq!(
+            all("Um\n---\n\nDois\n==="),
+            "<u>Um</u>\n---\n\n<u>Dois</u>\n==="
+        );
+        assert_eq!(
+            all("a\n$$\nx + y\n$$\nb"),
+            "<u>a</u>\n$$\nx + y\n$$\n<u>b</u>"
+        );
+        assert_eq!(
+            all("[ref]: http://x.y\n[^1]: nota\n\n<div>\nx\n</div>\n\n<br>\n\nfim ^id"),
+            "[ref]: http://x.y\n[^1]: <u>nota</u>\n\n<div>\nx\n</div>\n\n<br>\n\n<u>fim</u> ^id"
+        );
+        assert_eq!(
+            all("> > fundo\n- > citado\n## T ##"),
+            "> > <u>fundo</u>\n- > <u>citado</u>\n## <u>T</u> ##"
+        );
+        assert_eq!(all("---\na: 1\n---\ncorpo"), "---\na: 1\n---\n<u>corpo</u>");
+        // Dentro de uma célula, só o selecionado.
+        let (mut text, selection) = marked("| um ¦dois¦ três |\n|---|");
+        toggle_underline(&mut text, selection).expect("sublinha");
+        assert_eq!(text, "| um <u>dois</u> três |\n|---|");
+    }
+
+    #[test]
+    fn marca_cruzada_com_sublinhado_continua_destacada() {
+        let background = |text: &str| {
+            let at = text.find('a').unwrap();
+            Markdown::parse(text)
+                .spans
+                .iter()
+                .find(|span| span.range.contains(&at))
+                .and_then(|span| span.style.html.background)
+        };
+        let plain = background("<mark>a b</mark>");
+        assert!(plain.is_some());
+        assert_eq!(background("<mark>a <u>b</mark> c</u>"), plain);
+        assert_eq!(background("x <u><mark>a</u> b</mark>"), plain);
+    }
+
+    #[test]
+    fn o_sumario_mostra_so_o_texto_do_titulo() {
+        let note = "## Ver [apelido](http://x.y)\n## A <span style=\"color:red\">B</span>\n\
+                    ## Ver [[Nota|outro]]\n## Passo: 1\n";
+        assert_eq!(
+            table_of_contents(note).unwrap(),
+            "- [[#Ver apelido (http //x.y)|Ver apelido]]\n\
+             - [[#A <span style=\"color red\">B</span>|A B]]\n\
+             - [[#Ver Nota outro|Ver outro]]\n\
+             - [[#Passo 1]]"
+        );
+        // No modo ao vivo, o `#` de um link para a própria nota fica escondido.
+        let visible = |text: &str| -> String {
+            Markdown::parse(text)
+                .spans
+                .iter()
+                .filter(|span| !span.style.hidden)
+                .map(|span| &text[span.range.clone()])
+                .collect()
+        };
+        assert_eq!(visible("[[#Texto]]"), "Texto");
+        assert_eq!(visible("[[#Texto|apelido]]"), "apelido");
+        assert_eq!(visible("[[#^bloco]]"), "#^bloco");
+        assert_eq!(visible("[[Nota#Texto]]"), "Nota#Texto");
+    }
+
+    #[test]
+    fn titulos_repetidos_levam_o_pai_no_link() {
+        let note = "# A\n## Exemplo\n# B\n## Exemplo\n";
+        assert_eq!(
+            table_of_contents(note).unwrap(),
+            "- [[#A]]\n  - [[#Exemplo]]\n- [[#B]]\n  - [[#B#Exemplo|Exemplo]]"
+        );
+        let second = note
+            .rfind("## Exemplo")
+            .map(|at| note[..at].chars().count());
+        assert_eq!(crate::structure::find_anchor(note, "B#Exemplo"), second);
+    }
+
+    #[test]
+    fn propriedades_com_erro_nao_viram_titulo() {
+        assert_eq!(
+            table_of_contents("---\ntitle: a: b\n---\n# A\n").unwrap(),
+            "- [[#A]]"
+        );
+        // Duas linhas divisórias com um título no meio não são propriedades.
+        assert_eq!(
+            table_of_contents("---\n\n# A\n\ntexto\n\n---\n").unwrap(),
+            "- [[#A]]"
+        );
+    }
+
+    #[test]
+    fn sumario_de_cinco_mil_titulos_nao_trava() {
+        use std::fmt::Write;
+        let mut note = String::new();
+        for i in 0..5000 {
+            write!(note, "## Título {i}\n\ntexto ç {i}\n\n").unwrap();
+        }
+        let started = std::time::Instant::now();
+        let list = table_of_contents(&note).unwrap();
+        let spent = started.elapsed();
+        eprintln!("sumário de 5000 títulos: {spent:?}");
+        assert_eq!(list.lines().count(), 5000);
+        assert!(spent < std::time::Duration::from_secs(2), "{spent:?}");
+    }
+
+    /// Família da régua com `<u>`, separada das 14 de `mod regua` para não mudar os valores delas.
+    #[test]
+    fn a_analise_do_sublinhado_nao_muda() {
+        let fragments = [
+            "um <u>dois</u> três\n",
+            "<u>**a**</u> **<u>b</u>** *<u>c</u>*\n",
+            "<mark>a <u>b</mark> c</u>\n",
+            "<u><mark>a</u> b</mark>\n",
+            "<u>sem fim\n\ndepois</u>\n",
+            "</u> só fecha <u></u>\n",
+            "- <u>item</u>\n> <u>citado</u>\n## <u>Título</u>\n",
+            "| <u>a</u> | b |\n|---|---|\n",
+            "`<u>código</u>` e [[<u>x</u>]] e ==<u>y</u>==\n",
+            "> [!note] <u>Aviso</u>\r\n> corpo\r\n",
+        ];
+        let mut fnv = crate::editor::regua::Fnv(0xcbf2_9ce4_8422_2325);
+        for fragment in fragments {
+            crate::editor::regua::somar(&mut fnv, fragment);
+            crate::editor::regua::somar(&mut fnv, &fragment.repeat(2));
+        }
+        crate::editor::regua::somar(&mut fnv, &fragments.concat());
+        assert_eq!(fnv.0, 0, "valor obtido: {:#018x}", fnv.0);
     }
 }
