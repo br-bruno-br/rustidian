@@ -148,6 +148,11 @@ jobs:
           grep -E "allowBackup|fullBackupContent" "$RUNNER_TEMP/manifesto.txt"
           # A barra de formatação precisa que o teclado encolha a tela.
           grep -E "windowSoftInputMode" "$RUNNER_TEMP/manifesto.txt"
+          # Recriar a tela encerra o app: idioma (0x4), tema (0x200), densidade (0x1000) e
+          # tamanho da fonte (0x40000000) têm de estar no configChanges.
+          marcas="$(grep -m1 'android:configChanges' "$RUNNER_TEMP/manifesto.txt" | sed -E 's/.*=//; s/\(type 0x[0-9a-f]+\)//')"
+          echo "configChanges=$marcas"
+          (( (marcas & 0x40001204) == 0x40001204 ))
           # O token do aparelho não pode ir para backup.
           grep -Eq "android:allowBackup\(0x[0-9a-f]+\)=false" "$RUNNER_TEMP/manifesto.txt"
       - name: Assina com a chave do dono (só se os segredos existirem)
