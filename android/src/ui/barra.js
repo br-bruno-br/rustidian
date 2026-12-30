@@ -25,9 +25,11 @@ let painel = null;
 let vivo = true;
 // A última troca grande, que o desfazer do campo não alcança.
 let grande = null;
-// Depois dela, quantos desfazeres do campo ainda podem ser refeitos. Os de antes apontam para
-// um texto que não existe mais: refazê-los escreveria no lugar errado.
+// Quantos desfazeres do campo ainda podem ser refeitos. Depois de uma troca grande, os de antes
+// apontam para um texto que não existe mais: refazê-los escreveria no lugar errado.
 let refaziveis = 0;
+let contado = null; // o campo dessa conta
+let perdidos = false; // a troca grande deixou algo desfeito sem refazer
 const SEM_REFAZER = 'Não dá para refazer o que foi desfeito antes de uma mudança grande.';
 const avisados = new WeakSet(); // o aviso da troca grande sai uma vez por nota
 const tocados = new WeakSet();
@@ -154,6 +156,8 @@ function pedir(pedido, ta, espera) {
 }
 
 function trocarDireto(ta, ini, fim, novo) {
+  // Troca fora do desfazer do campo: o que estava desfeito não volta mais.
+  perdidos = perdidos || (contado === ta && refaziveis > 0);
   ta.setRangeText(novo, ini, fim, 'end');
   ta.dispatchEvent(new Event('input', { bubbles: true }));
 }
@@ -221,12 +225,21 @@ function voltarGrande(ta, refazer) {
 
 const podeRefazer = (ta) => !grande || grande.ta !== ta || refaziveis > 0;
 
-// Conta o que o desfazer do campo ainda pode refazer depois de uma troca grande.
+// Conta o que o desfazer do campo ainda pode refazer.
 const aoMudar = (e) => {
-  if (!grande || e.target !== grande.ta) return;
+  if (e.target !== campo()) return;
+  if (e.target !== contado) {
+    contado = e.target;
+    refaziveis = 0;
+    perdidos = false;
+  }
   if (e.inputType === 'historyUndo') refaziveis++;
   else if (e.inputType === 'historyRedo') refaziveis = Math.max(0, refaziveis - 1);
-  else refaziveis = 0;
+  else {
+    refaziveis = 0;
+    // Depois de o dono digitar não há o que refazer: o aviso já não cabe.
+    if (e.inputType) perdidos = false;
+  }
 };
 
 function aplicar(ta, antes, m) {
@@ -413,7 +426,7 @@ const aoClicar = (e) => {
       encerrarComposicao(ta);
       if (voltarGrande(ta, true)) break;
       if (podeRefazer(ta)) document.execCommand('redo');
-      else avisar(SEM_REFAZER);
+      else if (perdidos) avisar(SEM_REFAZER);
       break;
     case 'teclado':
       fecharPainel();
@@ -436,7 +449,7 @@ const antesDeDigitar = (e) => {
   // O refazer do teclado segue a mesma regra do botão.
   if (e.inputType === 'historyRedo' && e.target === campo() && !podeRefazer(e.target)) {
     e.preventDefault();
-    avisar(SEM_REFAZER);
+    if (perdidos) avisar(SEM_REFAZER);
     return;
   }
   if (aplicando || e.isComposing || !e.cancelable) return;
