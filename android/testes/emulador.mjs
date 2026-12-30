@@ -632,6 +632,7 @@ const grupos = {
       foto('dialogo-recusa');
       await tocar(q('.dialogo input[aria-label="Comentário"]'), 1200);
       digitar('confirmar o prazo');
+      await ate('o aviso some ao digitar', () => js(`!${q('.recusa-dialogo')}`));
       await tocar(q('.dialogo input[aria-label="Seu nome nos comentários"]'), 1200);
       digitar('Ana');
       await dorme(800);
@@ -881,9 +882,16 @@ const grupos = {
     await caso('matar o app depois do "Salvo"', async () => {
       const nota = await novaNota();
       await focarCampo();
+      // Anota o que o indicador mostra: o "Salvo" de antes da digitação não vale; só o que
+      // vem depois de "Salvando…".
+      await js(`(() => { window.__estados = []; window.__olhaEstado?.disconnect();
+        window.__olhaEstado = new MutationObserver(() => { const t = document.querySelector('.estado')?.textContent;
+          if (t && window.__estados.at(-1) !== t) window.__estados.push(t); });
+        window.__olhaEstado.observe(document.body, { childList: true, subtree: true, characterData: true }); return 1; })()`);
       digitar('guardado');
-      await ate('Salvando ou já salvo com o texto', async () => (await campo()) === 'guardado');
-      await ate('Salvo', async () => (await estado()) === 'Salvo');
+      await ate('o texto no campo', async () => (await campo()) === 'guardado');
+      await ate('"Salvando…" e depois "Salvo"', () => js(`(() => { const e = window.__estados; const i = e.indexOf('Salvando…');
+        return i >= 0 && e.indexOf('Salvo', i) > i; })()`));
       sh(`am force-stop ${PACOTE}`);
       const lido = ler(nota);
       await abrirApp();
