@@ -93,7 +93,7 @@ fn proximo(texto: &str, desde: usize, zonas: &[Range<usize>], abrindo: bool) -> 
     while let Some(p) = texto.get(i..)?.find("%%") {
         let p = i + p;
         let barras = texto[..p].bytes().rev().take_while(|c| *c == b'\\').count();
-        if !dentro(zonas, p) && !(abrindo && barras % 2 == 1) {
+        if !(dentro(zonas, p) || abrindo && barras % 2 == 1) {
             return Some(p);
         }
         i = p + 1;

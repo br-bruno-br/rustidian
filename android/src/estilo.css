@@ -345,6 +345,8 @@ button:active { background: var(--pressionado); }
 .fundo {
   position: fixed;
   inset: 0;
+  /* Onde o teclado cobre a tela em vez de encolhê-la, o diálogo fica acima dele. */
+  bottom: var(--sob-teclado, 0px);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -353,6 +355,8 @@ button:active { background: var(--pressionado); }
   z-index: 10;
 }
 .dialogo {
+  max-height: 100%;
+  overflow-y: auto;
   width: 100%;
   max-width: 420px;
   padding: 20px;
