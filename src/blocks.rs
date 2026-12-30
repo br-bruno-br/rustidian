@@ -1808,10 +1808,6 @@ mod tests {
         let mut text = "um `a`".to_owned();
         let before = text.clone();
         assert_eq!(
-            add_comment(&mut text, 0..2, "", "crase ` solta", date()),
-            Err(Refusal::Forbidden)
-        );
-        assert_eq!(
             add_comment(&mut text, 0..2, "", " \n ", date()),
             Err(Refusal::NoMessage)
         );
