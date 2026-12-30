@@ -224,6 +224,8 @@ pub struct Editor {
     comment_prompt: Option<CommentPrompt>,
     /// Onde foi o clique direito que abriu o menu da nota: aba e caractere.
     menu_at: Option<(u64, usize)>,
+    /// Um comando recusado pela paleta devolve o teclado ao editor.
+    refocus: bool,
     /// Colunas, cartões de link e comentários do texto em `source`.
     marks: live_blocks::Marks,
     /// Os blocos desenhados no quadro anterior.
@@ -2039,6 +2041,7 @@ impl Editor {
         };
         if let Some(refusal) = refusal {
             self.error = Some(refusal.message().into());
+            self.refocus = true;
             return;
         }
         self.comment_prompt = Some(CommentPrompt {
@@ -2804,6 +2807,10 @@ impl Editor {
             ui.ctx().request_repaint();
         }
         cp.at(1384);
+        if self.refocus && ui.memory(|memory| memory.allows_interaction(ui.layer_id())) {
+            ui.memory_mut(|memory| memory.request_focus(id));
+            self.refocus = false;
+        }
         if self.focus {
             // A closing modal remains the top interaction layer for one pass.
             // Keep the request until the editor can register its focus interest.

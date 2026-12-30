@@ -219,6 +219,14 @@ pub fn paint(
             continue;
         }
         crate::ui_probe::record(ui.ctx(), format!("live-block:{ordinal}"), rect);
+        // O bloco é dono do ponteiro: sem isto o texto por baixo leva o cursor para dentro dele
+        // ao apertar o botão, e o que se ia clicar some antes de o botão soltar. Vem antes dos
+        // controles do bloco, que ficam por cima.
+        ui.interact(
+            rect.intersect(area.clip),
+            area.id.with(("live-block-area", block.characters.start)),
+            egui::Sense::click_and_drag(),
+        );
         let mut child = ui.new_child(
             egui::UiBuilder::new()
                 .id_salt((area.id, "live-block", block.characters.start))
