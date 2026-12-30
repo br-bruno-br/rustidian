@@ -1893,15 +1893,14 @@ mod testes {
 
     #[test]
     fn comentar_com_endereco_no_fim_do_texto() {
-        // O formato não muda por causa do endereço.
+        // O formato não muda por causa do endereço, e o fecho vale também colado numa letra.
         assert_eq!(
             comenta_com("¦x¦ fim", "ver https://a.com", ""),
             Ok("==x==%%2026-12-30: ver https://a.com%%¦ fim".to_string())
         );
-        // Colado numa letra, o `%%` seria do endereço e o comentário não fecharia: recusa.
         assert_eq!(
             comenta_com("¦x¦fim", "ver https://a.com", ""),
-            Err(Recusa::Lugar)
+            Ok("==x==%%2026-12-30: ver https://a.com%%¦fim".to_string())
         );
     }
 

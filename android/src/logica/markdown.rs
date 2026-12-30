@@ -2095,6 +2095,22 @@ mod testes {
     }
 
     #[test]
+    fn entre_dois_enderecos_marcados_so_o_segundo_tem_comentario() {
+        let nota = "==https://a.com== e ==https://b.com==%%2026-12-30: x%% Pagar. %%y%%";
+        let p = no_ano(nota);
+        assert_eq!(p.comentarios.len(), 1, "{}", p.html);
+        assert_eq!(p.comentarios[0].abre, nota.find("==https://b").unwrap());
+        assert_eq!(p.html.matches("<span class=\"num-comentario\"").count(), 1);
+        assert_eq!(p.html.matches(">Resolver</span>").count(), 1);
+        assert!(p.html.contains("Pagar."), "{}", p.html);
+        assert!(!p.html.contains("%%"), "{}", p.html);
+        assert_eq!(
+            crate::logica::comentarios::resolver(nota, &p.comentarios[0]).as_deref(),
+            Some("==https://a.com== e https://b.com Pagar. %%y%%")
+        );
+    }
+
+    #[test]
     fn comentario_preso_vira_marca_numero_e_cartao() {
         let nota = "Ação ==duas semanas==%%Ana 2026-12-29: <b>ver</b> & \"já\"%% e ==outro==%%2025-01-02: y%%.\r\n\r\nfim %%comum%%";
         let p = no_ano(nota);

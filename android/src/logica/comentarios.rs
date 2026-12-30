@@ -2,7 +2,8 @@
 //! trecho (`==trecho==%%[Autor ]AAAA-MM-DD: texto%%`) e como resolver um deles.
 //!
 //! Regras (docs/bruno/PLANO-BLOCOS.md):
-//! - dentro de código, fórmula, propriedades, HTML e endereço `http(s)`, `%%` é texto;
+//! - dentro de código, fórmula, propriedades, HTML, destino de link, `<https://…>` e definição
+//!   `[r]: …`, `%%` é texto; num endereço escrito solto ele abre e fecha comentário;
 //! - `%%` sem par continua sendo texto: nunca se esconde o resto da nota;
 //! - `$` que fecha seguido de dígito não é fórmula (`src/math.rs`): é preço;
 //! - linha que só tinha comentário sai inteira: não parte parágrafo nem tabela;
@@ -19,7 +20,7 @@ use pulldown_cmark::{Event, LinkType, Options, Parser, Tag, TagEnd};
 /// Os trechos da nota que interessam a quem procura ou cria um comentário.
 #[derive(Debug, Default)]
 pub struct Zonas {
-    /// Onde `%%` é só texto: código, fórmula, propriedades, HTML e endereço. Em ordem e sem
+    /// Onde `%%` é só texto: código, fórmula, propriedades, HTML e endereço delimitado. Em ordem e sem
     /// sobreposição (a procura é binária).
     pub literais: Vec<Range<usize>>,
     /// Links e imagens inteiros (não se comenta um pedaço deles).
@@ -121,92 +122,12 @@ pub fn zonas(texto: &str) -> Zonas {
         }
     }
     juntar(&mut z.literais);
-    let soltos = enderecos(texto, &z);
-    z.literais.extend(soltos);
-    juntar(&mut z.literais);
     z
 }
 
 fn dentro(zonas: &[Range<usize>], posicao: usize) -> bool {
     let i = zonas.partition_point(|z| z.end <= posicao);
     zonas.get(i).is_some_and(|z| z.start <= posicao)
-}
-
-/// Os endereços `http(s)://` escritos soltos no texto (os de destino de link já são literais).
-/// Onde cada um termina segue o plano dos blocos, igual nos dois aplicativos: espaço, `<`, `>`,
-/// `"`, crase, `*`, `~~`, `|` numa tabela, `)` ou `]` sem par, o `==%%` de um trecho aberto por
-/// `==` antes na linha, e um `%%` que não é seguido de letra, número ou `/?#&=_-+%`. Uma passada.
-fn enderecos(texto: &str, z: &Zonas) -> Vec<Range<usize>> {
-    let mut achados = Vec::new();
-    if !texto.contains("://") {
-        return achados;
-    }
-    let minusculo = texto.to_ascii_lowercase();
-    let b = minusculo.as_bytes();
-    let mut tabelas = z.tabelas.clone();
-    juntar(&mut tabelas);
-    // O endereço aberto: onde começou e se está numa tabela.
-    let mut aberto: Option<(usize, bool)> = None;
-    let (mut parenteses, mut colchetes) = (0usize, 0usize);
-    // Há um `==` abrindo antes, nesta linha? E até onde o último `==` foi lido.
-    let (mut marcada, mut lido) = (false, 0);
-    for (i, &c) in b.iter().enumerate() {
-        if let Some((s, na_tabela)) = aberto {
-            let resto = &b[i..];
-            let corta = c.is_ascii_whitespace()
-                || matches!(c, b'<' | b'>' | b'"' | b'`' | b'*')
-                || (c == b')' && parenteses == 0)
-                || (c == b']' && colchetes == 0)
-                || (c == b'|' && na_tabela)
-                || resto.starts_with(b"~~")
-                // `==veja https://a.com==%%…%%`: o `==` fecha o trecho, não é do endereço.
-                || (marcada && resto.starts_with(b"==%%"))
-                || (resto.starts_with(b"%%") && !segue_no_endereco(&texto[i + 2..]))
-                || (c >= 0x80
-                    && texto.is_char_boundary(i)
-                    && texto[i..].chars().next().is_some_and(char::is_whitespace));
-            if !corta {
-                match c {
-                    b'(' => parenteses += 1,
-                    b')' => parenteses -= 1,
-                    b'[' => colchetes += 1,
-                    b']' => colchetes -= 1,
-                    _ => {}
-                }
-                continue;
-            }
-            achados.push(s..i);
-            aberto = None;
-        }
-        if c == b'\n' {
-            marcada = false;
-        } else if i >= lido && b[i..].starts_with(b"==") && !dentro(&z.literais, i) {
-            // Abre se o que vem depois não é espaço; o seguinte fecha.
-            marcada = !marcada
-                && texto[i + 2..]
-                    .chars()
-                    .next()
-                    .is_some_and(|c| !c.is_whitespace());
-            lido = i + 2;
-        } else if (b[i..].starts_with(b"http://") || b[i..].starts_with(b"https://"))
-            && !dentro(&z.literais, i)
-        {
-            aberto = Some((i, dentro(&tabelas, i)));
-            (parenteses, colchetes) = (0, 0);
-        }
-    }
-    if let Some((s, _)) = aberto {
-        achados.push(s..texto.len());
-    }
-    achados
-}
-
-/// Depois de um `%%` dentro de um endereço: o que vem faz o `%%` ser parte dele?
-fn segue_no_endereco(depois: &str) -> bool {
-    depois
-        .chars()
-        .next()
-        .is_some_and(|c| c.is_alphanumeric() || "/?#&=_-+%".contains(c))
 }
 
 /// O primeiro `%%` a partir de `desde` fora das zonas. Um `\%%` é texto: não abre nem fecha
@@ -525,7 +446,7 @@ mod testes {
     }
 
     #[test]
-    fn dentro_de_codigo_formula_propriedades_e_endereco_e_texto() {
+    fn dentro_de_codigo_formula_propriedades_e_destino_e_texto() {
         for texto in [
             "`%%a%%`",
             "```\n%%a%%\n```\n",
@@ -587,11 +508,11 @@ mod testes {
     }
 
     #[test]
-    fn por_cento_dentro_de_endereco_e_de_html_e_texto() {
+    fn por_cento_em_html_e_em_endereco_delimitado_e_texto() {
         for texto in [
-            "https://a.com/?q=1%%2%%3",
-            "veja HTTP://a.com/%%x%%y aqui",
             "[t](https://a.com/?q=1%%2%%3)",
+            "<https://a.com/?q=1%%2%%3>",
+            "[r]: https://a.com/%%x%%\n",
             "a <!-- %%x%% --> b",
             "<span title=\"%%\">a</span> e <b data=\"%%\">",
             "<!--\n%%\nx\n%%\n-->\n",
@@ -614,28 +535,26 @@ mod testes {
                 "| https://a.com| |\n|---|---|\n",
             ),
             ("==https://a.com==%%2026-12-30: x%%", "==https://a.com=="),
-            (
-                "https://a.com/?t=ab==%%20 %%x%%",
-                "https://a.com/?t=ab==%%20 ",
-            ),
         ] {
             assert_eq!(some(texto), sobra, "{texto:?}");
         }
-        // Endereço no fim do comentário: o formato é o mesmo, sem espaço antes do fecho. Colado
-        // numa letra, o `%%` passa a ser do endereço e nada some.
+        // Endereço no fim do comentário: o fecho vale, também colado numa letra.
         let dia = NaiveDate::from_ymd_opt(2026, 12, 30).unwrap();
         let feito = montar("", dia, "ver https://a.com/x").unwrap();
         assert_eq!(feito, "%%2026-12-30: ver https://a.com/x%%");
         assert_eq!(some(&format!("==a=={feito} b")), "==a== b");
-        let colado = format!("==a=={feito}b");
-        assert_eq!(some(&colado), colado);
+        assert_eq!(some(&format!("==a=={feito}b")), "==a==b");
     }
 
-    /// A tabela de "Onde o endereço solto termina" do plano, que o computador também testa.
+    /// A tabela de "Endereço solto não protege `%%`" do plano, que o computador também testa.
     #[test]
-    fn onde_o_endereco_solto_termina() {
+    fn endereco_solto_nao_protege_o_por_cento() {
         for (entrada, leitura) in [
-            ("https://a.com/?q=1%%2%%3", "https://a.com/?q=1%%2%%3"),
+            ("https://a.com%%nota%% b", "https://a.com b"),
+            (
+                "veja https://a.com.%%nota%% Pagar. %%outra%%",
+                "veja https://a.com. Pagar. ",
+            ),
             (
                 "**https://a.com**%%nota%% Pagar até sexta. %%outra%%",
                 "**https://a.com** Pagar até sexta. ",
@@ -644,44 +563,27 @@ mod testes {
                 "veja \"https://a.com\"%%nota%% fim",
                 "veja \"https://a.com\" fim",
             ),
-            ("%%ver https://a.com%%. b", ". b"),
+            ("%%ver https://a.com%%fim", "fim"),
             ("https://a.com%% nota %% b", "https://a.com b"),
             (
-                "==https://a.com==%%2026-12-30: x%% b",
-                "==https://a.com== b",
+                "==https://a.com== e ==https://b.com==%%2026-12-30: x%% Pagar. %%y%%",
+                "==https://a.com== e ==https://b.com== Pagar. ",
             ),
             (
-                "https://a.com/?t=ab==%%20 %%x%% b",
-                "https://a.com/?t=ab==%%20  b",
+                "a == b ==https://a.com==%%2026-12-30: x%% c",
+                "a == b ==https://a.com== c",
             ),
-            ("(https://a.com)%%x%% b", "(https://a.com) b"),
             (
                 "[t](https://a.com/1%%2)%%x%% b",
                 "[t](https://a.com/1%%2) b",
             ),
+            (
+                "<https://a.com/1%%2%%3>%%x%% b",
+                "<https://a.com/1%%2%%3> b",
+            ),
         ] {
             assert_eq!(some(entrada), leitura, "{entrada:?}");
         }
-        // Cada corte da regra, com um comentário colado no que vem depois.
-        for fim in ["<", ">", "\"", "`", "*", "~~", ")", "]"] {
-            let texto = format!("https://a.com{fim}%%x%%a");
-            assert_eq!(some(&texto), format!("https://a.com{fim}a"), "{texto:?}");
-        }
-        // O que tem par, um `~` só e um `|` fora de tabela são do endereço.
-        for texto in [
-            "https://a.com/(x)%%2",
-            "http://[::1]/%%2",
-            "https://a.com/~a%%2",
-            "https://a.com/a|b%%2",
-            "https://a.com/%%é",
-        ] {
-            assert_eq!(some(&format!("{texto} %%x%%.")), format!("{texto} ."));
-        }
-        // O `==` que abriu já fechou: o do endereço continua dele.
-        assert_eq!(
-            some("==a== https://a.com/?t==%%20 %%x%%."),
-            "==a== https://a.com/?t==%%20 ."
-        );
     }
 
     #[test]
@@ -696,11 +598,6 @@ mod testes {
         let legitimo = "a %%x `y`\n~z~ <b>\n%% b\n\n".repeat(500);
         assert_eq!(analises(&legitimo), (500, 1));
         assert_eq!(analises(&format!("{legitimo}R$ 1")), (500, 2));
-        // Uma corrida enorme de endereços colados é olhada uma vez só.
-        let colados = format!("==a {}%%x%%", "http://==%%".repeat(20_000));
-        assert_eq!(analises(&colados).1, 1);
-        let juntos = "http://".repeat(100_000) + " %%x%%";
-        assert_eq!(analises(&juntos), (1, 1));
     }
 
     #[test]
