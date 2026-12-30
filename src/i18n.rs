@@ -116,6 +116,14 @@ pub fn t(english: &str) -> &str {
         "Table of contents" => "Sumário",
         "Format" => "Formatar",
         "Insert" => "Inserir",
+        // Colunas, comentários e cartões de link
+        "2 columns" => "2 colunas",
+        "3 columns" => "3 colunas",
+        "Comment" => "Comentar",
+        "Resolve" => "Resolver",
+        "Resolve comment" => "Resolver comentário",
+        "Open" => "Abrir",
+        "Your name in comments" => "Seu nome nos comentários",
         "This note has no headings, so there is no table of contents to insert." => {
             "Esta nota não tem títulos, então não há sumário para inserir."
         }

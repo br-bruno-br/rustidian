@@ -337,6 +337,68 @@ pub fn show(ui: &mut egui::Ui, video: &Video) -> (egui::Response, bool) {
     (frame.response, clicked)
 }
 
+/// O cartão de um link sozinho na linha: letra do serviço, título, serviço e "Abrir". Nada é
+/// buscado na internet. Devolve `true` no clique.
+pub fn link_card(ui: &mut egui::Ui, card: &rustidian::blocks::LinkCard) -> (egui::Response, bool) {
+    let frame = egui::Frame::NONE
+        .fill(ui.visuals().code_bg_color)
+        .corner_radius(7)
+        .inner_margin(space::margin(space::M, space::M))
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = space::M;
+                let size = crate::theme::document_size(ui, 36.0);
+                let (square, _) =
+                    ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
+                let [red, green, blue] = card.color;
+                ui.painter()
+                    .rect_filled(square, 7.0, egui::Color32::from_rgb(red, green, blue));
+                ui.painter().text(
+                    square.center(),
+                    egui::Align2::CENTER_CENTER,
+                    card.letter,
+                    egui::FontId::new(size * 0.5, crate::theme::fonts::text("bold")),
+                    egui::Color32::WHITE,
+                );
+                let open = rustidian::i18n::t("Open");
+                let small = crate::theme::document_size(ui, 14.0);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.add(egui::Label::new(
+                        egui::RichText::new(format!("{open} ↗")).size(small).weak(),
+                    ));
+                    ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+                        ui.spacing_mut().item_spacing.y = 0.0;
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(&card.title)
+                                    .family(crate::theme::fonts::text("semibold"))
+                                    .size(crate::theme::document_size(ui, 16.0)),
+                            )
+                            .truncate(),
+                        );
+                        ui.add(
+                            egui::Label::new(egui::RichText::new(&card.caption).size(small).weak())
+                                .truncate(),
+                        );
+                    });
+                });
+            });
+        });
+    let response = ui.interact(
+        frame.response.rect,
+        ui.scope_id().with("link-card"),
+        egui::Sense::click(),
+    );
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Link, true, &card.title));
+    let response = response
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(&card.url);
+    crate::ui_probe::record(ui.ctx(), format!("link-card:{}", card.url), response.rect);
+    let open = crate::theme::link_clicked(&response);
+    (response, open)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
