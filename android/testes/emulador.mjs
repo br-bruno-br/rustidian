@@ -900,6 +900,19 @@ const grupos = {
       exigir((await campo()) === 'guardado', 'ao reabrir o texto não é o mesmo');
       foto('reaberta');
     });
+    // A tecla e a saída do campo na mesma tarefa: o Rust grava antes de o Dioxus redesenhar.
+    await caso('tecla e saída do campo juntas: o indicador não fica em "Salvando…"', async () => {
+      const nota = await novaNota();
+      await focarCampo();
+      for (const texto of ['um', 'um dois', 'um dois três']) {
+        await focarCampo();
+        await js(`(() => { const c = document.querySelector('textarea.editor'); c.value = ${JSON.stringify(texto)};
+          c.dispatchEvent(new Event('input', { bubbles: true })); c.blur(); return 1; })()`);
+        await arquivoFica(nota, texto);
+        await dorme(2000);
+        exigir((await estado()) === 'Salvo', `depois de "${texto}" o indicador ficou em ${await estado()}`);
+      }
+    });
     for (const [rotulo, arquivo, ext] of [['PNG pouco abaixo de 3 MB', 'a.png', 'png'], ['JPEG acima de 3 MB', 'b.jpg', 'jpg']]) {
       await caso(`imagem da galeria: ${rotulo}`, () => imagem(arquivo, ext));
     }
