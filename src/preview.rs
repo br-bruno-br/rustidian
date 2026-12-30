@@ -1078,6 +1078,91 @@ pub fn show_embedded(
     follow
 }
 
+/// O que se fez num bloco de colunas desenhado no modo ao vivo.
+pub struct Fragment {
+    pub follow: Option<String>,
+    /// A tarefa clicada, contada no trecho.
+    pub task: Option<usize>,
+    /// Um clique que o bloco já usou (recolher uma coluna).
+    pub consumed: bool,
+}
+
+struct ParsedFragment {
+    source: String,
+    revision: Option<u64>,
+    parsed: Parsed,
+    links: Vec<(String, String)>,
+    markdown: String,
+}
+
+/// Um trecho da nota (um bloco de colunas) como na Leitura, com os comentários apagados em vez de
+/// escondidos.
+pub fn show_fragment(
+    ui: &mut egui::Ui,
+    cache: &mut CommonMarkCache,
+    source: &str,
+    from: &std::path::Path,
+    id: egui::Id,
+    vault: Option<&rustidian::vault::Vault>,
+) -> Fragment {
+    let revision = vault.map(rustidian::vault::Vault::revision);
+    let previous = ui
+        .ctx()
+        .data(|data| data.get_temp::<Arc<ParsedFragment>>(id))
+        .filter(|previous| previous.source == source && previous.revision == revision);
+    let fragment = previous.unwrap_or_else(|| {
+        let marked = rustidian::blocks::mark_comments(source);
+        let (shown, raw) = marked.as_ref().map_or((source, &[][..]), |(shown, raw)| {
+            (shown.as_str(), raw.as_slice())
+        });
+        let (markdown, links) = prepare_reading(vault, from, shown, false);
+        let mut parsed = Parsed::parse(&markdown, strict_line_breaks(ui.ctx()), true);
+        parsed.place_comments(Some(raw));
+        let fragment = Arc::new(ParsedFragment {
+            source: source.to_owned(),
+            revision,
+            parsed,
+            links,
+            markdown,
+        });
+        ui.ctx()
+            .data_mut(|data| data.insert_temp(id, fragment.clone()));
+        fragment
+    });
+    let mut result = Fragment {
+        follow: None,
+        task: None,
+        consumed: false,
+    };
+    if fragment.parsed.fallback {
+        let markdown = rustidian::blocks::without_marks(&fragment.markdown);
+        CommonMarkViewer::new().show(ui, cache, &markdown);
+        return result;
+    }
+    let mut side = Side {
+        notes: &[],
+        lane: None,
+        bottom: 0.0,
+        resolve: None,
+        consumed: false,
+    };
+    result.follow = show_blocks(
+        ui,
+        &fragment.parsed.blocks,
+        &fragment.links,
+        None,
+        &mut result.task,
+        from,
+        id,
+        None,
+        cache,
+        vault,
+        &mut side,
+    );
+    result.consumed = side.consumed;
+    result
+}
+
 /// O que a Leitura monta do texto antes de analisar (sem as propriedades, com os links e as
 /// imagens resolvidos), e de que foi montado.
 struct Prepared {
@@ -1302,6 +1387,7 @@ fn render(
             lane,
             bottom: 0.0,
             resolve: None,
+            consumed: false,
         };
         let follow = show_blocks(
             ui,
@@ -1703,6 +1789,7 @@ fn show_blocks(
                             clicked = follow_destination(&link, native_links);
                         } else if header.clicked() && callout.model.folded.is_some() {
                             folded = !folded;
+                            side.consumed = true;
                         }
                         if !folded && !callout.children.is_empty() {
                             ui.add_space(10.0);
@@ -2300,6 +2387,8 @@ struct Side<'a> {
     bottom: f32,
     /// O número do comentário em que se clicou "Resolver".
     resolve: Option<usize>,
+    /// Um clique recolheu ou abriu um callout.
+    consumed: bool,
 }
 
 impl Side<'_> {
@@ -2395,6 +2484,7 @@ fn show_column(
                     clicked = follow_destination(&link, native_links);
                 } else if header.clicked() && column.model.folded.is_some() {
                     folded = !folded;
+                    side.consumed = true;
                 }
                 ui.add_space(8.0);
                 if !folded

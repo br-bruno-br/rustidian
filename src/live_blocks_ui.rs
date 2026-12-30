@@ -1,0 +1,290 @@
+//! O modo ao vivo desenha as colunas e os cartões de link sobre as linhas deles, como faz com as
+//! tabelas: fora do cursor o bloco aparece pronto; com o cursor nele, aparece o Markdown. Os
+//! comentários `%%…%%` ficam à vista, apagados.
+use eframe::egui;
+use egui_commonmark::CommonMarkCache;
+use rustidian::{blocks, editor::Markdown};
+use std::{ops::Range, path::Path};
+
+/// Um bloco que pode ser desenhado.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LiveBlock {
+    pub bytes: Range<usize>,
+    pub characters: Range<usize>,
+    /// Vazio: um bloco de colunas.
+    pub cards: Vec<blocks::LinkCard>,
+    /// A altura medida da última vez que foi desenhado, e a largura para a qual vale.
+    pub height: f32,
+    pub width: f32,
+}
+
+/// O que há destes blocos na nota; refeito quando o texto muda.
+#[derive(Clone, Default)]
+pub struct Marks {
+    pub blocks: Vec<LiveBlock>,
+    /// Os `%%…%%`, em caracteres.
+    pub comments: Vec<Range<usize>>,
+}
+
+impl Marks {
+    pub fn new(path: &Path, text: &str, parsed: &Markdown) -> Self {
+        let columns = blocks::column_blocks(text, &parsed.callouts);
+        let links = blocks::link_paragraphs(text);
+        let comments = blocks::comment_ranges(text);
+        if columns.is_empty() && links.is_empty() && comments.is_empty()
+            // Um desenho do Excalidraw usa `%%` na estrutura dele: nada muda nele.
+            || rustidian::excalidraw::e_desenho(path, text)
+        {
+            return Self::default();
+        }
+        let characters = |range: &Range<usize>| {
+            let start = text[..range.start].chars().count();
+            start..start + text[range.clone()].chars().count()
+        };
+        let mut found: Vec<LiveBlock> = columns
+            .into_iter()
+            .filter_map(|index| {
+                let callout = &parsed.callouts[index];
+                // Recolhido, fica o callout como é.
+                if callout.folded == Some(true) {
+                    return None;
+                }
+                let start = callout.range.start;
+                let end = start + text[callout.range.clone()].trim_end().len();
+                Some((start..end, Vec::new()))
+            })
+            .chain(links)
+            .map(|(bytes, cards)| LiveBlock {
+                characters: characters(&bytes),
+                bytes,
+                cards,
+                height: 0.0,
+                width: 0.0,
+            })
+            .collect();
+        found.sort_by_key(|block| block.bytes.start);
+        Self {
+            blocks: found,
+            comments: comments.iter().map(characters).collect(),
+        }
+    }
+
+    /// Os blocos a desenhar neste quadro: os que o cursor (`active_line`) e a busca não tocam,
+    /// com a altura de cada um para a largura `width`.
+    pub fn drawn(
+        &self,
+        ctx: &egui::Context,
+        text: &str,
+        width: f32,
+        active_line: Option<&Range<usize>>,
+        matched: Option<&Range<usize>>,
+        previous: &[LiveBlock],
+    ) -> Vec<LiveBlock> {
+        // Com o botão apertado nada troca entre desenhado e Markdown: o texto andaria debaixo
+        // de uma seleção que está sendo arrastada.
+        let held = ctx.input(|input| input.pointer.primary_down());
+        self.blocks
+            .iter()
+            .filter(|block| {
+                let touched = active_line.is_some_and(|line| {
+                    line.start <= block.bytes.end && line.end >= block.bytes.start
+                }) || matched.is_some_and(|found| {
+                    found.start < block.bytes.end && found.end > block.bytes.start
+                });
+                if held {
+                    previous.iter().any(|shown| shown.bytes == block.bytes)
+                } else {
+                    !touched
+                }
+            })
+            .filter_map(|block| {
+                let source = text.get(block.bytes.clone())?;
+                let height = ctx
+                    .data(|data| data.get_temp::<f32>(height_id(source, width)))
+                    .unwrap_or_else(|| {
+                        if block.cards.is_empty() {
+                            source.lines().count() as f32 * 24.0 + 24.0
+                        } else {
+                            block.cards.len() as f32 * 72.0
+                        }
+                    });
+                Some(LiveBlock {
+                    height,
+                    width,
+                    ..block.clone()
+                })
+            })
+            .collect()
+    }
+}
+
+fn height_id(source: &str, width: f32) -> egui::Id {
+    egui::Id::new(("live-block", source, width.round() as i32))
+}
+
+/// Pinta os `%%…%%` (em caracteres, em ordem) com `color`, partindo as seções do texto.
+pub fn fade(job: &mut egui::text::LayoutJob, comments: &[Range<usize>], color: egui::Color32) {
+    if comments.is_empty() {
+        return;
+    }
+    let mut sections = Vec::with_capacity(job.sections.len() + 2 * comments.len());
+    let mut character = 0;
+    let mut next = 0;
+    for section in std::mem::take(&mut job.sections) {
+        let (from, to) = (section.byte_range.start.0, section.byte_range.end.0);
+        let Some(text) = job.text.get(from..to) else {
+            sections.push(section);
+            continue;
+        };
+        let mut piece = from;
+        let mut faded = false;
+        let mut cuts = Vec::new();
+        for (offset, _) in text.char_indices() {
+            while comments
+                .get(next)
+                .is_some_and(|range| range.end <= character)
+            {
+                next += 1;
+            }
+            let inside = comments
+                .get(next)
+                .is_some_and(|range| range.contains(&character));
+            if offset == 0 {
+                faded = inside;
+            } else if inside != faded {
+                cuts.push((piece..from + offset, faded));
+                piece = from + offset;
+                faded = inside;
+            }
+            character += 1;
+        }
+        cuts.push((piece..to, faded));
+        for (index, (range, faded)) in cuts.into_iter().enumerate() {
+            let mut part = section.clone();
+            part.byte_range = range.start.into()..range.end.into();
+            if index > 0 {
+                part.leading_space = 0.0;
+            }
+            if faded && part.format.color != egui::Color32::TRANSPARENT {
+                part.format.color = color;
+            }
+            sections.push(part);
+        }
+    }
+    job.sections = sections;
+}
+
+/// O que se fez num bloco desenhado.
+#[derive(Default)]
+pub struct Outcome {
+    pub follow: Option<String>,
+    /// A tarefa clicada, contada na nota inteira.
+    pub task: Option<usize>,
+    /// Um clique sem ação própria: o caractere onde pôr o cursor.
+    pub place: Option<usize>,
+    /// Onde os blocos estão na tela.
+    pub rects: Vec<egui::Rect>,
+}
+
+/// Onde e com o que desenhar.
+pub struct Area<'a> {
+    pub id: egui::Id,
+    pub text: &'a str,
+    pub path: &'a Path,
+    pub vault: Option<&'a rustidian::vault::Vault>,
+    /// A margem esquerda do texto e o que está à vista.
+    pub left: f32,
+    pub clip: egui::Rect,
+}
+
+/// Desenha os blocos; `top` diz onde começa a linha do caractere dado.
+pub fn paint(
+    ui: &mut egui::Ui,
+    cache: &mut CommonMarkCache,
+    drawn: &[LiveBlock],
+    area: &Area<'_>,
+    top: impl Fn(usize) -> f32,
+) -> Outcome {
+    let mut outcome = Outcome::default();
+    for (ordinal, block) in drawn.iter().enumerate() {
+        let rect = egui::Rect::from_min_size(
+            egui::pos2(area.left, top(block.characters.start)),
+            egui::vec2(block.width, block.height),
+        );
+        outcome.rects.push(rect);
+        let Some(source) = area.text.get(block.bytes.clone()) else {
+            continue;
+        };
+        if !rect.intersects(area.clip) {
+            continue;
+        }
+        crate::ui_probe::record(ui.ctx(), format!("live-block:{ordinal}"), rect);
+        let mut child = ui.new_child(
+            egui::UiBuilder::new()
+                .id_salt((area.id, "live-block", block.characters.start))
+                .max_rect(egui::Rect::from_min_size(
+                    rect.min,
+                    egui::vec2(block.width, 100_000.0),
+                ))
+                .layout(egui::Layout::top_down(egui::Align::Min)),
+        );
+        child.set_clip_rect(area.clip);
+        let mut acted = false;
+        if block.cards.is_empty() {
+            let fragment = crate::preview::show_fragment(
+                &mut child,
+                cache,
+                source,
+                area.path,
+                area.id.with(("live-columns", block.characters.start)),
+                area.vault,
+            );
+            acted = fragment.consumed || fragment.follow.is_some() || fragment.task.is_some();
+            if let Some(shown) = fragment.task {
+                // As tarefas antes do bloco, na nota inteira.
+                let before = blocks::task_markers(area.text)
+                    .iter()
+                    .take_while(|at| **at < block.bytes.start)
+                    .count();
+                outcome.task = Some(before + shown);
+            }
+            if fragment.follow.is_some() {
+                outcome.follow = fragment.follow;
+            }
+        } else {
+            child.spacing_mut().item_spacing.y = 0.0;
+            for (index, card) in block.cards.iter().enumerate() {
+                if index > 0 {
+                    child.add_space(8.0);
+                }
+                let (_, open) = child
+                    .push_id(index, |ui| crate::video_card::link_card(ui, card))
+                    .inner;
+                if open {
+                    acted = true;
+                    outcome.follow = Some(card.url.clone());
+                }
+            }
+        }
+        let height = child.min_rect().height() + 4.0;
+        if (height - block.height).abs() > 0.5 {
+            ui.ctx()
+                .data_mut(|data| data.insert_temp(height_id(source, block.width), height));
+            ui.ctx().request_repaint();
+        }
+        let clicked = ui
+            .input(|input| {
+                input
+                    .pointer
+                    .primary_clicked()
+                    .then(|| input.pointer.interact_pos())
+                    .flatten()
+            })
+            .filter(|pos| rect.contains(*pos) && area.clip.contains(*pos))
+            .filter(|pos| ui.ctx().layer_id_at(*pos) == Some(ui.layer_id()));
+        if !acted && clicked.is_some() {
+            outcome.place = Some(block.characters.start);
+        }
+    }
+    outcome
+}

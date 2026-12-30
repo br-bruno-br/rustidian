@@ -224,6 +224,11 @@ pub struct Editor {
     comment_prompt: Option<CommentPrompt>,
     /// Onde foi o clique direito que abriu o menu da nota: aba e caractere.
     menu_at: Option<(u64, usize)>,
+    /// Colunas, cartões de link e comentários do texto em `source`.
+    marks: live_blocks::Marks,
+    /// Os blocos desenhados no quadro anterior.
+    drawn_blocks: Vec<live_blocks::LiveBlock>,
+    blocks_cache: egui_commonmark::CommonMarkCache,
     pub jump: Option<usize>,
     pub reveal: Option<(u64, Range<usize>)>,
     pub focus: bool,
@@ -303,6 +308,8 @@ pub struct DocCaches {
     sections: rustidian::folding::Sections,
     layout_cache: Option<LayoutCache>,
     tables: crate::table_ui::Tables,
+    marks: live_blocks::Marks,
+    drawn_blocks: Vec<live_blocks::LiveBlock>,
 }
 
 impl Editor {
@@ -381,6 +388,8 @@ impl Editor {
         std::mem::swap(&mut self.sections, &mut other.sections);
         std::mem::swap(&mut self.layout_cache, &mut other.layout_cache);
         std::mem::swap(&mut self.tables, &mut other.tables);
+        std::mem::swap(&mut self.marks, &mut other.marks);
+        std::mem::swap(&mut self.drawn_blocks, &mut other.drawn_blocks);
     }
 }
 
@@ -599,6 +608,9 @@ pub fn clear_document_history(ctx: &egui::Context, root: &std::path::Path, path:
         state.clear_undoer();
     }
 }
+
+#[path = "live_blocks_ui.rs"]
+mod live_blocks;
 
 struct PendingEdit {
     tab: u64,
@@ -900,6 +912,7 @@ struct LayoutKey {
     images: Vec<LiveImage>,
     hidden: Vec<Range<usize>>,
     tables: Vec<crate::table_ui::Placement>,
+    blocks: Vec<live_blocks::LiveBlock>,
     theme: ThemeKey,
     syntax: u64,
     /// Galleys point into the font atlas; a new atlas or scale needs new ones.
@@ -2348,6 +2361,13 @@ impl Editor {
             if typing && caret.is_some_and(|c| word.chars.start <= c && c <= word.chars.end) {
                 continue;
             }
+            if self
+                .drawn_blocks
+                .iter()
+                .any(|block| block.characters.contains(&word.chars.start))
+            {
+                continue;
+            }
             for rect in word_rects(positioned, &word.chars) {
                 if rect.height() > 2.0 && rect.intersects(clip) {
                     squiggle(&painter, rect, color);
@@ -3453,6 +3473,9 @@ impl Editor {
             self.embeds = slow("images", bytes, || {
                 rustidian::assets::embedded_images(&tab.document.text)
             });
+            self.marks = slow("blocks", bytes, || {
+                live_blocks::Marks::new(&tab.document.path, &tab.document.text, &self.parsed)
+            });
             self.source.clone_from(&tab.document.text);
             self.source_version += 1;
         }
@@ -3554,6 +3577,11 @@ impl Editor {
         let source_version = self.source_version;
         cp.at(1877);
         let tables = &mut self.tables;
+        let marks = &self.marks;
+        let previous_blocks = std::mem::take(&mut self.drawn_blocks);
+        let mut drawn_blocks: Vec<live_blocks::LiveBlock> = Vec::new();
+        // Com vários cursores a nota fica em Markdown.
+        let many_cursors = self.multi.is_active(id);
         cp.at(1878);
         let mut table_placements = Vec::new();
         cp.at(1879);
@@ -3654,14 +3682,51 @@ impl Editor {
                     hidden,
                 );
             }
+            let updated_marks;
+            let marks = if text == source || !live {
+                marks
+            } else {
+                updated_marks = live_blocks::Marks::new(from, text, parsed);
+                &updated_marks
+            };
+            drawn_blocks = if live && !plain_text && !many_cursors {
+                let mut drawn = marks.drawn(
+                    ui.ctx(),
+                    text,
+                    width,
+                    active_line.as_ref(),
+                    selected_match.as_ref(),
+                    &previous_blocks,
+                );
+                // O que está numa seção recolhida não se desenha.
+                drawn.retain(|block| {
+                    !hidden
+                        .iter()
+                        .any(|range| range.contains(&block.characters.start))
+                });
+                drawn
+            } else {
+                Vec::new()
+            };
+            images.retain(|image| {
+                !drawn_blocks
+                    .iter()
+                    .any(|block| block.bytes.contains(&image.range.start))
+            });
             table_placements = if live {
+                // As tabelas de dentro de uma coluna desenhada são dela.
+                let covered: Vec<_> = hidden
+                    .iter()
+                    .cloned()
+                    .chain(drawn_blocks.iter().map(|block| block.characters.clone()))
+                    .collect();
                 tables.prepare(
                     ui,
                     (&tab.document.path, text),
                     &parsed.tables,
                     active_line.as_ref(),
                     caret,
-                    &hidden,
+                    &covered,
                 )
             } else {
                 Vec::new()
@@ -3681,6 +3746,7 @@ impl Editor {
                 images: images.clone(),
                 hidden,
                 tables: table_placements.clone(),
+                blocks: drawn_blocks.clone(),
                 theme: ThemeKey::new(ui),
                 syntax: crate::syntax::generation(),
                 fonts: (
@@ -3715,6 +3781,10 @@ impl Editor {
                     )
                 })
             };
+            let mut job = job;
+            if live && !plain_text {
+                live_blocks::fade(&mut job, &marks.comments, ui.visuals().weak_text_color());
+            }
             let previous = layout_cache
                 .as_ref()
                 .filter(|cached| cached.key.fonts == key.fonts)
@@ -3741,6 +3811,11 @@ impl Editor {
                 )
             });
             reserve_table_rows(&mut galley, &table_placements);
+            let reserved: Vec<_> = drawn_blocks
+                .iter()
+                .map(|block| (block.characters.clone(), block.height + 2.0))
+                .collect();
+            reserve_rows(&mut galley, &reserved);
             if !hidden.is_empty() {
                 collapse_rows(&mut galley, hidden);
             }
@@ -4000,10 +4075,13 @@ impl Editor {
             self.sections = rustidian::folding::Sections::new(&tab.document.text, &parsed);
             self.parsed = parsed;
             self.source.clone_from(&tab.document.text);
+            self.marks =
+                live_blocks::Marks::new(&tab.document.path, &tab.document.text, &self.parsed);
             self.embeds = rustidian::assets::embedded_images(&self.source);
             // The layouter's last call laid out this text under the next version.
             self.source_version += 1;
         }
+        self.drawn_blocks.clone_from(&drawn_blocks);
         cp.at(2242);
         if output.response.changed() {
             tab.edited();
@@ -4049,8 +4127,13 @@ impl Editor {
             paint_list_folds(ui, &positioned, &self.sections, &mut collapsed)
         });
         cp.at(2264);
+        let drawn_bytes: Vec<Range<usize>> = drawn_blocks
+            .iter()
+            .map(|block| block.bytes.clone())
+            .collect();
         if live {
             let mut hidden = self.sections.hidden(&collapsed);
+            hidden.extend(drawn_blocks.iter().map(|block| block.characters.clone()));
             for (callout, key) in self.parsed.callouts.iter().zip(callout_keys(&self.parsed)) {
                 if callout_folds
                     .get(&key)
@@ -4104,6 +4187,7 @@ impl Editor {
                 &positioned,
                 &self.source,
                 &self.parsed,
+                &drawn_bytes,
                 active_line.as_ref(),
                 &mut callout_folds,
                 callout_background,
@@ -4134,6 +4218,9 @@ impl Editor {
                     !images
                         .iter()
                         .any(|image| image.block.as_ref() == Some(&block.range))
+                        && !drawn_bytes
+                            .iter()
+                            .any(|drawn| drawn.contains(&block.range.start))
                 }),
             live,
             active_line.as_ref(),
@@ -4145,9 +4232,45 @@ impl Editor {
             &positioned,
             &self.source,
             &self.parsed,
+            &drawn_bytes,
             live,
             active_line.as_ref(),
         );
+        let mut block_rects = Vec::new();
+        if !drawn_blocks.is_empty() {
+            let galley_pos = output.galley_pos;
+            let outcome = live_blocks::paint(
+                ui,
+                &mut self.blocks_cache,
+                &drawn_blocks,
+                &live_blocks::Area {
+                    id,
+                    text: &self.source,
+                    path: &tab.document.path,
+                    vault,
+                    left: galley_pos.x,
+                    clip: output.text_clip_rect.intersect(ui.clip_rect()),
+                },
+                |character| galley_pos.y + positioned.at(character).top(),
+            );
+            block_rects = outcome.rects;
+            if outcome.follow.is_some() {
+                follow = outcome.follow;
+            }
+            if let Some(ordinal) = outcome.task {
+                crate::table_ui::checkpoint(ui.ctx(), id, &tab.document.text);
+                if rustidian::editor::toggle_task(&mut tab.document.text, ordinal) {
+                    crate::table_ui::checkpoint(ui.ctx(), id, &tab.document.text);
+                    tab.edited();
+                    ui.ctx().request_repaint();
+                }
+            }
+            if let Some(character) = outcome.place {
+                set_cursor(ui.ctx(), id, character);
+                ui.memory_mut(|memory| memory.request_focus(id));
+                ui.ctx().request_repaint();
+            }
+        }
         cp.at(2361);
         for (ordinal, image) in images.iter().enumerate() {
             let active = active_line
@@ -4357,7 +4480,9 @@ impl Editor {
             self.pressed_link = None;
         }
         cp.at(2551);
-        if let Some(pointer) = output.response.hover_pos() {
+        if let Some(pointer) = output.response.hover_pos()
+            && !block_rects.iter().any(|rect| rect.contains(pointer))
+        {
             let character = output
                 .galley
                 .cursor_from_pos(pointer - output.galley_pos)
@@ -4858,6 +4983,7 @@ fn paint_callouts(
     positioned: &PositionedText<'_>,
     source: &str,
     parsed: &Markdown,
+    drawn: &[Range<usize>],
     active_line: Option<&Range<usize>>,
     folded: &mut HashMap<String, bool>,
     background: egui::layers::ShapeIdx,
@@ -4868,7 +4994,11 @@ fn paint_callouts(
     for (ordinal, (callout, key)) in parsed.callouts.iter().zip(callout_keys(parsed)).enumerate() {
         let start = source[..callout.header.start].chars().count();
         let first = positioned.at(start).translate(output.galley_pos.to_vec2());
-        if first.height() <= 0.0 {
+        if first.height() <= 0.0
+            || drawn
+                .iter()
+                .any(|block| block.contains(&callout.header.start))
+        {
             continue;
         }
         let last_byte = callout.range.start
@@ -4976,6 +5106,16 @@ fn paint_callouts(
 }
 
 fn reserve_table_rows(galley: &mut Arc<egui::Galley>, tables: &[crate::table_ui::Placement]) {
+    let reserved: Vec<_> = tables
+        .iter()
+        .map(|table| (table.characters.clone(), table.height() + 2.0))
+        .collect();
+    reserve_rows(galley, &reserved);
+}
+
+/// Dá à primeira linha de cada faixa de caracteres a altura pedida e tira as outras: ali vai um
+/// widget (tabela, colunas, cartões de link).
+fn reserve_rows(galley: &mut Arc<egui::Galley>, tables: &[(Range<usize>, f32)]) {
     if tables.is_empty() {
         return;
     }
@@ -4999,18 +5139,18 @@ fn reserve_table_rows(galley: &mut Arc<egui::Galley>, tables: &[crate::table_ui:
     for (index, row) in galley.rows.iter_mut().enumerate() {
         while tables
             .get(table_index)
-            .is_some_and(|table| table.characters.end <= character)
+            .is_some_and(|(characters, _)| characters.end <= character)
         {
             table_index += 1;
         }
         let length = row.char_count_including_newline().0;
         row.pos.y += offset;
-        if let Some(table) = tables
+        if let Some((characters, reserved)) = tables
             .get(table_index)
-            .filter(|table| table.characters.contains(&character))
+            .filter(|(characters, _)| characters.contains(&character))
         {
-            let height = if character == table.characters.start {
-                table.height() + 2.0
+            let height = if character == characters.start {
+                *reserved
             } else {
                 0.0
             };
@@ -5430,6 +5570,7 @@ fn paint_markers(
     positioned: &PositionedText<'_>,
     source: &str,
     parsed: &Markdown,
+    drawn: &[Range<usize>],
     live: bool,
     active_line: Option<&Range<usize>>,
 ) {
@@ -5464,10 +5605,11 @@ fn paint_markers(
         return;
     }
     for (ordinal, quote) in parsed.quotes.iter().enumerate() {
-        if parsed
-            .callouts
-            .iter()
-            .any(|callout| callout.range.contains(&quote.range.end))
+        if drawn.iter().any(|block| block.contains(&quote.range.start))
+            || parsed
+                .callouts
+                .iter()
+                .any(|callout| callout.range.contains(&quote.range.end))
         {
             continue;
         }
