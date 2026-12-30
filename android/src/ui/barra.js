@@ -268,13 +268,25 @@ function receber(resposta) {
   }
 }
 
-function emBase64(blob) {
+function peloLeitor(blob) {
   return new Promise((ok, falha) => {
     const leitor = new FileReader();
     leitor.onload = () => ok(String(leitor.result).split(',')[1] || '');
     leitor.onerror = () => falha(leitor.error);
     leitor.readAsDataURL(blob);
   });
+}
+
+// Se o FileReader falhar, lê os mesmos bytes direto antes de desistir da imagem.
+async function emBase64(blob) {
+  try {
+    return await peloLeitor(blob);
+  } catch (_) {
+    const bytes = new Uint8Array(await blob.arrayBuffer());
+    let binario = '';
+    for (let i = 0; i < bytes.length; i += 0x8000) binario += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+    return btoa(binario);
+  }
 }
 
 // Foto grande demais para a Leitura: vira um JPEG menor. A original fica na galeria.

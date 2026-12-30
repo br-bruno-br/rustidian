@@ -162,5 +162,19 @@ for (const [antes, quebrado, esperado] of quebrasSublinhadas) {
 }
 console.log(`enter: ${quebrasSublinhadas.length} casos com palavra sublinhada`);
 
+// Imagem: com o FileReader falhando, os mesmos bytes saem pelo arrayBuffer.
+const fonteLeitura = ler('ui/barra.js').replace(/\r/g, '').match(/function peloLeitor[\s\S]*?\nasync function emBase64[\s\S]*?\n}\n/)[0];
+class LeitorQueFalha {
+  readAsDataURL() {
+    this.error = new Error('NotReadableError');
+    setTimeout(() => this.onerror(), 0);
+  }
+}
+const emBase64 = new Function('FileReader', fonteLeitura + 'return emBase64;')(LeitorQueFalha);
+const bytesDaImagem = Uint8Array.from({ length: 100003 }, (_, i) => (i * 31 + 7) % 256);
+const emTexto = await emBase64(new Blob([bytesDaImagem]));
+confere('imagem sem FileReader', emTexto === Buffer.from(bytesDaImagem).toString('base64'), emTexto.length);
+console.log('imagem: leitura de reserva');
+
 console.log(falhas ? `${falhas} FALHA(S)` : 'tudo ok');
 process.exit(falhas ? 1 : 0);
