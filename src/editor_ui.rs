@@ -3248,7 +3248,7 @@ impl Editor {
         cp.at(1792);
         if self.source != tab.document.text {
             let bytes = tab.document.text.len();
-            self.parsed = slow("parse", bytes, || Markdown::parse(&tab.document.text));
+            self.parsed = slow("parse", bytes, || Markdown::shown(&tab.document.text));
             self.sections = slow("sections", bytes, || {
                 rustidian::folding::Sections::new(&tab.document.text, &self.parsed)
             });
@@ -3416,7 +3416,7 @@ impl Editor {
             let parsed = if text == source {
                 parsed
             } else {
-                updated_parsed = Some(Markdown::parse(text));
+                updated_parsed = Some(Markdown::shown(text));
                 if live {
                     images = live_images(
                         ui,

@@ -272,6 +272,51 @@ fn characters_at(text: &str, bytes: impl Iterator<Item = usize>) -> Vec<usize> {
 }
 
 impl Markdown {
+    /// A análise como o modo ao vivo a mostra: `parse` e, num link para um título da própria nota
+    /// (`[[#Título]]`), o `#` escondido. Fica fora de `parse` para a análise não mudar.
+    pub fn shown(text: &str) -> Self {
+        let mut parsed = Self::parse(text);
+        let mut from = 0;
+        while let Some(found) = text[from..].find("[[#") {
+            let hash = from + found + 2;
+            from = hash + 1;
+            if text[from..].starts_with(['^', '|', ']']) {
+                continue;
+            }
+            let index = parsed.spans.partition_point(|span| span.range.end <= hash);
+            let Some(span) = parsed.spans.get(index) else {
+                continue;
+            };
+            // Só o que a análise tratou como o título visível de um link: dentro de código não há
+            // link, e com apelido o `#` já está escondido.
+            let style = span.style;
+            if !span.range.contains(&hash)
+                || !style.link
+                || style.hidden
+                || style.code
+                || style.property
+            {
+                continue;
+            }
+            let range = span.range.clone();
+            let mut mark = style;
+            (mark.hidden, mark.marker) = (true, true);
+            let pieces = [
+                (range.start..hash, style),
+                (hash..hash + 1, mark),
+                (hash + 1..range.end, style),
+            ];
+            parsed.spans.splice(
+                index..=index,
+                pieces
+                    .into_iter()
+                    .filter(|(range, _)| !range.is_empty())
+                    .map(|(range, style)| Span { range, style }),
+            );
+        }
+        parsed
+    }
+
     pub fn parse(text: &str) -> Self {
         #[cfg(test)]
         PARSES.with(|parses| parses.set(parses.get() + 1));
@@ -592,12 +637,10 @@ impl Markdown {
                 continue;
             }
             styles.patch(range.clone(), |s| s.link = true);
-            let target = &text[range.start + 2..range.end - 2];
-            let prefix = target.find('|').map_or_else(
-                // Sem apelido, o `#` de um link para a própria nota não aparece.
-                || 2 + target.len() - crate::structure::shown_target(target).len(),
-                |bar| bar + 3,
-            );
+            let prefix = text[range.start + 2..range.end - 2]
+                .find('|')
+                .map(|i| i + 3)
+                .unwrap_or(2);
             styles.hide(range.start..range.start + prefix);
             styles.hide(range.end - 2..range.end);
             styles.patch(range.start..range.start + 2, |style| style.marker = true);
@@ -5579,7 +5622,7 @@ mod edicao_completa_tests {
     #[test]
     fn marca_cruzada_com_sublinhado_continua_destacada() {
         let background = |text: &str| {
-            let at = text.find('a').unwrap();
+            let at = text.find(">a").unwrap() + 1;
             Markdown::parse(text)
                 .spans
                 .iter()
@@ -5605,7 +5648,7 @@ mod edicao_completa_tests {
         );
         // No modo ao vivo, o `#` de um link para a própria nota fica escondido.
         let visible = |text: &str| -> String {
-            Markdown::parse(text)
+            Markdown::shown(text)
                 .spans
                 .iter()
                 .filter(|span| !span.style.hidden)
@@ -5616,6 +5659,10 @@ mod edicao_completa_tests {
         assert_eq!(visible("[[#Texto|apelido]]"), "apelido");
         assert_eq!(visible("[[#^bloco]]"), "#^bloco");
         assert_eq!(visible("[[Nota#Texto]]"), "Nota#Texto");
+        assert_eq!(
+            visible("a `[[#x]]` [[#Um]] e [[#Dois]]"),
+            "a [[#x]] Um e Dois"
+        );
     }
 
     #[test]
@@ -5656,7 +5703,7 @@ mod edicao_completa_tests {
         let spent = started.elapsed();
         eprintln!("sumário de 5000 títulos: {spent:?}");
         assert_eq!(list.lines().count(), 5000);
-        assert!(spent < std::time::Duration::ZERO, "{spent:?}");
+        assert!(spent < std::time::Duration::from_secs(2), "{spent:?}");
     }
 
     /// Família da régua com `<u>`, separada das 14 de `mod regua` para não mudar os valores delas.
@@ -5680,6 +5727,11 @@ mod edicao_completa_tests {
             crate::editor::regua::somar(&mut fnv, &fragment.repeat(2));
         }
         crate::editor::regua::somar(&mut fnv, &fragments.concat());
-        assert_eq!(fnv.0, 0, "valor obtido: {:#018x}", fnv.0);
+        // Tirado depois de `<mark>` e `<u>` cruzados casarem cada um com o seu (run 52660821427).
+        assert_eq!(
+            fnv.0, 0x21fc_b9c1_3343_09ff,
+            "valor obtido: {:#018x}",
+            fnv.0
+        );
     }
 }

@@ -338,7 +338,7 @@ pub fn toc_links(text: &str) -> Vec<TocLink> {
             if source.contains("](") || source.contains('<') {
                 link_heading(source)
             } else {
-                link_heading(&heading.title)
+                link_heading(without_block_id(&heading.title))
             }
         })
         .collect();
@@ -380,7 +380,7 @@ pub fn toc_links(text: &str) -> Vec<TocLink> {
             {
                 target = format!("{}#{label}", labels[parent]);
             }
-            let shown = alias_text(&heading.title);
+            let shown = alias_text(without_block_id(&heading.title));
             let alias = (!shown.is_empty() && (target != *label || link_heading(&shown) != *label))
                 .then_some(shown);
             links.push(TocLink {
@@ -435,6 +435,10 @@ fn heading_source(from: &str) -> &str {
     if closing.ends_with(' ') {
         line = closing.trim_end();
     }
+    without_block_id(line)
+}
+
+fn without_block_id(line: &str) -> &str {
     match line.rsplit_once(" ^") {
         Some((title, id)) if id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') => {
             title.trim_end()
