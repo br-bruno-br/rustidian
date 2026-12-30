@@ -657,9 +657,8 @@ button:active { background: var(--pressionado); }
   font-weight: 650;
 }
 .leitura .cartao-sub {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  /* Quebra em vez de cortar: o fim do servidor é o que diz de quem é o site. */
+  overflow-wrap: anywhere;
   font-size: 13px;
   color: var(--suave);
 }
@@ -672,6 +671,7 @@ button:active { background: var(--pressionado); }
 .leitura .cor-cinza { background: #67676e; }
 
 .dialogo .trecho-comentado { overflow-wrap: anywhere; }
+.dialogo .recusa-dialogo { margin: -4px 0 14px 2px; font-size: 14px; color: var(--perigo); }
 .dialogo .rotulo-dialogo { display: block; margin: -6px 0 6px 2px; font-size: 14px; color: var(--suave); }
 
 /* Sincronização (R7b-3): o rótulo no topo da lista e a tela Sincronizar. */

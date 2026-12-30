@@ -185,6 +185,21 @@ fn DemoComentario() -> Element {
     }
 }
 
+#[component]
+fn DemoRecusa() -> Element {
+    rsx! {
+        div { class: "tela",
+            DialogoComentario {
+                trecho: "duas semanas",
+                autor: "Ana",
+                aviso: crate::logica::formatar::Recusa::Lugar.aviso().to_string(),
+                on_ok: |_| {},
+                on_cancelar: |_| {},
+            }
+        }
+    }
+}
+
 fn renderizar_componente(app: fn() -> Element) -> String {
     let mut vdom = VirtualDom::new(app);
     vdom.rebuild_in_place();
@@ -679,6 +694,10 @@ fn gravar_html_das_telas() {
                 "<style>{CSS}</style>{}",
                 renderizar_componente(DemoComentario)
             ),
+        ),
+        (
+            "dialogo-recusa",
+            format!("<style>{CSS}</style>{}", renderizar_componente(DemoRecusa)),
         ),
         ("lista", renderizar(servicos.clone(), None)),
         (

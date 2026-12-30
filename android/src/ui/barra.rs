@@ -98,27 +98,23 @@ pub struct Resposta {
     pub nome: Option<String>,
 }
 
-/// O comentário que o diálogo confirmou: a troca no texto em que o dono o pediu.
+/// O comentário que o diálogo confirmou: a troca no texto em que o dono o pediu. `Err` é o
+/// motivo da recusa: nada vai para o JavaScript e o diálogo continua aberto, com o que foi
+/// escrito.
 pub fn gravar_comentario(
     c: &Comentando,
     caminho: &str,
     comentario: &str,
     autor: &str,
     data: chrono::NaiveDate,
-) -> (Resposta, Option<String>) {
-    let feito = formatar::comentar(&c.texto, c.ini..c.fim, caminho, comentario, autor, data);
-    let (m, aviso) = match feito {
-        Ok(m) => (Some(Troca::from(m)), None),
-        Err(recusa) => (None, Some(recusa.aviso().to_string())),
-    };
-    (
-        Resposta {
+) -> Result<Resposta, String> {
+    formatar::comentar(&c.texto, c.ini..c.fim, caminho, comentario, autor, data)
+        .map(|m| Resposta {
             id: c.id,
-            m,
+            m: Some(Troca::from(m)),
             nome: None,
-        },
-        aviso,
-    )
+        })
+        .map_err(|recusa| recusa.aviso().to_string())
 }
 
 /// Atende um pedido. Devolve a resposta para o JavaScript (se ele espera uma) e o aviso para a
@@ -298,6 +294,8 @@ pub fn Barra(caminho: String, on_aviso: EventHandler<String>) -> Element {
     // Guardado para avisar o JavaScript quando a tela sair (ele espera no `recv`).
     let ligado = use_hook(|| Rc::new(Cell::new(None::<document::Eval>)));
     let mut comentando = use_signal(|| None::<Comentando>);
+    // Por que o último "Comentar" do diálogo não entrou.
+    let mut recusa = use_signal(|| None::<String>);
 
     use_future({
         let cofre = servicos.cofre.clone();
@@ -321,6 +319,7 @@ pub fn Barra(caminho: String, on_aviso: EventHandler<String>) -> Element {
                     };
                     let (resposta, aviso) = responder(pedido, &cofre, &caminho, &carimbo);
                     if resposta.is_none() && comentario.is_some() {
+                        recusa.set(None);
                         comentando.set(comentario);
                     }
                     if let Some(aviso) = aviso {
@@ -359,6 +358,7 @@ pub fn Barra(caminho: String, on_aviso: EventHandler<String>) -> Element {
                 DialogoComentario {
                     trecho,
                     autor,
+                    aviso: recusa.read().clone().unwrap_or_default(),
                     on_cancelar: move |_| {
                         comentando.set(None);
                         if let Some(canal) = desistir.get() {
@@ -371,25 +371,20 @@ pub fn Barra(caminho: String, on_aviso: EventHandler<String>) -> Element {
                         }
                     },
                     on_ok: move |(comentario, nome): (String, String)| {
-                        comentando.set(None);
                         if nome.trim() != arquivos.autor()
                             && let Err(e) = arquivos.salvar_autor(&nome)
                         {
                             on_aviso.call(e);
                         }
                         let hoje = chrono::Local::now().date_naive();
-                        let (resposta, aviso) = gravar_comentario(
-                            &pedido,
-                            &caminho,
-                            &comentario,
-                            &nome,
-                            hoje,
-                        );
-                        if let Some(aviso) = aviso {
-                            on_aviso.call(aviso);
-                        }
-                        if let Some(canal) = canal.get() {
-                            let _ = canal.send(resposta);
+                        match gravar_comentario(&pedido, &caminho, &comentario, &nome, hoje) {
+                            Ok(resposta) => {
+                                comentando.set(None);
+                                if let Some(canal) = canal.get() {
+                                    let _ = canal.send(resposta);
+                                }
+                            }
+                            Err(motivo) => recusa.set(Some(motivo)),
                         }
                     },
                 }
@@ -570,12 +565,11 @@ mod testes {
         };
         assert_eq!(trecho_de(&c), "dois");
         let dia = chrono::NaiveDate::from_ymd_opt(2026, 12, 30).unwrap();
-        let (r, aviso) = gravar_comentario(&c, "Nota.md", "ver", "Ana", dia);
-        assert_eq!(aviso, None);
+        let r = gravar_comentario(&c, "Nota.md", "ver", "Ana", dia).unwrap();
         assert_eq!(r.m.unwrap().novo, "==dois==%%Ana 2026-12-30: ver%%");
-        let (r, aviso) = gravar_comentario(&c, "Nota.md", "  ", "", dia);
-        assert_eq!(r.m, None);
-        assert!(aviso.unwrap().contains("vazio"));
+        // Recusa depois de escrever: nenhuma resposta para o JavaScript (o diálogo fica).
+        let motivo = gravar_comentario(&c, "Nota.md", "  ", "", dia).unwrap_err();
+        assert!(motivo.contains("vazio"));
     }
 
     #[test]

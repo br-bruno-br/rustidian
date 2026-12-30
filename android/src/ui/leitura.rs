@@ -123,26 +123,28 @@ pub fn Leitura(caminho: String) -> Element {
                                 ))),
                             }
                         }
-                        Some(Toque::Resolver(i)) => {
-                            let comentario = pagina
-                                .peek()
-                                .as_ref()
-                                .and_then(|p| p.comentarios.get(i).cloned());
-                            let base = aberta.peek().as_ref().ok().cloned();
-                            let (Some(comentario), Some(base)) = (comentario, base) else {
-                                continue;
+                        Some(Toque::Resolver(i, versao)) => {
+                            let feito = {
+                                let pagina = pagina.peek();
+                                let base = aberta.peek();
+                                let (Some(pagina), Ok(base)) = (pagina.as_ref(), base.as_ref())
+                                else {
+                                    continue;
+                                };
+                                leitura::tocar_resolver(&cofre, &caminho, base, pagina, i, versao)
                             };
-                            match leitura::resolver_comentario(&cofre, &caminho, &base, &comentario)
-                            {
-                                Ok(novo) => aberta.set(Ok(novo)),
-                                Err(ErroTarefa::Mudou | ErroTarefa::Sumiu) => {
+                            match feito {
+                                // Toque de uma página que já foi trocada.
+                                None => {}
+                                Some(Ok(novo)) => aberta.set(Ok(novo)),
+                                Some(Err(ErroTarefa::Mudou | ErroTarefa::Sumiu)) => {
                                     aberta.set(cofre.ler_nota(&caminho).map_err(|e| explicar(&e)));
                                     aviso.set(Some(
                                         "A nota mudou fora do app e não mexi nela. Mostrei a versão atual."
                                             .into(),
                                     ));
                                 }
-                                Err(ErroTarefa::Disco(e)) => aviso.set(Some(format!(
+                                Some(Err(ErroTarefa::Disco(e))) => aviso.set(Some(format!(
                                     "Não consegui resolver o comentário: {}",
                                     explicar(&e)
                                 ))),
