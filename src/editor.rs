@@ -509,9 +509,12 @@ impl Markdown {
                         mark_stack.push((element, range, style));
                     }
                     Some(crate::inline_style::Tag::Close(element)) => {
-                        // `<mark>a <u>b</mark> c</u>`: as marcas cruzadas casam cada uma com a sua.
-                        if let Some(index) =
-                            mark_stack.iter().rposition(|(open, _, _)| *open == element)
+                        // `<u>` se casa à parte de `<mark>` e `<span>`: cruzados, como em
+                        // `<mark>a <u>b</mark> c</u>`, cada um fecha o seu.
+                        let underline = crate::inline_style::Element::Underline;
+                        if let Some(index) = mark_stack.iter().rposition(|(open, _, _)| {
+                            (*open == underline) == (element == underline)
+                        }) && mark_stack[index].0 == element
                         {
                             let (_, opening, style) = mark_stack.remove(index);
                             marks.push((opening, range, style));
