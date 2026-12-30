@@ -662,30 +662,45 @@ const grupos = {
       await dorme(1500);
       exigir(ler(nota) === 'outro trecho', `cancelar mudou o arquivo: ${JSON.stringify(ler(nota))}`);
     });
-    await caso('cartão de link e tarefa dentro da coluna na Leitura', async () => {
-      const texto = 'https://docs.google.com/spreadsheets/d/exemplo\n\n> [!multi-column]\n>\n> > [!todo] A fazer\n> > - [ ] pão 🦀\n> > - [ ] café\n>\n> > [!note] Fazendo\n> > - [ ] ação\n\n%%só meu%%\n';
-      writeFileSync(`${SAIDA}/blocos.md`, texto);
+    const linkado = 'https://docs.google.com/spreadsheets/d/exemplo\n\nveja [o site](https://exemplo.com) aqui\n\n> [!multi-column]\n>\n> > [!todo] A fazer\n> > - [ ] pão 🦀\n> > - [ ] café\n>\n> > [!note] Fazendo\n> > - [ ] ação\n\n%%só meu%%\n';
+    const abrirBlocos = async () => {
+      writeFileSync(`${SAIDA}/blocos.md`, linkado);
       colocar(`${SAIDA}/blocos.md`, `${COFRE}/Blocos.md`);
       await reiniciar();
       await abrirNota('Blocos');
       await tocar(q('.topo button.alterna'), 2000);
       await ate('o cartão', () => js(`!!${q('.leitura .cartao-link')}`));
+    };
+    await caso('cartão de link e tarefa dentro da coluna na Leitura', async () => {
+      await abrirBlocos();
       const visto = await js(`${q('.leitura .cartao-link')}.innerText`);
       exigir(visto.includes('docs.google.com') && visto.includes('Google Drive · planilha'), `cartão: ${JSON.stringify(visto)}`);
+      exigir((await js(`document.querySelectorAll('.leitura .cartao-link').length`)) === 1, 'o link no meio da frase virou cartão');
       exigir(await js(`!${q('.leitura')}.innerText.includes('só meu')`), 'o comentário solto apareceu');
       foto('cartao-e-colunas');
       await tocar(q('.leitura [data-t="2"]'), 1200);
-      await arquivoFica('Blocos.md', texto.replace('- [ ] ação', '- [x] ação'));
+      await arquivoFica('Blocos.md', linkado.replace('- [ ] ação', '- [x] ação'));
       foto('tarefa-na-coluna');
-      // O toque no cartão sai pelo mesmo caminho dos links de hoje: outro app vem para a frente
-      // ou o app avisa que não conseguiu abrir.
-      await tocar(q('.leitura .cartao-link'), 4000);
-      const frente = naFrente();
-      const aviso = await js(`${q('.aviso span')}?.textContent ?? ''`).catch(() => '');
-      foto('depois-do-cartao');
-      exigir(!frente.includes(PACOTE) || aviso, `nada aconteceu ao tocar no cartão: ${frente}`);
+    });
+    // O cartão usa o caminho de abertura dos links de hoje (`am start` de dentro do app). O caso
+    // confere que o toque chega lá e compara com um link comum; o que o Android fez vai escrito.
+    await caso('tocar no cartão faz o mesmo que tocar num link comum', async () => {
+      const recusas = () => Number(sh(`logcat -d -s ActivityTaskManager:W | grep -c 'Permission Denial: package=com.android.shell' || true`).trim());
+      const tocarEVer = async (seletor) => {
+        await abrirBlocos();
+        const antes = recusas();
+        await tocar(q(seletor), 4000);
+        const frente = naFrente();
+        foto('depois-do-toque');
+        if (!frente.includes(PACOTE)) return 'abriu outro app';
+        if (recusas() > antes) return 'o Android recusou o `am start` do app (Permission Denial)';
+        throw new Error(`${seletor}: o toque não chegou a abrir nada: ${frente}`);
+      };
+      const cartao = await tocarEVer('.leitura .cartao-link');
+      const comum = await tocarEVer('.leitura .link-web');
       await reiniciar();
-      return `frente: ${frente.replace(/\s+/g, ' ')}; aviso: ${aviso || 'nenhum'}`;
+      exigir(cartao === comum, `cartão: ${cartao}; link comum: ${comum}`);
+      return `cartão e link comum: ${cartao}`;
     });
   },
 
