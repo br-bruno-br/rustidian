@@ -20,6 +20,11 @@
 
 use std::ops::Range;
 
+use chrono::NaiveDate;
+
+use super::comentarios;
+use super::markdown;
+
 /// A menor troca a fazer no campo de texto.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Mudanca {
@@ -46,6 +51,8 @@ pub enum Bloco {
     Callout,
     Equacao,
     Mermaid,
+    /// `[!multi-column]` com este número de colunas.
+    Colunas(u8),
 }
 
 /// O que um botão da barra pede.
@@ -88,6 +95,8 @@ impl Bloco {
             "callout" => Self::Callout,
             "equacao" => Self::Equacao,
             "mermaid" => Self::Mermaid,
+            "colunas2" => Self::Colunas(2),
+            "colunas3" => Self::Colunas(3),
             _ => return None,
         })
     }
@@ -237,6 +246,180 @@ pub fn inserir_anexo(texto: &str, selecao: Range<usize>, nome: &str) -> Option<M
     depois.replace_range(inicio..fim, &bloco);
     let cursor = inicio + bloco.len();
     Some(mudanca(texto, depois, cursor..cursor, a))
+}
+
+// ---------------------------------------------------------------- comentários
+
+/// Por que o trecho escolhido não pode ser comentado.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Recusa {
+    SemSelecao,
+    Desenho,
+    VariasLinhas,
+    Lugar,
+    JaComentado,
+    SemTexto,
+}
+
+impl Recusa {
+    pub fn aviso(self) -> &'static str {
+        match self {
+            Self::SemSelecao => "Selecione um trecho para comentar.",
+            Self::Desenho => "Notas do Excalidraw não recebem comentários.",
+            Self::VariasLinhas => "Para comentar, selecione um trecho de uma linha só.",
+            Self::Lugar => {
+                "Não dá para comentar esse trecho. Escolha palavras fora de código, fórmula, link e propriedades, sem cortar um negrito ou um marca-texto ao meio. Um %% solto antes do trecho também impede."
+            }
+            Self::JaComentado => "Esse trecho já tem um comentário.",
+            Self::SemTexto => "O comentário ficou vazio.",
+        }
+    }
+}
+
+/// Onde o texto da linha começa, depois de recuo, `>`, marcador, caixa, `#` e `[!tipo]`.
+fn comeco_do_conteudo(linha: &str) -> usize {
+    let p = partes(linha);
+    let n = linha.len() - p.conteudo.len();
+    if linha[..n].contains('>')
+        && let Some(resto) = p.conteudo.strip_prefix("[!")
+        && let Some((_, depois)) = resto.split_once(']')
+    {
+        let depois = depois.strip_prefix(['-', '+']).unwrap_or(depois);
+        return linha.len() - depois.trim_start().len();
+    }
+    n
+}
+
+/// Há um endereço escrito solto na linha que toca `a..b` (posições na linha)?
+fn toca_endereco(linha: &str, a: usize, b: usize) -> bool {
+    let minuscula = linha.to_ascii_lowercase();
+    ["http://", "https://"].iter().any(|esquema| {
+        minuscula.match_indices(esquema).any(|(inicio, _)| {
+            let fim = linha[inicio..]
+                .find(|c: char| c.is_whitespace() || c == '<' || c == '>')
+                .map_or(linha.len(), |f| inicio + f);
+            inicio < b && a < fim
+        })
+    })
+}
+
+/// Comenta o trecho selecionado: `==trecho==%%[Autor ]AAAA-MM-DD: texto%%`. Um trecho já marcado
+/// ganha só o `%%`. Antes de devolver, o resultado é relido: se o comentário não ficaria preso
+/// ao trecho, ou se a nota mudaria de forma, nada é feito.
+pub fn comentar(
+    texto: &str,
+    selecao: Range<usize>,
+    caminho: &str,
+    comentario: &str,
+    autor: &str,
+    data: NaiveDate,
+) -> Result<Mudanca, Recusa> {
+    let (a, b) = bytes_da_selecao(texto, selecao).ok_or(Recusa::Lugar)?;
+    if comentarios::e_desenho(caminho, texto) {
+        return Err(Recusa::Desenho);
+    }
+    let escolhido = &texto[a..b];
+    if escolhido.trim().is_empty() {
+        return Err(Recusa::SemSelecao);
+    }
+    let mut a = a + escolhido.len() - escolhido.trim_start().len();
+    let b = a + escolhido.trim().len();
+    if texto[a..b].contains('\n') {
+        return Err(Recusa::VariasLinhas);
+    }
+    if a < fim_do_front_matter(texto) {
+        return Err(Recusa::Lugar);
+    }
+    // Quem seleciona desde o começo da linha não leva o marcador da lista junto.
+    let inicio = inicio_da_linha(texto, a);
+    let linha = &texto[inicio..fim_da_linha(texto, a)];
+    a = a.max(inicio + comeco_do_conteudo(linha));
+    if a >= b {
+        return Err(Recusa::Lugar);
+    }
+    a = b - texto[a..b].trim_start().len();
+    let toca = |r: &Range<usize>| r.start < b && a < r.end;
+    if texto[a..b].contains("%%")
+        || toca_endereco(linha, a - inicio, b - inicio)
+        || comentarios::achar(texto, caminho).iter().any(toca)
+    {
+        return Err(Recusa::Lugar);
+    }
+    let zonas = comentarios::zonas(texto);
+    let antes = markdown::estrutura(texto, caminho);
+    let tocadas: Vec<(usize, usize)> = antes
+        .marcas
+        .iter()
+        .copied()
+        .filter(|&(abre, fecha)| toca(&(abre..fecha + 2)))
+        .collect();
+    let marcado = match tocadas[..] {
+        [] => None,
+        [(abre, fecha)] if a >= abre && b <= fecha + 2 => Some((abre, fecha)),
+        _ => return Err(Recusa::Lugar),
+    };
+    match marcado {
+        Some((abre, fecha)) => {
+            if antes.comentarios.iter().any(|c| c.fecha == fecha) {
+                return Err(Recusa::JaComentado);
+            }
+            if zonas
+                .links
+                .iter()
+                .any(|l| l.start < abre && l.end >= fecha + 2)
+            {
+                return Err(Recusa::Lugar);
+            }
+        }
+        None => {
+            if zonas.links.iter().chain(&zonas.literais).any(toca)
+                || texto[..a].ends_with(['=', '\\'])
+                || texto[b..].starts_with('=')
+                || texto[a..b].starts_with('=')
+                || texto[a..b].ends_with(['=', '\\'])
+            {
+                return Err(Recusa::Lugar);
+            }
+        }
+    }
+    // Numa tabela, um `|` digitado partiria a célula.
+    let na_tabela = zonas.tabelas.iter().any(|t| t.contains(&a));
+    let limpo = |s: &str| {
+        if na_tabela {
+            s.replace('|', "/")
+        } else {
+            s.to_string()
+        }
+    };
+    let (comentario, autor) = (limpo(comentario), limpo(autor));
+    // Uma crase solta no comentário pode prender o `%%` de fecho: vira apóstrofo.
+    for tentativa in [comentario.clone(), comentario.replace('`', "'")] {
+        let corpo = comentarios::montar(&autor, data, &tentativa).ok_or(Recusa::SemTexto)?;
+        let mut t = texto.to_string();
+        let (abre, fecha, cursor, marcas_novas) = match marcado {
+            Some((abre, fecha)) => {
+                t.insert_str(fecha + 2, &corpo);
+                (abre, fecha, fecha + 2 + corpo.len(), 0)
+            }
+            None => {
+                t.insert_str(b, &format!("=={corpo}"));
+                t.insert_str(a, "==");
+                (a, b + 2, b + 4 + corpo.len(), 1)
+            }
+        };
+        let depois = markdown::estrutura(&t, caminho);
+        if depois.blocos == antes.blocos
+            && depois.marcas.len() == antes.marcas.len() + marcas_novas
+            && depois.comentarios.len() == antes.comentarios.len() + 1
+            && depois
+                .comentarios
+                .iter()
+                .any(|c| c.abre == abre && c.fecha == fecha)
+        {
+            return Ok(mudanca(texto, t, cursor..cursor, a));
+        }
+    }
+    Err(Recusa::Lugar)
 }
 
 // ---------------------------------------------------------------- marcas
@@ -613,7 +796,12 @@ fn ja_e(texto: &str, primeira: usize, ultima: usize, bloco: Bloco) -> bool {
 fn transformar(texto: &str, a: usize, b: usize, bloco: Bloco) -> Option<Feito> {
     if matches!(
         bloco,
-        Bloco::Tabela | Bloco::Divisor | Bloco::Callout | Bloco::Equacao | Bloco::Mermaid
+        Bloco::Tabela
+            | Bloco::Divisor
+            | Bloco::Callout
+            | Bloco::Equacao
+            | Bloco::Mermaid
+            | Bloco::Colunas(_)
     ) {
         return inserir(texto, a, b, bloco);
     }
@@ -776,6 +964,26 @@ fn bloco_na_linha(texto: &str, inicio: usize, fim: usize, bloco: Bloco) -> Optio
             let antes = if anterior_e_citacao { nl } else { "" };
             let mut pronto = format!("{antes}{recuo}> [!note]{nl}{recuo}> ");
             let cursor = inicio + pronto.len();
+            if abaixo {
+                pronto.push_str(nl);
+            }
+            t.replace_range(inicio..fim, &pronto);
+            cursor
+        }
+        Bloco::Colunas(colunas) => {
+            // O formato de docs/bruno/PLANO-BLOCOS.md: a linha `>` vazia separa as colunas.
+            let antes = if anterior_e_citacao { nl } else { "" };
+            let mut pronto = format!("{antes}{recuo}> [!multi-column]{nl}{recuo}>{nl}");
+            let mut cursor = 0;
+            for i in 1..=colunas {
+                if i > 1 {
+                    pronto.push_str(&format!("{nl}{recuo}>{nl}"));
+                }
+                pronto.push_str(&format!("{recuo}> > [!note] Coluna {i}{nl}{recuo}> > "));
+                if i == 1 {
+                    cursor = inicio + pronto.len();
+                }
+            }
             if abaixo {
                 pronto.push_str(nl);
             }
@@ -1553,6 +1761,161 @@ mod testes {
     }
 
     #[test]
+    fn inserir_duas_e_tres_colunas() {
+        let n = |b| Inserir(b);
+        let duas =
+            "> [!multi-column]\n>\n> > [!note] Coluna 1\n> > ¦\n>\n> > [!note] Coluna 2\n> > ";
+        assert_eq!(faz("¦", n(Bloco::Colunas(2))), duas);
+        assert_eq!(
+            faz("¦", n(Bloco::Colunas(3))),
+            format!("{duas}\n>\n> > [!note] Coluna 3\n> > ")
+        );
+        assert_eq!(
+            faz("texto¦", n(Bloco::Colunas(2))),
+            format!("texto\n{duas}")
+        );
+        assert_eq!(
+            faz("> x\n¦", n(Bloco::Colunas(2))),
+            format!("> x\n\n{duas}")
+        );
+        assert_eq!(
+            faz("um¦\r\ndois", n(Bloco::Colunas(2))),
+            format!("um\r\n{}\r\n\r\ndois", duas.replace('\n', "\r\n"))
+        );
+        assert_eq!(faz("```\n¦\n```", n(Bloco::Colunas(2))), "nada");
+        assert_eq!(faz("---\nk: v¦\n---\n", n(Bloco::Colunas(2))), "nada");
+        assert_eq!(
+            Acao::de_codigo("novo-colunas3"),
+            Some(Inserir(Bloco::Colunas(3)))
+        );
+    }
+
+    fn dia() -> NaiveDate {
+        NaiveDate::from_ymd_opt(2026, 12, 30).unwrap()
+    }
+
+    fn comenta_com(marcado: &str, comentario: &str, autor: &str) -> Result<String, Recusa> {
+        let (texto, sel) = ler(marcado);
+        comentar(&texto, sel, "n.md", comentario, autor, dia()).map(|m| refeito(&texto, &m))
+    }
+
+    fn comenta(marcado: &str) -> Result<String, Recusa> {
+        comenta_com(marcado, "ver", "")
+    }
+
+    #[test]
+    fn comentar_marca_o_trecho_e_cola_o_comentario() {
+        const C: &str = "%%2026-12-30: ver%%";
+        assert_eq!(
+            comenta("deve durar ¦duas semanas¦, sim"),
+            Ok(format!("deve durar ==duas semanas=={C}¦, sim"))
+        );
+        assert_eq!(
+            comenta_com("🦀 ¦ação¦\r\nfim", "a\nb %% c", "Ana"),
+            Ok("🦀 ==ação==%%Ana 2026-12-30: a b % c%%¦\r\nfim".to_string())
+        );
+        // Espaços nas pontas e o marcador da linha ficam de fora.
+        assert_eq!(comenta("a¦ b ¦c"), Ok(format!("a ==b=={C}¦ c")));
+        assert_eq!(comenta("¦- [ ] pão¦"), Ok(format!("- [ ] ==pão=={C}¦")));
+        assert_eq!(comenta("¦## Título¦"), Ok(format!("## ==Título=={C}¦")));
+        assert_eq!(
+            comenta("> [!note] ¦oi¦"),
+            Ok(format!("> [!note] ==oi=={C}¦"))
+        );
+        assert_eq!(
+            comenta("> > ¦em coluna¦"),
+            Ok(format!("> > ==em coluna=={C}¦"))
+        );
+        assert_eq!(
+            comenta("| ¦a¦ | b |\n|---|---|\n"),
+            Ok(format!("| ==a=={C}¦ | b |\n|---|---|\n"))
+        );
+        assert_eq!(comenta("**¦forte¦**"), Ok(format!("**==forte=={C}¦**")));
+        assert_eq!(comenta("¦**forte**¦"), Ok(format!("==**forte**=={C}¦")));
+        // Trecho já marcado ganha só o `%%`, escolhido por dentro ou com os `==`.
+        for marcado in ["a ==¦duas¦== b", "a ¦==duas==¦ b", "a ==du¦as¦== b"] {
+            assert_eq!(
+                comenta(marcado),
+                Ok(format!("a ==duas=={C}¦ b")),
+                "{marcado}"
+            );
+        }
+        assert_eq!(
+            comenta_com("¦x¦ e `y`", "usa `z", ""),
+            Ok("==x==%%2026-12-30: usa 'z%%¦ e `y`".to_string())
+        );
+        let tabela = comenta_com("| ¦a¦ |\n|---|\n", "x|y", "").unwrap();
+        assert!(tabela.contains("%%2026-12-30: x/y%%"), "{tabela}");
+    }
+
+    #[test]
+    fn comentar_recusa_o_que_estragaria_a_nota() {
+        assert_eq!(comenta("a¦b"), Err(Recusa::SemSelecao));
+        assert_eq!(comenta("a¦ ¦b"), Err(Recusa::SemSelecao));
+        assert_eq!(comenta("¦a\nb¦"), Err(Recusa::VariasLinhas));
+        assert!(comenta("==a==%%2026-01-01: x%% ¦b¦").is_ok());
+        assert_eq!(
+            comenta("==¦a¦==%%2026-01-01: x%%"),
+            Err(Recusa::JaComentado)
+        );
+        assert_eq!(comenta_com("¦a¦", " \n ", ""), Err(Recusa::SemTexto));
+        for marcado in [
+            "`¦x¦`",
+            "a `b¦c` d¦",
+            "```\n¦x¦\n```",
+            "$¦x¦$",
+            "---\nk: ¦v¦\n---\n",
+            "[¦texto¦](https://a.com)",
+            "[texto](https://¦a¦.com)",
+            "[[¦Nota¦]]",
+            "veja https://¦a¦.com/x",
+            "<¦div¦>",
+            "¦- ¦item",
+            "**a ¦b** c¦",
+            "==a ¦b== c¦",
+            "¦a ==b== c¦",
+            "a %%¦escondido¦%% b",
+            "a =¦b¦ c",
+            "| a |\n|¦---¦|\n",
+            "100%% certo\n\n¦a¦",
+            "# t\n¦---¦\n",
+        ] {
+            assert_eq!(comenta(marcado), Err(Recusa::Lugar), "{marcado:?}");
+        }
+        let (texto, sel) = ler("---\nexcalidraw-plugin: parsed\n---\n¦a¦");
+        assert_eq!(
+            comentar(&texto, sel, "n.md", "x", "", dia()),
+            Err(Recusa::Desenho)
+        );
+    }
+
+    /// Em qualquer seleção, comentar ou recusa ou só acrescenta `==` e um `%%…%%`.
+    #[test]
+    fn comentar_em_qualquer_selecao_nunca_perde_texto() {
+        for texto in [
+            "",
+            "a",
+            "🦀é **n** ==m== `c` [l](https://a.com) $f$\r\n- [ ] 🎉 100%%\r\n",
+            "---\nk: v\n---\n> [!note] T\n> x %%y%% z\n\n| a | b |\n|---|---|\n",
+        ] {
+            let n = texto.encode_utf16().count();
+            for a in 0..=n {
+                for b in a..=n {
+                    let Ok(m) = comentar(texto, a..b, "n.md", "c", "", dia()) else {
+                        continue;
+                    };
+                    let mut u: Vec<u16> = texto.encode_utf16().collect();
+                    u.splice(m.trecho.clone(), m.novo.encode_utf16());
+                    let novo = String::from_utf16(&u).unwrap();
+                    let sem = novo.replacen("%%2026-12-30: c%%", "", 1);
+                    assert_ne!(sem, novo);
+                    assert_eq!(sem.replace("==", ""), texto.replace("==", ""), "{a}..{b}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn codigos_dos_botoes() {
         assert_eq!(Acao::de_codigo("negrito"), Some(Acao::Negrito));
         assert_eq!(Acao::de_codigo("link-interno"), Some(Acao::LinkInterno));
@@ -1611,6 +1974,8 @@ mod testes {
             "novo-callout",
             "novo-equacao",
             "novo-mermaid",
+            "novo-colunas2",
+            "novo-colunas3",
         ];
         for texto in textos {
             let n = texto.encode_utf16().count();

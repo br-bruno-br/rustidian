@@ -239,7 +239,10 @@ pub fn Nota(caminho: String) -> Element {
             {editor(aberta.read().clone(), versao(), aviso)}
             // A barra fica fora do `editor`: o campo pode ser refeito (recarga) sem desligá-la.
             if aberta.read().is_ok() {
-                Barra { on_aviso: move |msg| aviso.set(Some(msg)) }
+                Barra {
+                    caminho: caminho.clone(),
+                    on_aviso: move |msg| aviso.set(Some(msg)),
+                }
             }
             {dialogo}
         }

@@ -5,6 +5,7 @@
 //! - `config.json`: endereço, nome do aparelho, token e se está conectado;
 //! - `estado.redb`: o banco do `nota-sync` (o que já foi sincronizado e o diário). É só cache:
 //!   apagá-lo faz o próximo ciclo recomeçar do zero sem perder nota.
+//! - `autor.txt`: o "Seu nome nos comentários" (só existe se o dono escreveu um).
 //!
 //! **A frase-senha nunca vai para arquivo**, nem a chave derivada: ver "Decisão da frase" no
 //! PLANO (R7b-3). O token fica aqui porque o Android não tem, sem JNI, um cofre de credenciais
@@ -96,6 +97,21 @@ impl Arquivos {
         Ok(())
     }
 
+    /// "Seu nome nos comentários". Vazio por padrão: só o dono escreve, nunca sai do nome do
+    /// aparelho, da conta ou do sistema. Arquivo próprio, para conectar e desconectar não
+    /// mexerem nele.
+    pub fn autor(&self) -> String {
+        fs::read_to_string(self.pasta.join("autor.txt"))
+            .map(|s| s.trim().to_string())
+            .unwrap_or_default()
+    }
+
+    pub fn salvar_autor(&self, nome: &str) -> Result<(), String> {
+        let erro = |e: std::io::Error| format!("Não consegui guardar o seu nome: {e}");
+        fs::create_dir_all(&self.pasta).map_err(erro)?;
+        disco::escrever_atomico(&self.pasta, "autor.txt", nome.trim().as_bytes()).map_err(erro)
+    }
+
     /// O banco de estado é cache do que já foi sincronizado; uma conexão nova começa limpa
     /// (o estado antigo é de outro servidor).
     pub fn esquecer_banco(&self) {
@@ -142,6 +158,24 @@ mod testes {
             assert!(!json.contains(proibido), "{json}");
         }
         assert!(!format!("{aj:?}").contains("segredo-do-token"));
+    }
+
+    #[test]
+    fn o_nome_nos_comentarios_nasce_vazio_e_sobrevive_a_config() {
+        let t = tempfile::tempdir().unwrap();
+        let a = Arquivos::em(t.path().join("sync"));
+        a.salvar(&Ajustes {
+            aparelho: "Pixel".into(),
+            ..Ajustes::default()
+        })
+        .unwrap();
+        assert_eq!(a.autor(), "");
+        a.salvar_autor("  João  ").unwrap();
+        a.salvar(&Ajustes::default()).unwrap();
+        a.esquecer_banco();
+        assert_eq!(a.autor(), "João");
+        a.salvar_autor("").unwrap();
+        assert_eq!(a.autor(), "");
     }
 
     #[test]

@@ -18,6 +18,8 @@ pub struct Servicos {
     pub aviso: Option<String>,
     /// A sincronização deste cofre.
     pub sync: Sincronia,
+    /// A pasta de estado do app (fora do cofre).
+    pub arquivos: Arquivos,
 }
 
 impl Servicos {
@@ -41,11 +43,13 @@ impl Servicos {
                 crate::logica::cofre::explicar(&e)
             )
         })?;
-        let sync = Sincronia::nova(cofre.clone(), Arquivos::em(estado), Tempos::default());
+        let arquivos = Arquivos::em(estado);
+        let sync = Sincronia::nova(cofre.clone(), arquivos.clone(), Tempos::default());
         Ok(Self {
             cofre,
             aviso: local.aviso,
             sync,
+            arquivos,
         })
     }
 }

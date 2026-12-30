@@ -18,6 +18,8 @@ use crate::logica::cofre::Cofre;
 use crate::logica::formatar::{self, Acao, Mudanca};
 use crate::servicos::Servicos;
 
+use super::dialogo::DialogoComentario;
+
 const SCRIPT: &str = concat!(include_str!("enter.js"), include_str!("barra.js"));
 const DESLIGAR: &str = "if (window.__barraOff) window.__barraOff();";
 
@@ -51,8 +53,19 @@ pub enum Pedido {
         fim: usize,
         nome: String,
     },
+    /// "Comentar" o trecho selecionado: o texto do comentário é pedido num diálogo.
+    Comentar(Comentando),
     /// Um aviso para o dono (imagem recusada no próprio JavaScript).
     Aviso { msg: String },
+}
+
+/// O pedido de comentário que espera o diálogo.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Comentando {
+    pub id: u32,
+    pub texto: String,
+    pub ini: usize,
+    pub fim: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -85,11 +98,36 @@ pub struct Resposta {
     pub nome: Option<String>,
 }
 
+/// O comentário que o diálogo confirmou: a troca no texto em que o dono o pediu.
+pub fn gravar_comentario(
+    c: &Comentando,
+    caminho: &str,
+    comentario: &str,
+    autor: &str,
+    data: chrono::NaiveDate,
+) -> (Resposta, Option<String>) {
+    let feito = formatar::comentar(&c.texto, c.ini..c.fim, caminho, comentario, autor, data);
+    let (m, aviso) = match feito {
+        Ok(m) => (Some(Troca::from(m)), None),
+        Err(recusa) => (None, Some(recusa.aviso().to_string())),
+    };
+    (
+        Resposta {
+            id: c.id,
+            m,
+            nome: None,
+        },
+        aviso,
+    )
+}
+
 /// Atende um pedido. Devolve a resposta para o JavaScript (se ele espera uma) e o aviso para a
-/// tela (se há o que dizer). `carimbo` entra no nome da imagem nova.
+/// tela (se há o que dizer). `carimbo` entra no nome da imagem nova. Um "Comentar" que pode ser
+/// feito não tem resposta ainda: ela vem de `gravar_comentario`.
 pub fn responder(
     pedido: Pedido,
     cofre: &Cofre,
+    caminho: &str,
     carimbo: &str,
 ) -> (Option<Resposta>, Option<String>) {
     let resposta = |id, m: Option<Mudanca>, nome| {
@@ -138,6 +176,14 @@ pub fn responder(
             let m = formatar::inserir_anexo(&texto, ini..fim, &nome);
             (resposta(id, m, None), None)
         }
+        Pedido::Comentar(c) => {
+            // Conferido antes de pedir o texto, para não recusar depois de o dono escrever.
+            let data = chrono::Local::now().date_naive();
+            match formatar::comentar(&c.texto, c.ini..c.fim, caminho, "x", "", data) {
+                Ok(_) => (None, None),
+                Err(recusa) => (resposta(c.id, None, None), Some(recusa.aviso().to_string())),
+            }
+        }
         Pedido::Aviso { msg } => (None, Some(msg)),
     }
 }
@@ -153,6 +199,7 @@ const REFAZER: &str = "M15 5l5 5-5 5M20 10H10a5.500 5.500 0 0 0 0 11h3";
 const TECLADO: &str =
     "M3 4h18v11H3zM7 8v.01M11 8v.01M15 8v.01M18 8v.01M8 11.500h8M9 18.500l3 3 3-3";
 const VOLTAR: &str = "M14 6l-6 6 6 6";
+const COMENTAR: &str = "M4 5h16v11H10l-6 4zM8 9h8M8 12h5";
 const LINK: &str =
     "M9 15l6-6M10 7l2-2a4.500 4.500 0 0 1 6.5 6.5l-2 2M14 17l-2 2a4.500 4.500 0 0 1-6.5-6.5l2-2";
 
@@ -173,7 +220,7 @@ fn desenho(traco: &'static str) -> Element {
 }
 
 /// Os itens do "+": (ação, marca Markdown, nome).
-const INSERIR: [(&str, &str, &str); 14] = [
+const INSERIR: [(&str, &str, &str); 16] = [
     ("novo-tarefa", "- [ ]", "Tarefa"),
     ("novo-lista", "-", "Lista"),
     ("novo-numerada", "1.", "Numerada"),
@@ -186,6 +233,8 @@ const INSERIR: [(&str, &str, &str); 14] = [
     ("novo-tabela", "| |", "Tabela"),
     ("novo-divisor", "---", "Divisor"),
     ("novo-callout", "[!note]", "Callout"),
+    ("novo-colunas2", "▯▯", "2 colunas"),
+    ("novo-colunas3", "▯▯▯", "3 colunas"),
     ("novo-equacao", "$$", "Equação"),
     ("novo-mermaid", "mermaid", "Diagrama"),
 ];
@@ -229,20 +278,35 @@ fn painel(nome: &'static str, titulo: &'static str, itens: &[(&str, &str, &str)]
     }
 }
 
+/// O começo do trecho selecionado, para o diálogo mostrar.
+fn trecho_de(c: &Comentando) -> String {
+    let unidades: Vec<u16> = c.texto.encode_utf16().collect();
+    let (a, b) = (c.ini.min(c.fim), c.ini.max(c.fim));
+    let trecho = String::from_utf16_lossy(unidades.get(a..b).unwrap_or_default());
+    let trecho = trecho.trim();
+    match trecho.char_indices().nth(60) {
+        Some((corte, _)) => format!("{}…", &trecho[..corte]),
+        None => trecho.to_string(),
+    }
+}
+
 /// A barra e os dois painéis. `on_aviso` recebe o que a tela deve dizer ao dono.
 #[component]
-pub fn Barra(on_aviso: EventHandler<String>) -> Element {
+pub fn Barra(caminho: String, on_aviso: EventHandler<String>) -> Element {
     let servicos = use_context::<Servicos>();
 
     // Guardado para avisar o JavaScript quando a tela sair (ele espera no `recv`).
     let ligado = use_hook(|| Rc::new(Cell::new(None::<document::Eval>)));
+    let mut comentando = use_signal(|| None::<Comentando>);
 
     use_future({
         let cofre = servicos.cofre.clone();
         let ligado = ligado.clone();
+        let caminho = caminho.clone();
         move || {
             let cofre = cofre.clone();
             let ligado = ligado.clone();
+            let caminho = caminho.clone();
             async move {
                 let mut canal = document::eval(SCRIPT);
                 ligado.set(Some(canal));
@@ -251,7 +315,14 @@ pub fn Barra(on_aviso: EventHandler<String>) -> Element {
                         continue;
                     };
                     let carimbo = chrono::Local::now().format("%Y-%m-%d %H%M%S").to_string();
-                    let (resposta, aviso) = responder(pedido, &cofre, &carimbo);
+                    let comentario = match &pedido {
+                        Pedido::Comentar(c) => Some(c.clone()),
+                        _ => None,
+                    };
+                    let (resposta, aviso) = responder(pedido, &cofre, &caminho, &carimbo);
+                    if resposta.is_none() && comentario.is_some() {
+                        comentando.set(comentario);
+                    }
                     if let Some(aviso) = aviso {
                         on_aviso.call(aviso);
                     }
@@ -264,12 +335,67 @@ pub fn Barra(on_aviso: EventHandler<String>) -> Element {
         }
     });
 
-    use_drop(move || {
-        let _ = document::eval(DESLIGAR);
-        if let Some(canal) = ligado.get() {
-            let _ = canal.send(serde_json::json!({ "fim": true }));
+    use_drop({
+        let ligado = ligado.clone();
+        move || {
+            let _ = document::eval(DESLIGAR);
+            if let Some(canal) = ligado.get() {
+                let _ = canal.send(serde_json::json!({ "fim": true }));
+            }
         }
     });
+
+    let dialogo = match comentando.read().clone() {
+        None => rsx! {},
+        Some(pedido) => {
+            let trecho = trecho_de(&pedido);
+            let autor = servicos.arquivos.autor();
+            let arquivos = servicos.arquivos.clone();
+            let caminho = caminho.clone();
+            let canal = ligado.clone();
+            let desistir = ligado.clone();
+            let id = pedido.id;
+            rsx! {
+                DialogoComentario {
+                    trecho,
+                    autor,
+                    on_cancelar: move |_| {
+                        comentando.set(None);
+                        if let Some(canal) = desistir.get() {
+                            let _ = canal
+                                .send(Resposta {
+                                    id,
+                                    m: None,
+                                    nome: None,
+                                });
+                        }
+                    },
+                    on_ok: move |(comentario, nome): (String, String)| {
+                        comentando.set(None);
+                        if nome.trim() != arquivos.autor()
+                            && let Err(e) = arquivos.salvar_autor(&nome)
+                        {
+                            on_aviso.call(e);
+                        }
+                        let hoje = chrono::Local::now().date_naive();
+                        let (resposta, aviso) = gravar_comentario(
+                            &pedido,
+                            &caminho,
+                            &comentario,
+                            &nome,
+                            hoje,
+                        );
+                        if let Some(aviso) = aviso {
+                            on_aviso.call(aviso);
+                        }
+                        if let Some(canal) = canal.get() {
+                            let _ = canal.send(resposta);
+                        }
+                    },
+                }
+            }
+        }
+    };
 
     rsx! {
         div { class: "barra-area",
@@ -334,6 +460,12 @@ pub fn Barra(on_aviso: EventHandler<String>) -> Element {
                         "aria-label": "Voltar aos blocos",
                         {desenho(VOLTAR)}
                     }
+                    button {
+                        r#type: "button",
+                        "data-cmd": "comentar",
+                        "aria-label": "Comentar",
+                        {desenho(COMENTAR)}
+                    }
                     button { r#type: "button", class: "letras negrito", "data-acao": "negrito", "aria-label": "Negrito", "B" }
                     button { r#type: "button", class: "letras italico", "data-acao": "italico", "aria-label": "Itálico", "I" }
                     button { r#type: "button", class: "letras sublinhado", "data-acao": "sublinhado", "aria-label": "Sublinhado", "U" }
@@ -357,6 +489,7 @@ pub fn Barra(on_aviso: EventHandler<String>) -> Element {
             {painel("mais", "Inserir", &INSERIR)}
             {painel("virar", "Transformar em", &VIRAR_EM)}
         }
+        {dialogo}
     }
 }
 
@@ -374,7 +507,7 @@ mod testes {
 
     fn pede(json: serde_json::Value, cofre: &Cofre) -> (Option<Resposta>, Option<String>) {
         let pedido = serde_json::from_value(json).expect("pedido do barra.js");
-        responder(pedido, cofre, "2026-12-29 101500")
+        responder(pedido, cofre, "Nota.md", "2026-12-29 101500")
     }
 
     #[test]
@@ -412,6 +545,37 @@ mod testes {
         let (_t, c) = cofre();
         let (r, aviso) = pede(serde_json::json!({"t": "aviso", "msg": "grande"}), &c);
         assert_eq!((r, aviso.as_deref()), (None, Some("grande")));
+    }
+
+    #[test]
+    fn comentar_confere_antes_do_dialogo_e_grava_depois() {
+        let (_t, c) = cofre();
+        // Sem seleção: recusa já, com o motivo.
+        let (r, aviso) = pede(
+            serde_json::json!({"t": "comentar", "id": 4, "texto": "um dois", "ini": 0, "fim": 0}),
+            &c,
+        );
+        assert_eq!(r.unwrap().m, None);
+        assert!(aviso.unwrap().contains("Selecione"));
+        // Pode: nada a responder até o diálogo.
+        let pedido =
+            serde_json::json!({"t": "comentar", "id": 5, "texto": "um dois", "ini": 3, "fim": 7});
+        let (r, aviso) = pede(pedido, &c);
+        assert_eq!((r, aviso), (None, None));
+        let c = Comentando {
+            id: 5,
+            texto: "um dois".into(),
+            ini: 3,
+            fim: 7,
+        };
+        assert_eq!(trecho_de(&c), "dois");
+        let dia = chrono::NaiveDate::from_ymd_opt(2026, 12, 30).unwrap();
+        let (r, aviso) = gravar_comentario(&c, "Nota.md", "ver", "Ana", dia);
+        assert_eq!(aviso, None);
+        assert_eq!(r.m.unwrap().novo, "==dois==%%Ana 2026-12-30: ver%%");
+        let (r, aviso) = gravar_comentario(&c, "Nota.md", "  ", "", dia);
+        assert_eq!(r.m, None);
+        assert!(aviso.unwrap().contains("vazio"));
     }
 
     #[test]
