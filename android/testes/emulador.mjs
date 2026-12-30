@@ -261,7 +261,18 @@ async function digitarESair(nome, texto, esperado) {
 const observar = () => js(`(() => { window.__registro = [];
   if (window.__olho) return 1; window.__olho = true;
   const anotar = (t) => window.__registro.includes(t) || window.__registro.push(t);
-  document.addEventListener('change', (e) => { const f = e.target.files?.[0]; if (f) anotar('escolhido ' + f.type + ' ' + f.size); }, true);
+  const erro = (e) => (e ? e.name + ': ' + e.message : 'sem erro');
+  // Diagnóstico da leitura da imagem (só leitura): cada caminho que a WebView tem até os bytes.
+  document.addEventListener('change', (e) => { const f = e.target.files?.[0]; if (!f) return;
+    anotar('escolhido ' + f.type + ' ' + f.size + ' data ' + f.lastModified);
+    f.arrayBuffer().then((b) => anotar('arrayBuffer leu ' + b.byteLength), (x) => anotar('arrayBuffer falhou ' + erro(x)));
+    fetch(URL.createObjectURL(f)).then((r) => r.blob()).then((b) => anotar('blob url leu ' + b.size), (x) => anotar('blob url falhou ' + erro(x)));
+  }, true);
+  const ler = FileReader.prototype.readAsDataURL;
+  FileReader.prototype.readAsDataURL = function (b) {
+    this.addEventListener('loadend', () => anotar('FileReader ' + (this.error ? 'falhou ' + erro(this.error) : 'leu ' + this.result.length)));
+    return ler.call(this, b);
+  };
   new MutationObserver(() => document.querySelectorAll('.aviso-solto, .aviso span').forEach((a) => anotar('aviso ' + a.textContent)))
     .observe(document.body, { childList: true, subtree: true, characterData: true });
   return 1; })()`);
@@ -720,7 +731,8 @@ async function imagem(arquivo, ext) {
   await tocar(q('.topo button.alterna'), 2500);
   await ate('a imagem na Leitura', () => js(`(() => { const i = ${q('.leitura img')}; return !!(i && i.complete && i.naturalWidth > 0); })()`), 30000);
   foto(`imagem-${ext}-na-leitura`);
-  return `${original.length} bytes escolhidos, ${gravada.length} gravados em "${nome}"${aviso ? `; aviso: ${aviso}` : ''}`;
+  const leituras = (await registro()).filter((l) => !l.startsWith('aviso '));
+  return `${original.length} bytes escolhidos, ${gravada.length} gravados em "${nome}"${aviso ? `; aviso: ${aviso}` : ''}; leituras: ${leituras.join(', ')}`;
 }
 
 try {
