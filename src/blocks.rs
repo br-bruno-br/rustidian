@@ -1246,14 +1246,13 @@ mod tests {
         ] {
             assert_eq!(shown(text), seen, "{text:?}");
         }
-        for text in [
-            "==https://a.com== e ==https://b.com==%%2026-12-30: x%% Pagar. %%y%%",
-            "a == b ==https://b.com==%%2026-12-30: x%% c",
-        ] {
-            let commented = notes(text);
-            assert_eq!(commented.len(), 1, "{text:?}");
-            assert_eq!(&text[commented[0].highlight.clone()], "==https://b.com==");
-        }
+        let text = "==https://a.com== e ==https://b.com==%%2026-12-30: x%% Pagar. %%y%%";
+        let commented = notes(text);
+        assert_eq!(commented.len(), 1);
+        assert_eq!(&text[commented[0].highlight.clone()], "==https://b.com==");
+        // Um `==` solto antes na linha já abre um destaque (regra do editor): o comentário some,
+        // mas não vira cartão.
+        assert!(notes("a == b ==https://a.com==%%2026-12-30: x%% c").is_empty());
     }
 
     #[test]
