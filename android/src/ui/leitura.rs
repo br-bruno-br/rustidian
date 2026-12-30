@@ -1,7 +1,7 @@
 //! Tela Leitura (R7b-2): a nota lida com formatação (títulos, listas, tabelas, tarefas, código).
 //!
 //! O texto continua sendo o arquivo: aqui nada é editado, só a caixa de tarefa grava (troca o
-//! `[ ]` daquela linha e mais nada). Todo o HTML vem de `logica::markdown`, que nunca repassa
+//! `[ ]` daquela linha e mais nada) e o "Resolver" de um comentário (apaga o `%%…%%` e o `==`). Todo o HTML vem de `logica::markdown`, que nunca repassa
 //! HTML cru da nota; os toques em link e em caixa chegam pela ponte (`ponte::SCRIPT_LEITURA`)
 //! como um número que indexa as tabelas da página, nunca como endereço.
 
@@ -61,7 +61,7 @@ pub fn Leitura(caminho: String) -> Element {
         }
     });
 
-    // Escuta os toques em link e em caixa de tarefa.
+    // Escuta os toques em link, em caixa de tarefa e em "Resolver".
     use_future({
         let cofre = servicos.cofre.clone();
         let caminho = caminho.clone();
@@ -119,6 +119,31 @@ pub fn Leitura(caminho: String) -> Element {
                                 }
                                 Err(ErroTarefa::Disco(e)) => aviso.set(Some(format!(
                                     "Não consegui gravar a tarefa: {}",
+                                    explicar(&e)
+                                ))),
+                            }
+                        }
+                        Some(Toque::Resolver(i)) => {
+                            let comentario = pagina
+                                .peek()
+                                .as_ref()
+                                .and_then(|p| p.comentarios.get(i).cloned());
+                            let base = aberta.peek().as_ref().ok().cloned();
+                            let (Some(comentario), Some(base)) = (comentario, base) else {
+                                continue;
+                            };
+                            match leitura::resolver_comentario(&cofre, &caminho, &base, &comentario)
+                            {
+                                Ok(novo) => aberta.set(Ok(novo)),
+                                Err(ErroTarefa::Mudou | ErroTarefa::Sumiu) => {
+                                    aberta.set(cofre.ler_nota(&caminho).map_err(|e| explicar(&e)));
+                                    aviso.set(Some(
+                                        "A nota mudou fora do app e não mexi nela. Mostrei a versão atual."
+                                            .into(),
+                                    ));
+                                }
+                                Err(ErroTarefa::Disco(e)) => aviso.set(Some(format!(
+                                    "Não consegui resolver o comentário: {}",
                                     explicar(&e)
                                 ))),
                             }

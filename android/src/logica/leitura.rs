@@ -9,6 +9,7 @@ use nota_sync::caminhos::dobrar;
 use nota_sync::cofre as disco;
 
 use super::cofre::{Cofre, Tipo};
+use super::comentarios::{self, Ancorado};
 use super::markdown::{self, Mundo};
 use super::nomes::{pasta_de, ultimo_componente};
 
@@ -234,12 +235,12 @@ pub fn base64(entrada: &[u8]) -> String {
     s
 }
 
-/// Por que a caixa de tarefa não foi gravada.
+/// Por que a caixa de tarefa (ou o "Resolver" de um comentário) não foi gravada.
 #[derive(Debug)]
 pub enum ErroTarefa {
     /// O arquivo é diferente do que a tela mostra (mudou por fora): nada foi gravado.
     Mudou,
-    /// No lugar da caixa não há mais uma caixa.
+    /// No lugar da caixa (ou do comentário) não há mais o que a tela viu.
     Sumiu,
     Disco(io::Error),
 }
@@ -253,11 +254,32 @@ pub fn alternar_tarefa(
     base: &str,
     byte: usize,
 ) -> Result<String, ErroTarefa> {
+    trocar_no_disco(cofre, caminho, base, |t| markdown::alternar_tarefa(t, byte))
+}
+
+/// "Resolver": apaga o `%%…%%` e tira o `==` do trecho, pelo mesmo caminho seguro da caixa.
+pub fn resolver_comentario(
+    cofre: &Cofre,
+    caminho: &str,
+    base: &str,
+    comentario: &Ancorado,
+) -> Result<String, ErroTarefa> {
+    trocar_no_disco(cofre, caminho, base, |t| {
+        comentarios::resolver(t, comentario)
+    })
+}
+
+fn trocar_no_disco(
+    cofre: &Cofre,
+    caminho: &str,
+    base: &str,
+    troca: impl FnOnce(&str) -> Option<String>,
+) -> Result<String, ErroTarefa> {
     let atual = cofre.ler_nota(caminho).map_err(ErroTarefa::Disco)?;
     if atual != base {
         return Err(ErroTarefa::Mudou);
     }
-    let novo = markdown::alternar_tarefa(base, byte).ok_or(ErroTarefa::Sumiu)?;
+    let novo = troca(base).ok_or(ErroTarefa::Sumiu)?;
     // Conferir de novo e gravar com o portão preso: o ciclo de sincronização não troca o
     // arquivo entre as duas coisas.
     if !cofre
@@ -554,6 +576,40 @@ mod testes {
         let r = alternar_tarefa(&c, "sumiu.md", "x", 0);
         assert!(matches!(r, Err(ErroTarefa::Disco(_))), "{r:?}");
         assert_eq!(c.ler_nota("c.md").unwrap(), "texto sem tarefa\n");
+    }
+
+    #[test]
+    fn resolver_grava_so_se_o_arquivo_e_o_mesmo() {
+        let (_t, c) = cofre();
+        let texto = "# R\r\n\r\n> [!todo] ==ação 🦀==%%2026-01-02: ver%% e\r\n> - [ ] um\r\n\r\n==b==%%Ana 2026-01-03: y%%\r\n";
+        c.salvar_nota("c.md", texto).unwrap();
+        let m = MundoDoCofre::novo(&c);
+        let p = markdown::renderizar(texto, "c.md", &m);
+        assert_eq!(p.comentarios.len(), 2);
+        // Mudou por fora: nada é gravado.
+        let por_fora = format!("{texto}mais\n");
+        c.salvar_nota("c.md", &por_fora).unwrap();
+        let r = resolver_comentario(&c, "c.md", texto, &p.comentarios[1]);
+        assert!(matches!(r, Err(ErroTarefa::Mudou)), "{r:?}");
+        assert_eq!(c.ler_nota("c.md").unwrap(), por_fora);
+        // Comentário de uma versão antiga da nota sobre o texto de agora: não mexe.
+        let outra = texto.replace("# R", "# Outro título");
+        c.salvar_nota("c.md", &outra).unwrap();
+        let r = resolver_comentario(&c, "c.md", &outra, &p.comentarios[1]);
+        assert!(matches!(r, Err(ErroTarefa::Sumiu)), "{r:?}");
+        assert_eq!(c.ler_nota("c.md").unwrap(), outra);
+        // Certo: some o `%%` e o `==` daquele trecho, e mais nada.
+        c.salvar_nota("c.md", texto).unwrap();
+        let novo = resolver_comentario(&c, "c.md", texto, &p.comentarios[0]).unwrap();
+        assert_eq!(
+            novo,
+            texto.replace("==ação 🦀==%%2026-01-02: ver%%", "ação 🦀")
+        );
+        assert_eq!(c.ler_nota("c.md").unwrap(), novo);
+        // A tarefa continua marcável no texto novo.
+        let p2 = markdown::renderizar(&novo, "c.md", &m);
+        let marcado = alternar_tarefa(&c, "c.md", &novo, p2.tarefas[0].byte).unwrap();
+        assert_eq!(marcado, novo.replace("- [ ] um", "- [x] um"));
     }
 
     #[test]

@@ -23,41 +23,71 @@ setInterval(() => {
 }, 600);
 "#;
 
-/// Só enquanto a tela de Leitura está aberta: toques em link (`data-a`) e em caixa de tarefa
-/// (`data-t`) do HTML gerado por `logica::markdown`. O toque NUNCA segue o comportamento
+/// Só enquanto a tela de Leitura está aberta: toques em link (`data-a`), em caixa de tarefa
+/// (`data-t`), em trecho comentado (`data-c`, abre o cartão aqui mesmo) e em "Resolver"
+/// (`data-r`) do HTML gerado por `logica::markdown`. O toque NUNCA segue o comportamento
 /// padrão do navegador (`preventDefault` na captura) e qualquer `<a href>` que escapasse
 /// também é barrado: a WebView não navega para fora. Ao sair da tela, `DESLIGAR_LEITURA`.
 pub const SCRIPT_LEITURA: &str = r#"
 if (window.__leituraOff) window.__leituraOff();
 // Marcar uma tarefa redesenha o texto: o callout que o dono abriu ou fechou continua assim.
 const abertos = new Map();
-const callouts = () => {
+// (nome que não muda quando o texto é redesenhado, elemento)
+const comNome = (seletor, nomeDe) => {
   const vistos = new Map();
-  return Array.from(document.querySelectorAll('.leitura details.callout'), (d) => {
-    const titulo = d.firstElementChild ? d.firstElementChild.textContent : '';
-    const n = (vistos.get(titulo) || 0) + 1;
-    vistos.set(titulo, n);
-    return [n + ' ' + titulo, d];
+  return Array.from(document.querySelectorAll(seletor), (e) => {
+    const nome = nomeDe(e);
+    const n = (vistos.get(nome) || 0) + 1;
+    vistos.set(nome, n);
+    return [n + ' ' + nome, e];
   });
+};
+const callouts = () => comNome('.leitura details.callout, .leitura details.colunas',
+  (d) => (d.firstElementChild ? d.firstElementChild.textContent : ''));
+// Os cartões de comentário que o dono abriu (o nome é o que está escrito neles).
+const comentarios = new Set();
+const cartoes = () => comNome('.leitura .cartao-comentario', (c) => c.textContent);
+const alternarComentario = (numero) => {
+  const achado = cartoes().find(([, c]) => c.dataset.k === numero);
+  if (!achado) return;
+  const [nome, cartao] = achado;
+  cartao.hidden = !cartao.hidden;
+  if (cartao.hidden) {
+    comentarios.delete(nome);
+    return;
+  }
+  comentarios.add(nome);
+  // Dentro de um bloco recolhido o cartão não apareceria.
+  for (let d = cartao.closest('details'); d; d = d.parentElement.closest('details')) d.open = true;
+  cartao.scrollIntoView({ block: 'nearest' });
 };
 const aoAbrir = (e) => {
   const achado = callouts().find(([, d]) => d === e.target);
   if (achado) abertos.set(achado[0], e.target.open);
 };
-const olho = new MutationObserver(() => callouts().forEach(([chave, d]) => {
-  if (abertos.has(chave) && d.open !== abertos.get(chave)) d.open = abertos.get(chave);
-}));
+const olho = new MutationObserver(() => {
+  callouts().forEach(([chave, d]) => {
+    if (abertos.has(chave) && d.open !== abertos.get(chave)) d.open = abertos.get(chave);
+  });
+  cartoes().forEach(([chave, c]) => {
+    if (comentarios.has(chave)) c.hidden = false;
+  });
+});
 document.addEventListener('toggle', aoAbrir, true);
 olho.observe(document.body, { childList: true, subtree: true });
 const aoTocar = (e) => {
   const alvo = e.target && e.target.closest ? e.target : null;
   if (!alvo) return;
-  const caixa = alvo.closest('[data-t]');
-  const link = alvo.closest('[data-a]');
+  // O mais de dentro: um link dentro de um trecho comentado continua sendo link.
+  const achado = alvo.closest('[data-t], [data-r], [data-a], [data-c]');
   const ancora = alvo.closest('a');
-  if (caixa || link || ancora) e.preventDefault();
-  if (caixa) dioxus.send('t' + caixa.dataset.t);
-  else if (link) dioxus.send('a' + link.dataset.a);
+  if (achado || ancora) e.preventDefault();
+  if (!achado) return;
+  const { t, r, a, c } = achado.dataset;
+  if (t !== undefined) dioxus.send('t' + t);
+  else if (r !== undefined) dioxus.send('r' + r);
+  else if (a !== undefined) dioxus.send('a' + a);
+  else alternarComentario(c);
 };
 document.addEventListener('click', aoTocar, true);
 window.__leituraOff = () => {
@@ -69,14 +99,16 @@ window.__leituraOff = () => {
 
 pub const DESLIGAR_LEITURA: &str = "if (window.__leituraOff) window.__leituraOff();";
 
-/// O que um toque na Leitura pediu (o número indexa `Pagina::alvos` ou `Pagina::tarefas`).
+/// O que um toque na Leitura pediu (o número indexa `Pagina::alvos`, `tarefas` ou `comentarios`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Toque {
     Alvo(usize),
     Tarefa(usize),
+    /// "Resolver" no cartão de um comentário.
+    Resolver(usize),
 }
 
-/// Lê a mensagem do `SCRIPT_LEITURA` (`a3`, `t0`). Qualquer outra coisa é ignorada.
+/// Lê a mensagem do `SCRIPT_LEITURA` (`a3`, `t0`, `r1`). Qualquer outra coisa é ignorada.
 pub fn interpretar_toque(mensagem: &str) -> Option<Toque> {
     let numero = |resto: &str| {
         (!resto.is_empty() && resto.bytes().all(|b| b.is_ascii_digit()))
@@ -86,6 +118,7 @@ pub fn interpretar_toque(mensagem: &str) -> Option<Toque> {
     match mensagem.split_at_checked(1)? {
         ("a", n) => numero(n).map(Toque::Alvo),
         ("t", n) => numero(n).map(Toque::Tarefa),
+        ("r", n) => numero(n).map(Toque::Resolver),
         _ => None,
     }
 }
@@ -147,6 +180,7 @@ mod testes {
         assert_eq!(interpretar_toque("a0"), Some(Toque::Alvo(0)));
         assert_eq!(interpretar_toque("a12"), Some(Toque::Alvo(12)));
         assert_eq!(interpretar_toque("t3"), Some(Toque::Tarefa(3)));
+        assert_eq!(interpretar_toque("r2"), Some(Toque::Resolver(2)));
         for ruim in [
             "",
             "a",

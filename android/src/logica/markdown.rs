@@ -18,11 +18,22 @@
 //!
 //! A caixa de tarefa é um `<span data-t="N">`; `Pagina::tarefas[N].byte` é o lugar exato do
 //! `[ ]` / `[x]` no texto, para a tela trocar só aquele par de colchetes.
+//!
+//! Os três blocos de docs/bruno/PLANO-BLOCOS.md (só de leitura: a nota continua um `.md` comum):
+//!
+//! - `%%comentário%%` some (ver `comentarios.rs`); preso a um `==trecho==` vira número e cartão
+//!   (`data-c` abre, `data-r` resolve: `Pagina::comentarios[N]`);
+//! - `> [!multi-column]` é uma moldura sem título e sem ícone; no celular as colunas empilham;
+//! - parágrafo que é só link `http(s)` vira cartão (ver `cartoes.rs`), sem buscar nada.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
+use chrono::Datelike;
 use pulldown_cmark::{Alignment, CodeBlockKind, Event, LinkType, Options, Parser, Tag, TagEnd};
+
+use super::cartoes;
+use super::comentarios::{self, Ancorado, Filtrado, Meta};
 
 /// O que o Markdown precisa saber do cofre (separado para testar sem disco).
 pub trait Mundo {
@@ -57,6 +68,8 @@ pub struct Pagina {
     pub html: String,
     pub alvos: Vec<Alvo>,
     pub tarefas: Vec<Tarefa>,
+    /// Os comentários presos a um trecho, em ordem (os `data-c` e `data-r`).
+    pub comentarios: Vec<Ancorado>,
 }
 
 /// Escapa texto para HTML (também serve dentro de atributo entre aspas).
@@ -124,7 +137,7 @@ pub fn url_web(destino: &str) -> Option<String> {
 fn host_de(url: &str) -> String {
     let sem_esquema = url.split_once("://").map_or(url, |(_, r)| r);
     let autoridade = sem_esquema
-        .split(['/', '?', '#'])
+        .split(['/', '\\', '?', '#'])
         .next()
         .unwrap_or(sem_esquema);
     let host = autoridade.rsplit('@').next().unwrap_or(autoridade);
@@ -250,6 +263,10 @@ struct Callout {
     recolhe: Option<bool>,
     /// Onde o título começa e onde a primeira linha acaba (bytes na nota).
     titulo: Range<usize>,
+    /// Onde a citação começa.
+    inicio: usize,
+    /// É um `[!multi-column]`.
+    colunas: bool,
 }
 
 /// A cor (classe) e o nome de cada tipo de callout do Obsidian; tipo desconhecido é nota.
@@ -302,7 +319,38 @@ fn achar_callout(fonte: &str, inicio: usize) -> Option<Callout> {
         nome,
         recolhe,
         titulo: fim - depois.trim_start().len()..fim,
+        inicio,
+        colunas: tipo.eq_ignore_ascii_case("multi-column"),
     })
+}
+
+/// Onde começam os `[!multi-column]` que têm ao menos um callout filho direto. Sem filho, é um
+/// callout comum.
+fn molduras(fonte: &str, eventos: &[(Event<'_>, Range<usize>)]) -> HashSet<usize> {
+    let mut achadas = HashSet::new();
+    // Um nível por bloco aberto: onde começa, se é uma moldura em potencial.
+    let mut abertos: Vec<Option<usize>> = Vec::new();
+    for (i, (evento, faixa)) in eventos.iter().enumerate() {
+        match evento {
+            Event::Start(tag) => {
+                let callout = (matches!(tag, Tag::BlockQuote(_))
+                    && matches!(eventos.get(i + 1), Some((Event::Start(Tag::Paragraph), _))))
+                .then(|| achar_callout(fonte, faixa.start))
+                .flatten();
+                if callout.is_some()
+                    && let Some(Some(pai)) = abertos.last()
+                {
+                    achadas.insert(*pai);
+                }
+                abertos.push(callout.filter(|c| c.colunas).map(|c| c.inicio));
+            }
+            Event::End(_) => {
+                abertos.pop();
+            }
+            _ => {}
+        }
+    }
+    achadas
 }
 
 struct Renderizador<'a> {
@@ -332,9 +380,17 @@ struct Renderizador<'a> {
     corpo_no_cabecalho: bool,
     /// `<u>` abertos, fechados no fim do bloco se sobrarem.
     sublinhados: usize,
-    /// Os `==` que têm par: posição na nota -> abre (`true`) ou fecha.
-    marcas: HashMap<usize, bool>,
+    /// Os `==` que têm par: posição -> (abre, posição do par).
+    marcas: HashMap<usize, (bool, usize)>,
     literal: bool,
+    /// O `==` que abre e o que fecha cada trecho comentado -> número do comentário.
+    comentado_abre: HashMap<usize, usize>,
+    comentado_fecha: HashMap<usize, usize>,
+    /// O HTML do cartão de cada comentário, e os que esperam o fim do bloco.
+    cartoes_comentario: Vec<String>,
+    a_mostrar: Vec<usize>,
+    na_tabela: bool,
+    molduras: HashSet<usize>,
 }
 
 impl<'a> Renderizador<'a> {
@@ -362,6 +418,22 @@ impl<'a> Renderizador<'a> {
             sublinhados: 0,
             marcas: HashMap::new(),
             literal: false,
+            comentado_abre: HashMap::new(),
+            comentado_fecha: HashMap::new(),
+            cartoes_comentario: Vec::new(),
+            a_mostrar: Vec::new(),
+            na_tabela: false,
+            molduras: HashSet::new(),
+        }
+    }
+
+    /// Os cartões dos comentários do bloco que acabou (numa tabela, só depois dela).
+    fn soltar_comentarios(&mut self) {
+        if self.na_tabela {
+            return;
+        }
+        for n in self.a_mostrar.drain(..) {
+            self.saida.push_str(&self.cartoes_comentario[n]);
         }
     }
 
@@ -405,6 +477,25 @@ impl<'a> Renderizador<'a> {
         if self.imagem.is_some() {
             self.dentro_da_imagem(evento);
             return;
+        }
+        // Um bloco novo (uma lista dentro do item, por exemplo): os cartões vêm antes dele.
+        if matches!(
+            evento,
+            Event::Rule
+                | Event::Start(
+                    Tag::Paragraph
+                        | Tag::Heading { .. }
+                        | Tag::BlockQuote(_)
+                        | Tag::CodeBlock(_)
+                        | Tag::HtmlBlock
+                        | Tag::List(_)
+                        | Tag::Item
+                        | Tag::Table(_)
+                        | Tag::FootnoteDefinition(_)
+                        | Tag::DefinitionList
+                )
+        ) {
+            self.soltar_comentarios();
         }
         match evento {
             Event::Start(Tag::BlockQuote(_)) => match achar_callout(self.fonte, faixa.start) {
@@ -467,11 +558,28 @@ impl<'a> Renderizador<'a> {
         }
         let mut feito = 0;
         for (p, _) in s.match_indices("==") {
-            let Some(&abre) = self.marcas.get(&(faixa.start + p)) else {
+            let lugar = faixa.start + p;
+            let Some(&(abre, _)) = self.marcas.get(&lugar) else {
                 continue;
             };
             self.texto(&s[feito..p]);
-            self.saida.push_str(if abre { "<mark>" } else { "</mark>" });
+            if abre {
+                match self.comentado_abre.get(&lugar) {
+                    Some(n) => self
+                        .saida
+                        .push_str(&format!("<mark class=\"comentado\" data-c=\"{n}\">")),
+                    None => self.saida.push_str("<mark>"),
+                }
+            } else {
+                self.saida.push_str("</mark>");
+                if let Some(&n) = self.comentado_fecha.get(&lugar) {
+                    self.saida.push_str(&format!(
+                        "<span class=\"num-comentario\" role=\"button\" tabindex=\"0\" data-c=\"{n}\">{}</span>",
+                        n + 1
+                    ));
+                    self.a_mostrar.push(n);
+                }
+            }
             feito = p + 2;
         }
         self.texto(&s[feito..]);
@@ -484,7 +592,44 @@ impl<'a> Renderizador<'a> {
         }
     }
 
+    /// `[!multi-column]`: sem título nem ícone; o título escrito aparece.
+    fn abrir_moldura(&mut self, c: Callout) {
+        let fonte = self.fonte;
+        let texto = fonte[c.titulo.clone()].trim_end();
+        let fecho = match (c.recolhe, texto.is_empty()) {
+            (_, true) => {
+                self.saida.push_str("<div class=\"colunas\">");
+                "</div></div>\n"
+            }
+            (None, false) => {
+                self.saida
+                    .push_str("<div class=\"colunas\"><div class=\"colunas-titulo\">");
+                self.titulo_do_callout(texto, c.titulo.start);
+                self.saida.push_str("</div>");
+                "</div></div>\n"
+            }
+            (Some(aberto), false) => {
+                let aberto = if aberto { " open=\"\"" } else { "" };
+                self.saida.push_str(&format!(
+                    "<details class=\"colunas\"{aberto}><summary class=\"colunas-titulo\">"
+                ));
+                self.titulo_do_callout(texto, c.titulo.start);
+                self.saida.push_str("</summary>");
+                "</div></details>\n"
+            }
+        };
+        self.saida.push_str("\n<div class=\"colunas-corpo\">");
+        self.soltar_comentarios();
+        self.citacoes.push(fecho);
+        self.cabecalho = Some(c.titulo.end);
+        self.corpo_no_cabecalho = false;
+    }
+
     fn abrir_callout(&mut self, c: Callout) {
+        if c.colunas && self.molduras.contains(&c.inicio) {
+            self.abrir_moldura(c);
+            return;
+        }
         let (tag, titulo, aberto) = match c.recolhe {
             Some(true) => ("details", "summary", " open=\"\""),
             Some(false) => ("details", "summary", ""),
@@ -494,14 +639,16 @@ impl<'a> Renderizador<'a> {
             "<{tag} class=\"callout callout-{}\"{aberto}><{titulo} class=\"callout-titulo\">",
             c.cor
         ));
-        let texto = self.fonte[c.titulo.clone()].trim_end();
+        let fonte = self.fonte;
+        let texto = fonte[c.titulo.clone()].trim_end();
         if texto.is_empty() {
             self.texto(c.nome);
         } else {
-            self.titulo_do_callout(texto);
+            self.titulo_do_callout(texto, c.titulo.start);
         }
         self.saida
             .push_str(&format!("</{titulo}>\n<div class=\"callout-corpo\">"));
+        self.soltar_comentarios();
         self.citacoes.push(if c.recolhe.is_some() {
             "</div></details>\n"
         } else {
@@ -514,16 +661,19 @@ impl<'a> Renderizador<'a> {
     /// Só o que é de dentro da linha: um título nunca abre bloco nem cria caixa de tarefa.
     /// A letra posta na frente faz do título um parágrafo: `1. a`, `- x`, `---` e HTML no
     /// começo aparecem como foram escritos.
-    fn titulo_do_callout(&mut self, titulo: &str) {
+    /// `inicio` é onde o título está na nota (para o marca-texto e os comentários dele).
+    fn titulo_do_callout(&mut self, titulo: &str, inicio: usize) {
         let opcoes = Options::ENABLE_STRIKETHROUGH | Options::ENABLE_WIKILINKS;
         let mut sobra = 2;
         let paragrafo = format!("x {titulo}");
-        for (mut evento, _) in Parser::new_ext(&paragrafo, opcoes).into_offset_iter() {
+        for (mut evento, faixa) in Parser::new_ext(&paragrafo, opcoes).into_offset_iter() {
+            let mut comeco = faixa.start;
             if sobra > 0
                 && let Event::Text(t) = &evento
             {
                 let corte = sobra.min(t.len());
                 sobra -= corte;
+                comeco += corte;
                 evento = Event::Text(t[corte..].to_string().into());
             }
             let de_linha = matches!(
@@ -547,8 +697,9 @@ impl<'a> Renderizador<'a> {
                     )
             );
             if de_linha {
-                // A faixa é a do título solto: `usize::MAX` não casa com a nota.
-                self.evento(evento, usize::MAX..usize::MAX);
+                // Do parágrafo de mentira (`x ` na frente) de volta para a nota.
+                let na_nota = |p: usize| inicio + p.saturating_sub(2);
+                self.evento(evento, na_nota(comeco)..na_nota(faixa.end));
             }
         }
         self.fechar_soltos();
@@ -642,6 +793,7 @@ impl<'a> Renderizador<'a> {
             Tag::DefinitionListTitle => self.saida.push_str("<dt>"),
             Tag::DefinitionListDefinition => self.saida.push_str("<dd>"),
             Tag::Table(alinhamentos) => {
+                self.na_tabela = true;
                 self.alinhamentos = alinhamentos;
                 self.saida.push_str("<div class=\"tabela\"><table>\n");
             }
@@ -743,6 +895,17 @@ impl<'a> Renderizador<'a> {
             | TagEnd::DefinitionListDefinition => self.fechar_soltos(),
             _ => {}
         }
+        // Dentro do bloco que está fechando.
+        if matches!(
+            fim,
+            TagEnd::Item
+                | TagEnd::BlockQuote(_)
+                | TagEnd::FootnoteDefinition
+                | TagEnd::DefinitionListTitle
+                | TagEnd::DefinitionListDefinition
+        ) {
+            self.soltar_comentarios();
+        }
         match fim {
             TagEnd::Paragraph => self.saida.push_str("</p>\n"),
             TagEnd::Heading(nivel) => {
@@ -793,9 +956,18 @@ impl<'a> Renderizador<'a> {
             TagEnd::Image => {}
             TagEnd::MetadataBlock(_) => self.saida.push_str("</pre></details>\n"),
         }
+        match fim {
+            TagEnd::Table => {
+                self.na_tabela = false;
+                self.soltar_comentarios();
+            }
+            TagEnd::Paragraph | TagEnd::Heading(_) => self.soltar_comentarios(),
+            _ => {}
+        }
     }
 
     fn terminar(mut self) -> Pagina {
+        self.soltar_comentarios();
         self.definicoes.sort_by_key(|(n, _)| *n);
         if !self.definicoes.is_empty() {
             self.saida
@@ -810,13 +982,17 @@ impl<'a> Renderizador<'a> {
             html: self.saida,
             alvos: self.alvos,
             tarefas: self.tarefas,
+            comentarios: Vec::new(),
         }
     }
 }
 
 /// Os `==` que abrem e fecham um marca-texto: só em texto corrido (não em código), os dois na
 /// mesma linha e no mesmo nível (dentro ou fora do mesmo negrito, link ou `<u>`).
-fn achar_marcas(fonte: &str, eventos: &[(Event<'_>, Range<usize>)]) -> HashMap<usize, bool> {
+fn achar_marcas(
+    fonte: &str,
+    eventos: &[(Event<'_>, Range<usize>)],
+) -> HashMap<usize, (bool, usize)> {
     let mut marcas = HashMap::new();
     // Um nível por marcação aberta; cada um guarda o `==` que espera o par.
     let mut niveis: Vec<Option<usize>> = vec![None];
@@ -866,8 +1042,8 @@ fn achar_marcas(fonte: &str, eventos: &[(Event<'_>, Range<usize>)]) -> HashMap<u
                     };
                     match *nivel {
                         Some(abertura) if colado(antes) => {
-                            marcas.insert(abertura, true);
-                            marcas.insert(p, false);
+                            marcas.insert(abertura, (true, p));
+                            marcas.insert(p, (false, abertura));
                             *nivel = None;
                         }
                         None if colado(fonte[p + 2..].chars().next()) => *nivel = Some(p),
@@ -881,22 +1057,177 @@ fn achar_marcas(fonte: &str, eventos: &[(Event<'_>, Range<usize>)]) -> HashMap<u
     marcas
 }
 
+const OPCOES: Options = Options::ENABLE_TABLES
+    .union(Options::ENABLE_FOOTNOTES)
+    .union(Options::ENABLE_STRIKETHROUGH)
+    .union(Options::ENABLE_TASKLISTS)
+    .union(Options::ENABLE_WIKILINKS)
+    .union(Options::ENABLE_YAML_STYLE_METADATA_BLOCKS);
+
+/// Um comentário preso a um trecho, com o que o cartão mostra e onde o trecho está no texto
+/// sem os comentários.
+struct Preso {
+    ancorado: Ancorado,
+    meta: Meta,
+    abre: usize,
+    fecha: usize,
+}
+
+/// Os `%%[Autor ]data: texto%%` colados no `==` que fecha um marca-texto, em ordem.
+fn prender(
+    original: &str,
+    faixas: &[Range<usize>],
+    filtrado: &Filtrado<'_>,
+    marcas: &HashMap<usize, (bool, usize)>,
+) -> Vec<Preso> {
+    let mut presos = Vec::new();
+    for (i, c) in faixas.iter().enumerate() {
+        let Some(meta) = comentarios::meta(&original[c.start + 2..c.end - 2]) else {
+            continue;
+        };
+        let Some(fecha) = filtrado.lugar(i).checked_sub(2) else {
+            continue;
+        };
+        let Some(&(false, abre)) = marcas.get(&fecha) else {
+            continue;
+        };
+        // Colado também no arquivo: nada entre o `==` e o `%%`.
+        let comeco = filtrado.original(abre);
+        if filtrado.original(fecha) + 2 != c.start || original.get(comeco..comeco + 2) != Some("==")
+        {
+            continue;
+        }
+        presos.push(Preso {
+            ancorado: Ancorado {
+                abre: comeco,
+                fecha: c.start - 2,
+                fim: c.end,
+                original: original[comeco..c.end].to_string(),
+            },
+            meta,
+            abre,
+            fecha,
+        });
+    }
+    presos
+}
+
+/// O cartão (escondido) de um comentário.
+fn cartao_do_comentario(n: usize, meta: &Meta, ano: i32) -> String {
+    let data = comentarios::data_curta(meta.data, ano);
+    let quem = match &meta.autor {
+        Some(a) => format!("{a} · {data}"),
+        None => data,
+    };
+    format!(
+        "<div class=\"cartao-comentario\" data-k=\"{n}\" hidden=\"\"><span class=\"com-autor\">{}</span><span class=\"com-texto\">{}</span><span class=\"com-resolver\" role=\"button\" tabindex=\"0\" data-r=\"{n}\">Resolver</span></div>\n",
+        escapar(&quem),
+        escapar(meta.texto.trim())
+    )
+}
+
 /// Converte a nota em HTML seguro. `de` é o caminho da nota (para resolver links e imagens
 /// relativos).
 pub fn renderizar(texto: &str, de: &str, mundo: &dyn Mundo) -> Pagina {
-    let opcoes = Options::ENABLE_TABLES
-        | Options::ENABLE_FOOTNOTES
-        | Options::ENABLE_STRIKETHROUGH
-        | Options::ENABLE_TASKLISTS
-        | Options::ENABLE_WIKILINKS
-        | Options::ENABLE_YAML_STYLE_METADATA_BLOCKS;
+    renderizar_no_ano(texto, de, mundo, chrono::Local::now().year())
+}
+
+/// `renderizar` com o ano de agora escolhido (a data de um comentário de outro ano mostra o ano).
+pub fn renderizar_no_ano(original: &str, de: &str, mundo: &dyn Mundo, ano: i32) -> Pagina {
+    let faixas = comentarios::achar(original, de);
+    let filtrado = Filtrado::novo(original, &faixas);
+    let texto: &str = &filtrado.texto;
     let mut r = Renderizador::novo(texto, de, mundo);
-    let eventos: Vec<_> = Parser::new_ext(texto, opcoes).into_offset_iter().collect();
+    let eventos: Vec<_> = Parser::new_ext(texto, OPCOES).into_offset_iter().collect();
     r.marcas = achar_marcas(texto, &eventos);
-    for (evento, faixa) in eventos {
+    r.molduras = molduras(texto, &eventos);
+    let presos = prender(original, &faixas, &filtrado, &r.marcas);
+    for (n, p) in presos.iter().enumerate() {
+        r.comentado_abre.insert(p.abre, n);
+        r.comentado_fecha.insert(p.fecha, n);
+        r.cartoes_comentario
+            .push(cartao_do_comentario(n, &p.meta, ano));
+    }
+    // Quantos blocos estão abertos: só o parágrafo no nível da nota vira cartão de link.
+    let mut nivel = 0usize;
+    let mut eventos = eventos.into_iter();
+    while let Some((evento, faixa)) = eventos.next() {
+        if nivel == 0
+            && matches!(evento, Event::Start(Tag::Paragraph))
+            && !presos.iter().any(|p| faixa.contains(&p.abre))
+            && let Some(lista) = cartoes::do_paragrafo(&texto[faixa.clone()])
+        {
+            r.soltar_comentarios();
+            for c in lista {
+                r.saida.push_str(&c.html(r.alvos.len()));
+                r.alvos.push(Alvo::Web(c.url));
+            }
+            for (e, _) in eventos.by_ref() {
+                if matches!(e, Event::End(TagEnd::Paragraph)) {
+                    break;
+                }
+            }
+            continue;
+        }
+        match evento {
+            Event::Start(_) => nivel += 1,
+            Event::End(_) => nivel = nivel.saturating_sub(1),
+            _ => {}
+        }
         r.evento(evento, faixa);
     }
-    r.terminar()
+    let mut pagina = r.terminar();
+    for t in &mut pagina.tarefas {
+        t.byte = filtrado.original(t.byte);
+    }
+    pagina.comentarios = presos.into_iter().map(|p| p.ancorado).collect();
+    pagina
+}
+
+/// O que a barra precisa saber para comentar sem estragar a nota (posições no arquivo).
+#[derive(Debug, Default)]
+pub struct Estrutura {
+    /// Os blocos, na ordem (um comentário não pode mudá-los).
+    pub blocos: Vec<String>,
+    /// (`==` que abre, `==` que fecha) de cada marca-texto.
+    pub marcas: Vec<(usize, usize)>,
+    pub comentarios: Vec<Ancorado>,
+}
+
+pub fn estrutura(original: &str, de: &str) -> Estrutura {
+    let faixas = comentarios::achar(original, de);
+    let filtrado = Filtrado::novo(original, &faixas);
+    let texto: &str = &filtrado.texto;
+    let eventos: Vec<_> = Parser::new_ext(texto, OPCOES).into_offset_iter().collect();
+    let marcas = achar_marcas(texto, &eventos);
+    let presos = prender(original, &faixas, &filtrado, &marcas);
+    let blocos = eventos
+        .iter()
+        .filter_map(|(e, _)| match e {
+            Event::Start(
+                Tag::Emphasis
+                | Tag::Strong
+                | Tag::Strikethrough
+                | Tag::Link { .. }
+                | Tag::Image { .. },
+            ) => None,
+            Event::Start(t) => Some(format!("{t:?}")),
+            Event::Rule => Some("regua".to_string()),
+            Event::TaskListMarker(_) => Some("caixa".to_string()),
+            _ => None,
+        })
+        .collect();
+    let mut pares: Vec<_> = marcas
+        .iter()
+        .filter(|(_, (abre, _))| *abre)
+        .map(|(a, (_, f))| (filtrado.original(*a), filtrado.original(*f)))
+        .collect();
+    pares.sort_unstable();
+    Estrutura {
+        blocos,
+        marcas: pares,
+        comentarios: presos.into_iter().map(|p| p.ancorado).collect(),
+    }
 }
 
 /// Troca o `[ ]` por `[x]` (ou o contrário) que começa em `byte`, e só ele. `None` se ali não
@@ -1012,6 +1343,10 @@ mod testes {
             "src",
             "alt",
             "open",
+            "hidden",
+            "data-c",
+            "data-k",
+            "data-r",
         ];
         let mut resto = html;
         while let Some(i) = resto.find('<') {
@@ -1448,14 +1783,16 @@ mod testes {
 
     #[test]
     fn autolink_http_mostra_o_proprio_endereco() {
-        let p = md("<https://exemplo.com/a>");
+        let p = md("veja <https://exemplo.com/a>");
         assert_eq!(p.alvos, [Alvo::Web("https://exemplo.com/a".into())]);
         assert!(p.html.contains(">https://exemplo.com/a</a>"), "{}", p.html);
     }
 
     #[test]
     fn servidor_do_link_nao_se_deixa_enganar_por_usuario() {
-        let p = md("[x](https://banco.com@evil.com/p)");
+        let p = md("[x](https://banco.com@evil.com/p) aqui");
+        assert!(p.html.contains("(evil.com)"), "{}", p.html);
+        let p = md("[x](https://evil.com\\@banco.com/p) aqui");
         assert!(p.html.contains("(evil.com)"), "{}", p.html);
     }
 
@@ -1679,11 +2016,261 @@ mod testes {
             "[a](".repeat(200),
             "> ".repeat(300) + "x",
             "\u{0}\u{1}[a](java\u{0}script:x)".to_string(),
+            "%%".to_string(),
+            "==a==%%2026-01-01: ".to_string(),
+            "==<img src=x>==%%<b> 2026-01-01: <script>x</script>\" onclick=\"y%%".to_string(),
+            "> [!multi-column]\n> > [!note] <script>x</script>\n> > <img src=x>\n".to_string(),
+            "> [!multi-column]- <svg onload=x>\n> > [!x\"y] \"><img>\n".to_string(),
+            "> [!multi-column]\n".repeat(50),
+            "https://exemplo.com/\"><script>x</script>".to_string(),
+            "[<img src=x>\"](https://a.com/\"onclick=\"x)".to_string(),
+            "<https://a.com/'\"&>".to_string(),
+            "%%x%% ".repeat(300),
+            "==a==%%2026-01-01: b%%".repeat(100),
         ];
         for h in hostil {
             let p = md(&h);
             so_marcacao_permitida(&p.html);
             assert!(!p.html.contains("<script"));
+        }
+    }
+
+    // ---------- os três blocos de docs/bruno/PLANO-BLOCOS.md ----------
+
+    fn no_ano(texto: &str) -> Pagina {
+        let p = renderizar_no_ano(texto, "Nota.md", &mundo(), 2026);
+        so_marcacao_permitida(&p.html);
+        p
+    }
+
+    #[test]
+    fn comentario_some_da_leitura_e_o_solto_fica() {
+        for (nota, fica) in [
+            ("antes %%some%% depois", "<p>antes  depois</p>\n"),
+            (
+                "a\n\n%%\nvárias\n\nlinhas 🦀\n%%\n\nb",
+                "<p>a</p>\n<p>b</p>\n",
+            ),
+            ("50%% de desconto", "<p>50%% de desconto</p>\n"),
+            ("", ""),
+        ] {
+            let p = no_ano(nota);
+            assert_eq!(p.html, fica, "{nota:?}");
+            assert!(p.comentarios.is_empty());
+        }
+        let p = no_ano("`%%código%%` e $%%m%%$\n\n```\n%%bloco%%\n```\n");
+        for trecho in ["%%código%%", "%%m%%", "%%bloco%%"] {
+            assert!(p.html.contains(trecho), "{trecho}: {}", p.html);
+        }
+        let p = no_ano("---\nk: \"%%v%%\"\n---\n");
+        assert!(p.html.contains("%%v%%"), "{}", p.html);
+    }
+
+    #[test]
+    fn comentario_preso_vira_marca_numero_e_cartao() {
+        let nota = "Ação ==duas semanas==%%Ana 2026-12-29: <b>ver</b> & \"já\"%% e ==outro==%%2025-01-02: y%%.\r\n\r\nfim %%comum%%";
+        let p = no_ano(nota);
+        assert!(
+            p.html.contains("<mark class=\"comentado\" data-c=\"0\">duas semanas</mark><span class=\"num-comentario\" role=\"button\" tabindex=\"0\" data-c=\"0\">1</span>"),
+            "{}",
+            p.html
+        );
+        assert!(p.html.contains("data-c=\"1\">2</span>"), "{}", p.html);
+        assert!(p.html.contains("<span class=\"com-autor\">Ana · 29/12</span><span class=\"com-texto\">&lt;b&gt;ver&lt;/b&gt; &amp; &quot;já&quot;</span>"), "{}", p.html);
+        assert!(
+            p.html
+                .contains("<span class=\"com-autor\">02/01/2025</span>"),
+            "{}",
+            p.html
+        );
+        assert!(p.html.contains("data-k=\"0\" hidden=\"\""), "{}", p.html);
+        assert!(
+            p.html.contains("data-r=\"1\">Resolver</span>"),
+            "{}",
+            p.html
+        );
+        assert!(!p.html.contains("%%"), "{}", p.html);
+        // Os cartões vêm depois do parágrafo, não no meio dele.
+        assert!(p.html.find("</p>").unwrap() < p.html.find("cartao-comentario").unwrap());
+        assert_eq!(p.comentarios.len(), 2);
+        let c = &p.comentarios[0];
+        assert_eq!(&nota[c.abre..c.abre + 2], "==");
+        assert_eq!(&nota[c.fecha..c.fecha + 2], "==");
+        assert_eq!(c.original, &nota[c.abre..c.fim]);
+    }
+
+    #[test]
+    fn comentario_com_espaco_ou_data_errada_e_comum() {
+        for nota in [
+            "==a== %%2026-01-01: x%%",
+            "==a==%%ontem: x%%",
+            "==a==%%2026-13-01: x%%",
+            "a%%2026-01-01: x%%",
+            "`==a==`%%2026-01-01: x%%",
+        ] {
+            let p = no_ano(nota);
+            assert!(p.comentarios.is_empty(), "{nota}");
+            assert!(!p.html.contains("num-comentario"), "{}", p.html);
+            assert!(!p.html.contains("2026-"), "{}", p.html);
+        }
+    }
+
+    #[test]
+    fn comentario_em_lista_tabela_titulo_e_callout() {
+        let c = "%%2026-01-01: x%%";
+        for nota in [
+            format!("- ==a=={c}\n  - b\n"),
+            format!("| h |\n|---|\n| ==a=={c} |\n"),
+            format!("## ==a=={c}\n"),
+            format!("> [!note] ==a=={c}\n> corpo\n"),
+            format!("> [!note]- ==a=={c}\n"),
+            format!("> ==a=={c}\n"),
+        ] {
+            let p = no_ano(&nota);
+            assert_eq!(p.comentarios.len(), 1, "{nota:?}");
+            assert_eq!(p.html.matches("cartao-comentario").count(), 1, "{}", p.html);
+            assert!(p.html.contains("num-comentario"), "{}", p.html);
+        }
+        // O cartão nunca cai no meio da tabela.
+        let p = no_ano(&format!("| h |\n|---|\n| ==a=={c} |\n| b |\n"));
+        assert!(p.html.find("</table>").unwrap() < p.html.find("cartao-comentario").unwrap());
+    }
+
+    #[test]
+    fn excalidraw_nao_muda() {
+        let nota =
+            "---\nexcalidraw-plugin: parsed\n---\n==a==%%2026-01-01: x%%\n%%\n## Drawing\n%%\n";
+        let p = no_ano(nota);
+        assert!(p.comentarios.is_empty());
+        assert!(p.html.contains("Drawing"), "{}", p.html);
+    }
+
+    const COLUNAS: &str = "> [!Multi-Column]\r\n>\r\n> > [!todo] A fazer 🦀\r\n> > - [ ] pão\r\n> > - [x] café\r\n>\r\n> > [!note] Fazendo\r\n> > - [ ] ação\r\n";
+
+    #[test]
+    fn colunas_viram_moldura_sem_titulo_nem_icone() {
+        let p = no_ano(COLUNAS);
+        assert!(
+            p.html
+                .starts_with("<div class=\"colunas\">\n<div class=\"colunas-corpo\">"),
+            "{}",
+            p.html
+        );
+        assert_eq!(
+            p.html.matches("<div class=\"callout callout-").count(),
+            2,
+            "{}",
+            p.html
+        );
+        assert!(p.html.find("A fazer").unwrap() < p.html.find("Fazendo").unwrap());
+        assert!(
+            !p.html.contains("multi-column") && !p.html.contains("Multi-Column"),
+            "{}",
+            p.html
+        );
+        assert!(!p.html.contains("[!"), "{}", p.html);
+        // Título escrito aparece; o que não é callout fica em largura inteira, na ordem.
+        let p = no_ano("> [!multi-column] Quadro\n> antes\n>\n> > [!note] Um\n>\n> depois\n");
+        assert!(
+            p.html
+                .contains("<div class=\"colunas-titulo\">Quadro</div>"),
+            "{}",
+            p.html
+        );
+        let ordem: Vec<usize> = ["antes", "Um", "depois"]
+            .iter()
+            .map(|x| p.html.find(x).unwrap())
+            .collect();
+        assert!(ordem.windows(2).all(|v| v[0] < v[1]), "{}", p.html);
+        let p = no_ano("> [!multi-column]- Quadro\n> > [!note] Um\n");
+        assert!(
+            p.html.contains(
+                "<details class=\"colunas\"><summary class=\"colunas-titulo\">Quadro</summary>"
+            ),
+            "{}",
+            p.html
+        );
+    }
+
+    #[test]
+    fn colunas_sem_callout_filho_e_um_callout_comum() {
+        for nota in [
+            "> [!multi-column]\n> texto\n",
+            "> [!multi-column]\n> > citação comum\n",
+            "> [!multi-column]\n",
+        ] {
+            let p = no_ano(nota);
+            assert!(p.html.contains("callout callout-"), "{nota:?}: {}", p.html);
+            assert!(!p.html.contains("class=\"colunas\""), "{}", p.html);
+        }
+    }
+
+    #[test]
+    fn tarefa_dentro_da_coluna_marca_o_byte_certo() {
+        let com = format!("%%um\r\ncomentário 🦀 antes%%\r\n\r\n{COLUNAS}");
+        for nota in [COLUNAS.to_string(), com] {
+            let p = no_ano(&nota);
+            assert_eq!(p.tarefas.len(), 3);
+            for (t, antes) in p.tarefas.iter().zip(["pão", "café", "ação"]) {
+                let linha = &nota[t.byte..];
+                assert!(
+                    linha.starts_with('[') && linha[4..].starts_with(antes),
+                    "{linha:?}"
+                );
+            }
+            let novo = alternar_tarefa(&nota, p.tarefas[2].byte).unwrap();
+            assert_eq!(novo, nota.replace("[ ] ação", "[x] ação"));
+        }
+    }
+
+    #[test]
+    fn linha_so_com_link_vira_cartao() {
+        let p = no_ano(
+            "https://docs.google.com/spreadsheets/d/abc\r\n[Loja <b>](https://maps.google.com/x)\r\n\r\nveja https://a.com\r\n",
+        );
+        assert_eq!(
+            p.html.matches("class=\"cartao-link\"").count(),
+            2,
+            "{}",
+            p.html
+        );
+        assert!(p.html.contains("Google Planilhas"), "{}", p.html);
+        assert!(p.html.contains("data-a=\"0\""), "{}", p.html);
+        assert_eq!(
+            p.alvos[0],
+            Alvo::Web("https://docs.google.com/spreadsheets/d/abc".into())
+        );
+        let p = no_ano(
+            "[Planilha de preços](https://docs.google.com/spreadsheets/d/abc)\n<https://github.com/a/b>",
+        );
+        assert_eq!(
+            p.html.matches("class=\"cartao-link\"").count(),
+            2,
+            "{}",
+            p.html
+        );
+        assert!(p.html.contains("Planilha de preços"), "{}", p.html);
+        assert_eq!(p.alvos.len(), 2);
+    }
+
+    #[test]
+    fn link_no_meio_de_texto_lista_citacao_ou_tabela_nao_vira_cartao() {
+        for nota in [
+            "veja https://a.com",
+            "https://a.com\ne mais texto",
+            "- https://a.com",
+            "> https://a.com",
+            "| a |\n|---|\n| https://a.com |\n",
+            "## https://a.com",
+            "`https://a.com`",
+            "```\nhttps://a.com\n```",
+            "[x](javascript:alert(1))",
+            "[[https://a.com]]",
+            "![x](https://a.com/i.png)",
+            "---\nurl: https://a.com\n---\n",
+        ] {
+            let p = no_ano(nota);
+            assert!(!p.html.contains("cartao-link"), "{nota:?}: {}", p.html);
         }
     }
 

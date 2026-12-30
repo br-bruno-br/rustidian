@@ -551,6 +551,125 @@ button:active { background: var(--pressionado); }
   color: var(--suave);
 }
 
+/* Colunas (`> [!multi-column]`): no celular uma embaixo da outra, cada uma um cartão com a cor
+   do seu tipo no topo. A moldura não tem título nem ícone, só o título escrito. */
+.leitura .colunas { margin: 0.8em 0; }
+.leitura .colunas-titulo { display: block; font-weight: 650; }
+.leitura summary.colunas-titulo { min-height: 48px; padding-top: 12px; }
+.leitura .colunas-corpo > :first-child { margin-top: 0; }
+.leitura .colunas-corpo > .callout {
+  margin: 10px 0;
+  border-left: 0;
+  border-top: 3px solid var(--cor);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--texto) 5%, var(--superficie));
+}
+.leitura .colunas-corpo > .callout > .callout-titulo { color: var(--texto); }
+
+/* Comentários (`==trecho==%%…%%`): trecho marcado, número e o cartão que abre ao tocar. */
+:root { --comentario: #a86a12; }
+@media (prefers-color-scheme: dark) {
+  :root { --comentario: #d9a441; }
+}
+.leitura mark.comentado { border-bottom: 2px solid var(--comentario); border-radius: 3px 3px 0 0; }
+.leitura .num-comentario {
+  display: inline-flex;
+  position: relative;
+  align-items: center;
+  justify-content: center;
+  min-width: 22px;
+  height: 22px;
+  margin: 0 2px 0 5px;
+  padding: 0 5px;
+  border-radius: 11px;
+  background: var(--comentario);
+  color: var(--superficie);
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1;
+  vertical-align: 2px;
+}
+/* Área de toque maior que o desenho. */
+.leitura .num-comentario::after { content: ""; position: absolute; inset: -11px; }
+.leitura .cartao-comentario {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0.6em 0;
+  padding: 10px 14px 4px;
+  border-left: 3px solid var(--comentario);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--comentario) 11%, var(--superficie));
+  color: var(--texto);
+  font-size: 16px;
+  font-weight: 400;
+  line-height: 1.4;
+}
+.leitura .cartao-comentario[hidden] { display: none; }
+.leitura .com-autor { font-size: 13px; color: var(--suave); }
+.leitura .com-texto { overflow-wrap: anywhere; }
+.leitura .com-resolver {
+  align-self: flex-start;
+  display: flex;
+  align-items: center;
+  min-height: 44px;
+  padding-right: 16px;
+  font-weight: 650;
+  color: var(--acento);
+}
+
+/* Cartão de link: a linha que é só um endereço. Nada é buscado na internet. */
+.leitura .cartao-link {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-height: 64px;
+  margin: 0.6em 0;
+  padding: 10px 14px;
+  border: 1px solid var(--linha);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--texto) 5%, var(--superficie));
+  line-height: 1.3;
+}
+.leitura .cartao-letra {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 38px;
+  height: 38px;
+  border-radius: 8px;
+  color: #fff;
+  font-size: 17px;
+  font-weight: 700;
+}
+.leitura .cartao-textos { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.leitura .cartao-titulo {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  font-size: 16px;
+  font-weight: 650;
+}
+.leitura .cartao-sub {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+  color: var(--suave);
+}
+.leitura .cor-verde { background: #2f7d5b; }
+.leitura .cor-azul { background: #2b66d9; }
+.leitura .cor-roxo { background: #6e548f; }
+.leitura .cor-telha { background: #b4553f; }
+.leitura .cor-ambar { background: #96610f; }
+.leitura .cor-rosa { background: #a8447a; }
+.leitura .cor-cinza { background: #67676e; }
+
+.dialogo .trecho-comentado { overflow-wrap: anywhere; }
+.dialogo .rotulo-dialogo { display: block; margin: -6px 0 6px 2px; font-size: 14px; color: var(--suave); }
+
 /* Sincronização (R7b-3): o rótulo no topo da lista e a tela Sincronizar. */
 :root {
   --bom: #2e7d4f;
