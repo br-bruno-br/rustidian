@@ -715,12 +715,14 @@ const grupos = {
             .split('\n').map((l) => l.trim()).find((l) => alvo.test(l + ' ')), 20000).catch((e) => e.message);
           await dorme(5000);
           const meu = inicios().slice(antes).find((l) => l.includes(`from uid ${uid} `));
-          exigir(meu && meu.includes(`dat=${url}`), `${rotulo}: sem START pedido pelo app (uid ${uid}) para ${url}: ${JSON.stringify(inicios().slice(antes))}`);
           const frente = naFrente();
           foto(`aberto-${rotulo === 'cartão' ? 'cartao' : 'link'}`);
-          dizer(`${rotulo}: ${meu.trim()}`);
+          dizer(`${rotulo}: ${meu?.trim()}`);
           dizer(`${rotulo}: na frente ${frente}`);
           dizer(`${rotulo}: ${recebido}`);
+          // O logcat corta o caminho (`https://servidor/...`): nele se vê quem pediu; o endereço inteiro, no dumpsys.
+          const servidor = url.match(/^https:\/\/[^/]+/)[0];
+          exigir(meu && meu.includes(`dat=${servidor}/`), `${rotulo}: sem START pedido pelo app (uid ${uid}) para ${servidor}: ${JSON.stringify(inicios().slice(antes))}`);
           exigir(alvo.test(recebido + ' '), `${rotulo}: ${recebido}`);
           exigir(!frente.includes(PACOTE), `${rotulo}: o app continuou na frente: ${frente}`);
           let voltas = 0;
