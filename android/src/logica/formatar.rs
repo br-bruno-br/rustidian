@@ -408,7 +408,7 @@ pub fn comentar(
             }
         };
         let depois = markdown::estrutura(&t, caminho);
-        if depois.blocos == antes.blocos
+        if depois.forma == antes.forma
             && depois.marcas.len() == antes.marcas.len() + marcas_novas
             && depois.comentarios.len() == antes.comentarios.len() + 1
             && depois
@@ -1855,6 +1855,34 @@ mod testes {
         );
         let tabela = comenta_com("| ¦a¦ |\n|---|\n", "x|y", "").unwrap();
         assert!(tabela.contains("%%2026-12-30: x/y%%"), "{tabela}");
+    }
+
+    #[test]
+    fn comentar_nunca_muda_a_formatacao_em_volta() {
+        for marcado in [
+            "**¦Im¦**portante",
+            "*¦ab¦*cd",
+            "~~¦ab¦~~cd",
+            "um **¦dois¦**três",
+        ] {
+            assert_eq!(comenta(marcado), Err(Recusa::Lugar), "{marcado:?}");
+        }
+        const C: &str = "%%2026-12-30: ver%%";
+        assert_eq!(comenta("**¦Im¦**"), Ok(format!("**==Im=={C}¦**")));
+        assert_eq!(comenta("¦**Im**¦"), Ok(format!("==**Im**=={C}¦")));
+        assert_eq!(comenta("**a ¦b¦ c**"), Ok(format!("**a ==b=={C}¦ c**")));
+    }
+
+    #[test]
+    fn comentar_ao_lado_de_precos() {
+        assert_eq!(
+            comenta_com("de ¦R$10¦", "era R$12", ""),
+            Ok("de ==R$10==%%2026-12-30: era R$12%%¦".to_string())
+        );
+        assert_eq!(
+            comenta("de R$10 por ¦hoje¦ R$20"),
+            Ok("de R$10 por ==hoje==%%2026-12-30: ver%%¦ R$20".to_string())
+        );
     }
 
     #[test]
