@@ -31,6 +31,7 @@ let refaziveis = 0;
 let contado = null; // o campo dessa conta
 let perdidos = false; // a troca grande deixou algo desfeito sem refazer
 const SEM_REFAZER = 'Não dá para refazer o que foi desfeito antes de uma mudança grande.';
+const NOTA_MUDOU = 'A nota mudou enquanto você escrevia: o comentário não entrou.';
 const avisados = new WeakSet(); // o aviso da troca grande sai uma vez por nota
 const tocados = new WeakSet();
 
@@ -255,10 +256,12 @@ function receber(resposta) {
   clearTimeout(relogio);
   const ta = campo();
   if (!ta || ta !== pedido.ta) {
+    if (pedido.t === 'comentar' && resposta.m) avisar(NOTA_MUDOU);
     if (resposta.nome) avisar('A imagem foi guardada como ' + resposta.nome + ', mas não entrou na nota.');
     return;
   }
   const mesmo = ta.value === pedido.texto;
+  if (!mesmo && pedido.t === 'comentar' && resposta.m) avisar(NOTA_MUDOU);
   if (mesmo && resposta.m && !ta.readOnly) {
     aplicar(ta, pedido.texto, resposta.m);
   } else if (!mesmo && resposta.nome) {
@@ -398,7 +401,7 @@ const aoClicar = (e) => {
   if (!botao || !ta) return;
   const { acao, cmd } = botao.dataset;
   // Nota grande ainda em só leitura: nada escreve nela.
-  if (ta.readOnly && (acao || cmd === 'imagem' || cmd === 'desfazer' || cmd === 'refazer')) {
+  if (ta.readOnly && (acao || cmd === 'comentar' || cmd === 'imagem' || cmd === 'desfazer' || cmd === 'refazer')) {
     avisar('A nota ainda está em só leitura. Toque no texto e tente de novo.');
     return;
   }
@@ -420,6 +423,13 @@ const aoClicar = (e) => {
       break;
     case 'principal':
       mostrarFaixa('principal');
+      break;
+    case 'comentar':
+      fecharPainel();
+      preparar(ta);
+      encerrarComposicao(ta);
+      // O Rust confere o trecho e pede o texto num diálogo: a espera é a de quem escreve.
+      pedir({ t: 'comentar' }, ta, 30 * 60 * 1000);
       break;
     case 'imagem':
       fecharPainel();

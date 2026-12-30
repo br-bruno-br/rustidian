@@ -39,6 +39,8 @@ pub struct Rascunho {
     base: Option<Hash>,
     /// Se a gravação desviou para uma cópia de conflito: o caminho dela.
     desvio: Option<String>,
+    /// Quantas vezes o texto foi gravado (o indicador da tela se refaz a cada uma).
+    gravacoes: u32,
 }
 
 impl Rascunho {
@@ -125,6 +127,7 @@ impl Rascunho {
                 self.base = Some(hash);
                 self.sujo = false;
                 self.erro = None;
+                self.gravacoes = self.gravacoes.wrapping_add(1);
             }
             Ok(Gravou::Desviou { copia, hash }) => {
                 // A nota mudou por fora: o texto do dono está salvo na cópia e passa a ser
@@ -134,6 +137,7 @@ impl Rascunho {
                 self.desvio = Some(copia);
                 self.sujo = false;
                 self.erro = None;
+                self.gravacoes = self.gravacoes.wrapping_add(1);
             }
             Err(e) => {
                 self.erro = Some(explicar(&e));
@@ -148,6 +152,10 @@ impl Rascunho {
         if self.vencido(agora) {
             self.salvar(cofre);
         }
+    }
+
+    pub fn gravacoes(&self) -> u32 {
+        self.gravacoes
     }
 
     pub fn estado(&self) -> Estado {
@@ -191,6 +199,7 @@ mod testes {
         r.salvar_se_vencido(&c, t0 + Duration::from_millis(1900));
         assert_eq!(c.ler_nota("n.md").unwrap(), "antes e depois!");
         assert_eq!(r.estado(), Estado::Salvo);
+        assert_eq!(r.gravacoes(), 1);
         assert!(!r.sujo());
     }
 
