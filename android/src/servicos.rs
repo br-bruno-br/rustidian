@@ -23,6 +23,8 @@ pub struct Servicos {
     pub aviso: Option<String>,
     /// A sincronização deste cofre.
     pub sync: Sincronia,
+    /// A pasta de estado do app (fora do cofre).
+    pub arquivos: Arquivos,
 }
 
 impl Servicos {
@@ -51,7 +53,7 @@ impl Servicos {
         let arquivos = Arquivos::em(estado.clone());
         let (sync, da_sync) = match amarrar_estado(&estado, &local.raiz) {
             Ok(descartou) => (
-                Sincronia::nova(cofre.clone(), arquivos, Tempos::default()),
+                Sincronia::nova(cofre.clone(), arquivos.clone(), Tempos::default()),
                 descartou.then(|| AVISO_RECOMECOU.to_string()),
             ),
             Err(e) => {
@@ -62,13 +64,23 @@ impl Servicos {
                     crate::logica::cofre::explicar(&e)
                 );
                 (
-                    Sincronia::impedida(cofre.clone(), arquivos, Tempos::default(), motivo.clone()),
+                    Sincronia::impedida(
+                        cofre.clone(),
+                        arquivos.clone(),
+                        Tempos::default(),
+                        motivo.clone(),
+                    ),
                     Some(motivo),
                 )
             }
         };
         let avisos: Vec<String> = local.aviso.into_iter().chain(da_sync).collect();
         let aviso = (!avisos.is_empty()).then(|| avisos.join(" "));
-        Ok(Self { cofre, aviso, sync })
+        Ok(Self {
+            cofre,
+            aviso,
+            sync,
+            arquivos,
+        })
     }
 }

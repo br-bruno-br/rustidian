@@ -109,6 +109,41 @@ for (const [nome, caso, esperado] of [
 }
 console.log('texto: 4 casos de aviso na saída do campo');
 
+// O indicador: "Salvando…" na própria tecla, só com texto novo que o Rust aceitou, e no mesmo
+// nó de texto (o Dioxus continua a redesenhá-lo).
+{
+  const ouvintes = {};
+  const pagina = {
+    addEventListener: (nome, f) => (ouvintes[nome] ||= []).push(f),
+    querySelectorAll: () => [],
+  };
+  const janelaNova = { addEventListener() {} };
+  new Function('window', 'document', 'MutationObserver', ler('ui/texto.js'))(janelaNova, pagina, class { observe() {} });
+  janelaNova.__avisoSolto = () => {};
+  let aceita = true;
+  const canal = { value: '', dispatchEvent: (e) => { if (aceita) e.preventDefault(); } };
+  const texto = { nodeValue: 'Salvo' };
+  const aviso = { className: 'estado salvo', firstChild: texto };
+  const procurar = (s) => (s.startsWith('input') ? canal : aviso.className === 'estado salvo' ? aviso : null);
+  const campo = { value: 'a', defaultValue: 'a', matches: () => true, parentNode: { querySelector: procurar } };
+  const tecla = () => ouvintes.input.forEach((f) => f({ target: campo, stopPropagation() {} }));
+  tecla();
+  confere('indicador: tecla sem texto novo', texto.nodeValue === 'Salvo', aviso);
+  aceita = false;
+  campo.value = 'ab';
+  tecla();
+  confere('indicador: canal recusa', texto.nodeValue === 'Salvo', aviso);
+  aceita = true;
+  tecla();
+  confere('indicador: na própria tecla', texto.nodeValue === 'Salvando…' && aviso.className === 'estado salvando' && aviso.firstChild === texto, aviso);
+  aviso.className = 'estado erro';
+  texto.nodeValue = 'Não salvou: x';
+  campo.value = 'abc';
+  tecla();
+  confere('indicador: o erro fica na tela', texto.nodeValue === 'Não salvou: x', aviso);
+}
+console.log('texto: indicador de salvamento');
+
 // Enter do teclado da tela com palavra sublinhada: a quebra entra sem `beforeinput` cancelável e
 // o marcador é posto depois, a partir do `input`.
 const comQuebra = async (antes, depois) => {
