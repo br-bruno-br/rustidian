@@ -83,8 +83,11 @@
 
   const canalDe = (ta) => ta.parentNode && ta.parentNode.querySelector('input.canal-texto');
 
+  const FALHOU = 'Não consegui mandar o texto para salvar. Copie o que escreveu antes de sair.';
+
   // Manda o que mudou desde a última vez. `true` se o Rust está com o texto do campo.
-  function enviar(ta) {
+  // `quieto`: na falha quem chama decide se há o que avisar.
+  function enviar(ta, quieto) {
     const canal = canalDe(ta);
     // Sem canal o texto vai pelo caminho comum do Dioxus: aqui não se sabe o que chegou.
     if (!canal) {
@@ -106,7 +109,7 @@
       return true;
     }
     bases.set(ta, null);
-    window.__avisoSolto('Não consegui mandar o texto para salvar. Copie o que escreveu antes de sair.');
+    if (!quieto) window.__avisoSolto(FALHOU);
     return false;
   }
 
@@ -116,7 +119,12 @@
     const texto = inteiro(ta.value);
     if (mandar(canalDe(ta), { resumo: resumo(texto), n: texto.length })) return;
     bases.set(ta, null);
-    enviar(ta);
+    // Aqui não havia nada por enviar. Quando o campo focado sai da página o Chrome dá `blur`
+    // depois de o Dioxus ter soltado o canal: só é falha se o campo continuar na tela.
+    if (enviar(ta, true)) return;
+    setTimeout(() => {
+      if (ta.isConnected && bases.get(ta) === null) window.__avisoSolto(FALHOU);
+    }, 0);
   }
 
   const eOCampo = (t) => !!(t && t.matches && t.matches('textarea.editor'));

@@ -72,5 +72,42 @@ if (process.argv[2] === '--gerar') writeFileSync(new URL('logica/casos_espelho.j
 else confere('casos_espelho.json em dia (rode com --gerar)', ler('logica/casos_espelho.json').replace(/\r\n/g, '\n') === gerado, {});
 console.log(`texto: ${casosEspelho.length} casos do espelho`);
 
+// A conferência ao sair do campo: avisa quando o texto ficou sem ir, e só então.
+const sair = async ({ pendente, fica }) => {
+  const ouvintes = {};
+  const pagina = {
+    addEventListener: (nome, f) => (ouvintes[nome] ||= []).push(f),
+    querySelectorAll: () => [],
+  };
+  const avisos = [];
+  const janelaNova = { addEventListener() {} };
+  new Function('window', 'document', 'MutationObserver', ler('ui/texto.js'))(janelaNova, pagina, class { observe() {} });
+  janelaNova.__avisoSolto = (msg) => avisos.push(msg);
+  let ligado = true;
+  const canal = { value: '', dispatchEvent: (e) => { if (ligado) e.preventDefault(); } };
+  const campo = { value: 'velho', defaultValue: 'velho', isConnected: true, matches: () => true, parentNode: { querySelector: () => canal } };
+  const dispara = (nome) => ouvintes[nome].forEach((f) => f({ target: campo, stopPropagation() {} }));
+  campo.value = 'velho e novo';
+  dispara('input');
+  // O Dioxus soltou o canal; o `blur` chega antes de o campo sair da página.
+  ligado = false;
+  if (pendente) campo.value += ' que não foi';
+  dispara('blur');
+  const naHora = avisos.length;
+  campo.isConnected = fica;
+  await new Promise((ok) => setTimeout(ok, 5));
+  return [naHora, avisos.length];
+};
+for (const [nome, caso, esperado] of [
+  ['campo saindo, texto já salvo', { pendente: false, fica: false }, [0, 0]],
+  ['campo na tela, canal recusa', { pendente: false, fica: true }, [0, 1]],
+  ['campo saindo, texto por enviar', { pendente: true, fica: false }, [1, 1]],
+  ['campo na tela, texto por enviar', { pendente: true, fica: true }, [1, 1]],
+]) {
+  const visto = await sair(caso);
+  confere('aviso: ' + nome, visto[0] === esperado[0] && visto[1] === esperado[1], { visto, esperado });
+}
+console.log('texto: 4 casos de aviso na saída do campo');
+
 console.log(falhas ? `${falhas} FALHA(S)` : 'tudo ok');
 process.exit(falhas ? 1 : 0);
