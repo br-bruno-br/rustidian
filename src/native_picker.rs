@@ -13,6 +13,9 @@ pub enum Kind {
     Folder,
 }
 
+/// As imagens que o app sabe mostrar (as de `assets::is_image`).
+const IMAGE_EXTENSIONS: [&str; 7] = ["png", "jpg", "jpeg", "gif", "webp", "svg", "bmp"];
+
 /// Select an item in Explorer.
 #[cfg(windows)]
 pub fn reveal(path: &Path) -> Result<(), String> {
@@ -111,6 +114,26 @@ impl Picker {
                 )
                 .add_filter("Todos os arquivos", &["*"]);
         }
+        self.show(kind, dialog)
+    }
+
+    /// Escolher uma imagem para inserir na nota.
+    pub fn start_image(&mut self, initial: Option<&Path>, title: &str) -> Result<(), String> {
+        if self.active() {
+            return Err(
+                "Já há um navegador de arquivos aberto. Conclua ou cancele-o primeiro.".into(),
+            );
+        }
+        let mut dialog = rfd::FileDialog::new()
+            .set_title(title)
+            .add_filter("Imagens", &IMAGE_EXTENSIONS);
+        if let Some(folder) = initial.filter(|folder| folder.is_dir()) {
+            dialog = dialog.set_directory(folder);
+        }
+        self.show(Kind::File, dialog)
+    }
+
+    fn show(&mut self, kind: Kind, dialog: rfd::FileDialog) -> Result<(), String> {
         let (sender, receiver) = std::sync::mpsc::channel();
         std::thread::Builder::new()
             .name("file-dialog".into())
@@ -184,6 +207,26 @@ impl Picker {
             command.arg("--filename").arg(initial.join(""));
         }
         self.spawn(kind, &mut command)
+    }
+
+    /// Escolher uma imagem para inserir na nota.
+    pub fn start_image(&mut self, initial: Option<&Path>, title: &str) -> Result<(), String> {
+        let mut command = Command::new("zenity");
+        command.args(["--file-selection", "--title", title]);
+        let patterns: Vec<_> = IMAGE_EXTENSIONS
+            .iter()
+            .flat_map(|extension| {
+                [
+                    format!("*.{extension}"),
+                    format!("*.{}", extension.to_uppercase()),
+                ]
+            })
+            .collect();
+        command.arg(format!("--file-filter=Imagens | {}", patterns.join(" ")));
+        if let Some(initial) = initial.filter(|path| !path.as_os_str().is_empty()) {
+            command.arg("--filename").arg(initial.join(""));
+        }
+        self.spawn(Kind::File, &mut command)
     }
 
     fn spawn(&mut self, kind: Kind, command: &mut Command) -> Result<(), String> {

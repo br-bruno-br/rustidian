@@ -21,6 +21,7 @@ mod corretor_a31;
 mod dividir;
 mod dobrar_listas;
 mod edicao;
+mod edicao_blocos;
 mod editor_ux;
 mod exportar;
 mod grafo_filtros;

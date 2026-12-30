@@ -4,6 +4,8 @@
 pub enum Element {
     Mark,
     Span,
+    /// `<u>`, o sublinhado.
+    Underline,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -51,7 +53,7 @@ pub fn is_line_break(tag: &str) -> bool {
     name.eq_ignore_ascii_case("br")
 }
 
-/// Read one complete mark/span tag. Attributes and CSS are never executed.
+/// Read one complete mark/span/u tag. Attributes and CSS are never executed.
 /// Native `data-highlight` markup remains owned by the theme-aware parser.
 pub fn parse(tag: &str) -> Option<Tag> {
     let inner = tag.trim().strip_prefix('<')?.strip_suffix('>')?.trim();
@@ -63,6 +65,7 @@ pub fn parse(tag: &str) -> Option<Tag> {
     let mut attributes = inner[name_end..].trim_start();
     let mut style = Style {
         background: (element == Element::Mark).then(|| crate::highlight::Color::Yellow.rgba()),
+        underline: (element == Element::Underline).then_some(true),
         ..Style::default()
     };
     let mut has_style = false;
@@ -94,6 +97,8 @@ fn element(name: &str) -> Option<Element> {
         Some(Element::Mark)
     } else if name.eq_ignore_ascii_case("span") {
         Some(Element::Span)
+    } else if name.eq_ignore_ascii_case("u") {
+        Some(Element::Underline)
     } else {
         None
     }

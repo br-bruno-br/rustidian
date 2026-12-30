@@ -104,7 +104,7 @@ fn assentar(session: &mut Session) {
     panic!("o desenho não assentou (diagrama, fórmula ou imagem pendente)");
 }
 
-fn gravar(session: &mut Session, nome: &str) {
+pub(super) fn gravar(session: &mut Session, nome: &str) {
     assentar(session);
     // Duas renderizações: a primeira põe no atlas as letras que acabaram de aparecer.
     let _ = session.harness.render();
