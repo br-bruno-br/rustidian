@@ -37,10 +37,18 @@ impl Marks {
         {
             return Self::default();
         }
-        let characters = |range: &Range<usize>| {
-            let start = text[..range.start].chars().count();
-            start..start + text[range.clone()].chars().count()
+        // Contados a partir do anterior: do começo a cada vez, muitos blocos custariam caro.
+        let (mut byte, mut count) = (0, 0);
+        let mut character = |at: usize| {
+            if at >= byte {
+                count += text[byte..at].chars().count();
+            } else {
+                count -= text[at..byte].chars().count();
+            }
+            byte = at;
+            count
         };
+        let mut characters = |range: &Range<usize>| character(range.start)..character(range.end);
         let mut found: Vec<LiveBlock> = columns
             .into_iter()
             .filter_map(|index| {
@@ -92,7 +100,9 @@ impl Marks {
                     found.start < block.bytes.end && found.end > block.bytes.start
                 });
                 if held {
-                    previous.iter().any(|shown| shown.bytes == block.bytes)
+                    previous
+                        .binary_search_by_key(&block.bytes.start, |shown| shown.bytes.start)
+                        .is_ok_and(|at| previous[at].bytes == block.bytes)
                 } else {
                     !touched
                 }
@@ -207,9 +217,11 @@ pub fn paint(
 ) -> Outcome {
     let mut outcome = Outcome::default();
     for (ordinal, block) in drawn.iter().enumerate() {
+        // A largura da quebra do texto passa um pouco do que está à vista.
+        let width = block.width.min(area.clip.right() - area.left).max(1.0);
         let rect = egui::Rect::from_min_size(
             egui::pos2(area.left, top(block.characters.start)),
-            egui::vec2(block.width, block.height),
+            egui::vec2(width, block.height),
         );
         outcome.rects.push(rect);
         let Some(source) = area.text.get(block.bytes.clone()) else {
@@ -232,7 +244,7 @@ pub fn paint(
                 .id_salt((area.id, "live-block", block.characters.start))
                 .max_rect(egui::Rect::from_min_size(
                     rect.min,
-                    egui::vec2(block.width, 100_000.0),
+                    egui::vec2(width, 100_000.0),
                 ))
                 .layout(egui::Layout::top_down(egui::Align::Min)),
         );

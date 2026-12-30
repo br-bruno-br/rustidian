@@ -2052,6 +2052,8 @@ impl Editor {
             message: String::new(),
             focus: true,
         });
+        // A barra devolve o teclado ao editor; aqui ele vai para o campo da janelinha.
+        self.focus = false;
     }
 
     fn show_comment_prompt(&mut self, ui: &egui::Ui, tab: &Tab) {
@@ -2076,8 +2078,15 @@ impl Editor {
                     .hint_text("Escreva o comentário"),
             );
             crate::ui_probe::record(ui.ctx(), "comment-prompt:field", field.rect);
-            if std::mem::take(&mut prompt.focus) {
-                field.request_focus();
+            // Pede até o campo ter o teclado: no quadro em que a janelinha abre, o editor ainda
+            // pode tomá-lo de volta.
+            if prompt.focus {
+                if field.has_focus() {
+                    prompt.focus = false;
+                } else {
+                    field.request_focus();
+                    ui.ctx().request_repaint();
+                }
             }
             submit |= field.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter));
             ui.add_space(crate::theme::space::S);
@@ -3716,9 +3725,17 @@ impl Editor {
                 Vec::new()
             };
             images.retain(|image| {
-                !drawn_blocks
-                    .iter()
-                    .any(|block| block.bytes.contains(&image.range.start))
+                drawn_blocks
+                    .binary_search_by(|block| {
+                        if block.bytes.end <= image.range.start {
+                            std::cmp::Ordering::Less
+                        } else if block.bytes.start > image.range.start {
+                            std::cmp::Ordering::Greater
+                        } else {
+                            std::cmp::Ordering::Equal
+                        }
+                    })
+                    .is_err()
             });
             table_placements = if live {
                 // As tabelas de dentro de uma coluna desenhada são dela.
@@ -4225,9 +4242,7 @@ impl Editor {
                     !images
                         .iter()
                         .any(|image| image.block.as_ref() == Some(&block.range))
-                        && !drawn_bytes
-                            .iter()
-                            .any(|drawn| drawn.contains(&block.range.start))
+                        && !rustidian::blocks::covers(&drawn_bytes, block.range.start)
                 }),
             live,
             active_line.as_ref(),
@@ -4271,6 +4286,8 @@ impl Editor {
                     tab.edited();
                     ui.ctx().request_repaint();
                 }
+                // Como na caixa de tarefa do texto, o teclado continua no editor.
+                ui.memory_mut(|memory| memory.request_focus(id));
             }
             if let Some(character) = outcome.place {
                 set_cursor(ui.ctx(), id, character);
@@ -5001,11 +5018,7 @@ fn paint_callouts(
     for (ordinal, (callout, key)) in parsed.callouts.iter().zip(callout_keys(parsed)).enumerate() {
         let start = source[..callout.header.start].chars().count();
         let first = positioned.at(start).translate(output.galley_pos.to_vec2());
-        if first.height() <= 0.0
-            || drawn
-                .iter()
-                .any(|block| block.contains(&callout.header.start))
-        {
+        if first.height() <= 0.0 || rustidian::blocks::covers(drawn, callout.header.start) {
             continue;
         }
         let last_byte = callout.range.start
@@ -5612,7 +5625,7 @@ fn paint_markers(
         return;
     }
     for (ordinal, quote) in parsed.quotes.iter().enumerate() {
-        if drawn.iter().any(|block| block.contains(&quote.range.start))
+        if rustidian::blocks::covers(drawn, quote.range.start)
             || parsed
                 .callouts
                 .iter()

@@ -172,9 +172,19 @@ pub fn comment_card(
                 .sense(egui::Sense::click()),
             );
             crate::ui_probe::record(ui.ctx(), format!("{probe}:resolve"), link.rect);
+            // Ao resolver, o cartão de baixo sobe para o lugar deste: o segundo clique de um
+            // clique duplo não vale para ele.
             resolve = link
                 .on_hover_cursor(egui::CursorIcon::PointingHand)
-                .clicked();
+                .clicked()
+                && !ui.input(|input| {
+                    input
+                        .pointer
+                        .button_double_clicked(egui::PointerButton::Primary)
+                        || input
+                            .pointer
+                            .button_triple_clicked(egui::PointerButton::Primary)
+                });
         });
     let rect = frame.response.rect;
     ui.painter().rect_filled(

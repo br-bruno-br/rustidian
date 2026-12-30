@@ -337,6 +337,32 @@ pub fn show(ui: &mut egui::Ui, video: &Video) -> (egui::Response, bool) {
     (frame.response, clicked)
 }
 
+/// Um servidor comprido demais perde o começo, não o fim: o fim é o que diz de quem é o site.
+fn keep_end(ui: &egui::Ui, text: &str, size: f32) -> String {
+    let font = egui::FontId::proportional(size);
+    let width = ui.available_width();
+    let fits = |shown: &str| {
+        let galley =
+            ui.painter()
+                .layout_no_wrap(shown.to_owned(), font.clone(), egui::Color32::WHITE);
+        galley.size().x <= width
+    };
+    if text.chars().nth(300).is_none() && fits(text) {
+        return text.to_owned();
+    }
+    // Um nome de servidor tem no máximo 253 caracteres.
+    let mut starts: Vec<usize> = text
+        .char_indices()
+        .rev()
+        .take(300)
+        .map(|(at, _)| at)
+        .collect();
+    starts.reverse();
+    let first = starts.partition_point(|&at| !fits(&format!("…{}", &text[at..])));
+    let start = starts.get(first).copied().unwrap_or(text.len());
+    format!("…{}", &text[start..])
+}
+
 /// O cartão de um link sozinho na linha: letra do serviço, título, serviço e "Abrir". Nada é
 /// buscado na internet. Devolve `true` no clique.
 pub fn link_card(ui: &mut egui::Ui, card: &rustidian::blocks::LinkCard) -> (egui::Response, bool) {
@@ -377,8 +403,9 @@ pub fn link_card(ui: &mut egui::Ui, card: &rustidian::blocks::LinkCard) -> (egui
                             )
                             .truncate(),
                         );
+                        let caption = keep_end(ui, &card.caption, small);
                         ui.add(
-                            egui::Label::new(egui::RichText::new(&card.caption).size(small).weak())
+                            egui::Label::new(egui::RichText::new(caption).size(small).weak())
                                 .truncate(),
                         );
                     });

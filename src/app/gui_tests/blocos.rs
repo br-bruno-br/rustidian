@@ -31,6 +31,14 @@ impl Session {
             .rect()
     }
 
+    fn do_rotulo_mais_alto(&self, rotulo: &str) -> egui::Rect {
+        self.harness
+            .query_all_by_label(rotulo)
+            .map(|node| node.rect())
+            .min_by(|a, b| a.min.y.total_cmp(&b.min.y))
+            .unwrap_or_else(|| panic!("não há {rotulo:?} na tela"))
+    }
+
     fn clicar_rotulo(&mut self, rotulo: &str) {
         let pos = self.do_rotulo(rotulo).center();
         self.harness.event(egui::Event::PointerMoved(pos));
@@ -109,6 +117,31 @@ fn o_comentario_vira_cartao_e_resolver_volta_com_um_ctrl_z() {
     assert!(!session.has_label("Confirmar o prazo."));
     session.key(CTRL, egui::Key::Z);
     assert_eq!(session.active_text(), COMENTADA, "um Ctrl+Z devolve tudo");
+}
+
+#[test]
+fn o_segundo_clique_de_um_clique_duplo_nao_resolve_o_comentario_de_baixo() {
+    let texto = "==um==%%2026-12-30: primeiro%% e ==dois==%%2026-12-30: segundo%%\n\nfim\n";
+    let mut session = nota(texto, "Reading view");
+    let pos = session.do_rotulo_mais_alto("Resolver").center();
+    session.harness.event(egui::Event::PointerMoved(pos));
+    session.harness.step();
+    for _ in 0..2 {
+        for pressed in [true, false] {
+            session.harness.event(egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: NONE,
+            });
+        }
+        session.harness.step();
+    }
+    session.settle();
+    assert_eq!(
+        session.active_text(),
+        "um e ==dois==%%2026-12-30: segundo%%\n\nfim\n"
+    );
 }
 
 #[test]
@@ -238,14 +271,15 @@ fn ao_vivo_os_links_viram_cartoes_fora_do_cursor() {
 const VITRINE: &str = "# Reforma da sala\n\n\
 > [!multi-column]\n>\n\
 > > [!todo] A fazer\n> > - [ ] Comprar tinta\n> > - [ ] Medir a parede\n>\n\
-> > [!warning] Fazendo\n> > - [x] Escolher as cores\n> > Orçamento com a marcenaria.\n>\n\
+> > [!warning] Fazendo\n> > - [x] Escolher as cores\n> >\n> > Orçamento com a marcenaria.\n>\n\
 > > [!example] Feito\n> > - [x] Visita do pintor\n\n\
 A obra deve durar ==duas semanas==%%Ana 2026-12-29: Confirmar o prazo com a equipe antes de \
 avisar a família.%%, começando pela sala. %%um recado escondido%%\n\n\
 [Orçamento da obra](https://docs.google.com/spreadsheets/d/1)\n\
 [Projeto da reforma](https://github.com/ana/reforma)\n\
 [Loja de tintas](https://maps.app.goo.gl/abc)\n\
-https://exemplo.com.br/cores\n\n\
+https://exemplo.com.br/cores\n\
+https://painel.interno.da-loja.um-nome-de-servidor-bem-comprido.exemplo.com.br/x\n\n\
 fim\n";
 
 #[test]
@@ -267,7 +301,7 @@ fn prints_readme_blocos() {
         for (nome, tamanho) in [
             ("larga", [1700.0, 1000.0]),
             ("media", [1150.0, 1000.0]),
-            ("estreita", [560.0, 1100.0]),
+            ("estreita", [760.0, 1200.0]),
         ] {
             let mut session = abrir(tamanho, "Reading view");
             gravar(&mut session, &format!("blocos-leitura-{nome}-{tema}.png"));

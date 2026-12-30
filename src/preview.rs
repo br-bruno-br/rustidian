@@ -848,7 +848,7 @@ fn place_in_parts(parts: &mut Vec<Inline>, faded: Option<&[String]>) {
                             before.commented = true;
                         }
                         placed.push(Inline {
-                            text: format!("\u{a0}{}\u{a0}", index + 1),
+                            text: format!("\u{a0}\u{a0}{}\u{a0}\u{a0}", index + 1),
                             comment: Some(index),
                             ..Default::default()
                         });
@@ -2272,10 +2272,14 @@ fn show_blocks(
         crate::ui_probe::record(ui.ctx(), format!("reading-block:{index}"), response.rect);
         for ((number, range), shape) in badges.iter().zip(behind) {
             // Sem os espaços das pontas: só o número.
-            let first = galley.pos_from_cursor(egui::text::CCursor::new(range.start + 1));
-            let last = galley.pos_from_cursor(egui::text::CCursor::new(range.end - 1));
-            let rect = first.union(last).translate(response.rect.min.to_vec2());
-            let radius = (rect.height() * 0.34).max(rect.width() / 2.0 + 2.0);
+            let cursor = |at| galley.pos_from_cursor(egui::text::CCursor::new(at));
+            let number_rect = cursor(range.start + 2).union(cursor(range.end - 2));
+            let rect = number_rect.translate(response.rect.min.to_vec2());
+            // A bolinha cabe nos espaços em volta do número: não cobre a pontuação ao lado.
+            let room = cursor(range.start).union(cursor(range.end)).width() / 2.0;
+            let radius = (rect.height() * 0.34)
+                .min(room)
+                .max(rect.width() / 2.0 + 1.5);
             let center = egui::pos2(rect.center().x, rect.center().y);
             ui.painter().set(
                 shape,
