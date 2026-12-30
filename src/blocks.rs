@@ -42,7 +42,8 @@ struct Regions {
     links: Vec<(Range<usize>, Range<usize>)>,
     html: Vec<Range<usize>>,
     wiki: Vec<Range<usize>>,
-    tables: Vec<Range<usize>>,
+    /// Definições de link: `[r]: https://…`.
+    definitions: Vec<Range<usize>>,
 }
 
 fn regions(text: &str) -> Regions {
@@ -50,7 +51,15 @@ fn regions(text: &str) -> Regions {
     let source = &text[body..];
     let mut found = Regions::default();
     let mut maths = Vec::new();
-    for (event, range) in Parser::new_ext(source, options()).into_offset_iter() {
+    let parser = Parser::new_ext(source, options());
+    for (label, definition) in parser.reference_definitions().iter() {
+        // Sem a extensão de notas de rodapé, `[^1]: texto` passaria por definição.
+        if !label.starts_with('^') {
+            let span = &definition.span;
+            found.definitions.push(body + span.start..body + span.end);
+        }
+    }
+    for (event, range) in parser.into_offset_iter() {
         let shifted = body + range.start..body + range.end;
         if let Some(math) = crate::math::span(source, &event, range.clone()) {
             maths.push(math);
@@ -70,7 +79,6 @@ fn regions(text: &str) -> Regions {
                 found.links.push((shifted, destination));
             }
             Event::Html(_) | Event::InlineHtml(_) => found.html.push(shifted),
-            Event::Start(Tag::Table(_)) => found.tables.push(shifted),
             _ => {}
         }
     }
@@ -107,84 +115,15 @@ fn touches(ranges: &[Range<usize>], range: &Range<usize>) -> bool {
         .is_some_and(|other| other.start < range.end)
 }
 
-/// Os endereços `http(s)://` soltos no texto, cada um do esquema até onde ele acaba, para decidir
-/// o que fazer com um `%%` (PLANO-BLOCOS.md, "Onde o endereço solto termina"; o celular segue a
-/// mesma regra).
-fn web_addresses(text: &str, tables: &[Range<usize>]) -> Vec<Range<usize>> {
-    let mut found: Vec<Range<usize>> = Vec::new();
-    // Se há um `==` aberto na linha até `counted`, fora dos endereços. Contado de um endereço ao
-    // seguinte: voltar ao começo da linha a cada vez custaria caro numa linha comprida.
-    let (mut counted, mut marking) = (0, false);
-    for (at, _) in text.match_indices("://") {
-        let before = &text.as_bytes()[..at];
-        let scheme = [&b"https"[..], b"http"].into_iter().find(|scheme| {
-            before.len() >= scheme.len()
-                && before[before.len() - scheme.len()..].eq_ignore_ascii_case(scheme)
-        });
-        let Some(scheme) = scheme else {
-            continue;
-        };
-        let start = at - scheme.len();
-        if found.last().is_some_and(|last| last.end > start) {
-            continue;
-        }
-        let mut between = &text[counted..start];
-        if let Some(line) = between.rfind('\n') {
-            between = &between[line + 1..];
-            marking = false;
-        }
-        marking ^= between.matches("==").count() % 2 == 1;
-        let (mut round, mut square) = (0usize, 0usize);
-        let mut end = text.len();
-        for (offset, c) in text[at + 3..].char_indices() {
-            let here = at + 3 + offset;
-            let stop = match c {
-                '<' | '>' | '"' | '`' | '*' => true,
-                '(' => {
-                    round += 1;
-                    false
-                }
-                '[' => {
-                    square += 1;
-                    false
-                }
-                // O parêntese ou colchete sem par é do Markdown em volta.
-                ')' => round.checked_sub(1).map(|left| round = left).is_none(),
-                ']' => square.checked_sub(1).map(|left| square = left).is_none(),
-                '~' => text[here + 1..].starts_with('~'),
-                '|' => covers(tables, here),
-                // O fim de um trecho comentado.
-                '=' => marking && text[here..].starts_with("==%%"),
-                c => c.is_whitespace(),
-            };
-            if stop {
-                end = here;
-                break;
-            }
-        }
-        counted = end;
-        found.push(start..end);
-    }
-    found
-}
-
-/// Se o `%%` que começa em `at`, dentro de um endereço, é parte dele: só quando o endereço segue.
-fn goes_on(text: &str, at: usize) -> bool {
-    text[at + 2..]
-        .chars()
-        .next()
-        .is_some_and(|next| next.is_alphanumeric() || "/?#&=_-+%".contains(next))
-}
-
 /// Os `%%…%%` da nota, na ordem, com as duas marcas. Um `%%` sem par não entra: continua texto.
-/// Dentro de código, de fórmula, das propriedades, de HTML, de um endereço `http(s)://` e do
-/// destino de um link, `%%` é texto.
+/// Dentro de código, de fórmula, das propriedades, de HTML e de um endereço que o Markdown
+/// delimita (`](…)`, `<…>` e `[r]: …`) o `%%` é texto. Endereço solto não protege: o `%%` ali
+/// abre e fecha como em qualquer texto. Sem par, fica visível.
 pub fn comment_ranges(text: &str) -> Vec<Range<usize>> {
     if !text.contains("%%") {
         return Vec::new();
     }
     let found = regions(text);
-    let addresses = web_addresses(text, &found.tables);
     let mut protected: Vec<Range<usize>> = found
         .code_blocks
         .into_iter()
@@ -192,6 +131,7 @@ pub fn comment_ranges(text: &str) -> Vec<Range<usize>> {
         .chain(found.links.into_iter().map(|(_, destination)| destination))
         .chain(found.wiki)
         .chain(found.html)
+        .chain(found.definitions)
         .filter(|range| !range.is_empty())
         .collect();
     protected.sort_by_key(|range| range.start);
@@ -210,10 +150,6 @@ pub fn comment_ranges(text: &str) -> Vec<Range<usize>> {
     while let Some(found) = text[from..].find("%%") {
         let at = from + found;
         if escaped(text, at) || inside(at) || inside(at + 1) {
-            from = at + 1;
-            continue;
-        }
-        if covers(&addresses, at) && goes_on(text, at) {
             from = at + 1;
             continue;
         }
@@ -691,6 +627,26 @@ fn insert(text: &str, target: &Target, comment: &str) -> (String, usize, Range<u
     }
 }
 
+/// Se a seleção pega só um pedaço de um endereço solto: as marcas no meio dele partiriam o link.
+fn cuts_address(text: &str, start: usize, end: usize) -> bool {
+    let before = &text[..start];
+    let word = before
+        .rfind(char::is_whitespace)
+        .map_or(before, |space| &before[space..]);
+    if word.contains("://") {
+        return true;
+    }
+    if !text[start..end].contains("://") {
+        return false;
+    }
+    let mut after = text[end..].chars();
+    match after.next() {
+        Some('.') => after.next().is_some_and(char::is_alphanumeric),
+        Some(next) => next.is_alphanumeric() || "/?#&=_-+%".contains(next),
+        None => false,
+    }
+}
+
 /// O lugar do comentário, pelas bordas: o que a seleção toca.
 fn place(text: &str, selection: Range<usize>) -> Result<Target, Refusal> {
     let selected = text.get(selection.clone()).ok_or(Refusal::Empty)?;
@@ -713,6 +669,9 @@ fn place(text: &str, selection: Range<usize>) -> Result<Target, Refusal> {
     start += text[start..end.max(start)].len() - text[start..end.max(start)].trim_start().len();
     if start >= end {
         return Err(Refusal::Empty);
+    }
+    if cuts_address(text, start, end) {
+        return Err(Refusal::Formatting);
     }
     let comments = comment_ranges(text);
     let parsed = Markdown::parse(&masked(text, &comments));
@@ -1228,8 +1187,6 @@ mod tests {
             "<!-- 50%% --> texto %% fim",
             "<div>\n%%x%%\n</div>\n",
             "a <span title=\"%%\">b</span> %% c",
-            "https://a.com/?q=1%%2%%3",
-            "veja HTTP://a.com/%%x%% aqui",
             "<https://a.com/%%x%%>",
             "[a](https://a.com/?q=%%1%%)",
         ] {
@@ -1240,28 +1197,21 @@ mod tests {
                 "a <!-- 50%% --> texto %%nota%% fim",
                 "a <!-- 50%% --> texto  fim",
             ),
-            ("%%ver https://a.com%% fim", " fim"),
-            ("(https://a.com)%%x%% b", "(https://a.com) b"),
-            ("**https://a.com**%%x%% b", "**https://a.com** b"),
             ("[a](https://a.com)%%x%% b", "[a](https://a.com) b"),
-            (
-                "==https://a.com==%%2026-12-30: x%% b",
-                "==https://a.com== b",
-            ),
         ] {
             assert_eq!(hidden(text), seen, "{text:?}");
         }
-        assert_eq!(
-            link_line("https://a.com/?q=1%%2%%3").unwrap().url,
-            "https://a.com/?q=1%%2%%3"
-        );
     }
 
-    /// A tabela de PLANO-BLOCOS.md, "Onde o endereço solto termina"; o celular testa a mesma.
+    /// A tabela de PLANO-BLOCOS.md, "Endereço solto não protege `%%`"; o celular testa a mesma.
     #[test]
-    fn onde_o_endereco_solto_termina() {
+    fn endereco_solto_nao_protege_o_porcento() {
         for (text, seen) in [
-            ("https://a.com/?q=1%%2%%3", "https://a.com/?q=1%%2%%3"),
+            ("https://a.com%%nota%% b", "https://a.com b"),
+            (
+                "veja https://a.com.%%nota%% Pagar. %%outra%%",
+                "veja https://a.com. Pagar. ",
+            ),
             (
                 "**https://a.com**%%nota%% Pagar até sexta. %%outra%%",
                 "**https://a.com** Pagar até sexta. ",
@@ -1270,38 +1220,40 @@ mod tests {
                 "veja \"https://a.com\"%%nota%% fim",
                 "veja \"https://a.com\" fim",
             ),
-            ("%%ver https://a.com%%. b", ". b"),
+            ("%%ver https://a.com%%fim", "fim"),
             ("https://a.com%% nota %% b", "https://a.com b"),
             (
-                "==https://a.com==%%2026-12-30: x%% b",
-                "==https://a.com== b",
+                "==https://a.com== e ==https://b.com==%%2026-12-30: x%% Pagar. %%y%%",
+                "==https://a.com== e ==https://b.com== Pagar. ",
             ),
             (
-                "https://a.com/?t=ab==%%20 %%x%% b",
-                "https://a.com/?t=ab==%%20  b",
+                "a == b ==https://a.com==%%2026-12-30: x%% c",
+                "a == b ==https://a.com== c",
             ),
-            ("(https://a.com)%%x%% b", "(https://a.com) b"),
             (
                 "[t](https://a.com/1%%2)%%x%% b",
                 "[t](https://a.com/1%%2) b",
             ),
+            (
+                "<https://a.com/1%%2%%3>%%x%% b",
+                "<https://a.com/1%%2%%3> b",
+            ),
+            // A definição de um link também é delimitada pelo Markdown.
+            (
+                "[r]: https://a.com/1%%2%%3\n\n%%x%% b [r]",
+                "[r]: https://a.com/1%%2%%3\n\n b [r]",
+            ),
         ] {
             assert_eq!(shown(text), seen, "{text:?}");
         }
-        let commented = notes("==https://a.com==%%2026-12-30: x%% b");
-        assert_eq!(commented.len(), 1);
-        assert_eq!(commented[0].text, "x");
-        // A barra vertical só acaba o endereço dentro de uma tabela.
-        let outside = "https://a.com|%%2 x%% b";
-        assert_eq!(shown(outside), outside);
-        assert_eq!(
-            shown("https://a.com/x|%%2 %%n%% b"),
-            "https://a.com/x|%%2  b"
-        );
-        assert_eq!(
-            shown("| a |\n| - |\n| https://a.com|%%2 x%% |\n"),
-            "| a |\n| - |\n| https://a.com| |\n"
-        );
+        for text in [
+            "==https://a.com== e ==https://b.com==%%2026-12-30: x%% Pagar. %%y%%",
+            "a == b ==https://b.com==%%2026-12-30: x%% c",
+        ] {
+            let commented = notes(text);
+            assert_eq!(commented.len(), 1, "{text:?}");
+            assert_eq!(&text[commented[0].highlight.clone()], "==https://b.com==");
+        }
     }
 
     #[test]
@@ -1336,6 +1288,8 @@ mod tests {
             ("**Importante**", "**Im"),
             ("um *ab* c", "b* c"),
             ("fim da linha ^bloco", "linha ^bloco"),
+            ("veja https://a.com/pagina hoje", "pagina"),
+            ("veja https://a.com/pagina hoje", "https://a.com"),
         ] {
             assert!(select(text, part).is_err(), "{text:?} {part:?}");
         }
@@ -1345,6 +1299,8 @@ mod tests {
             ("um **texto longo** aqui", "texto"),
             ("ver #obra hoje", "hoje"),
             ("fim da linha ^bloco", "linha"),
+            ("veja https://a.com/pagina hoje", "https://a.com/pagina"),
+            ("veja https://a.com. Fim", "https://a.com"),
         ] {
             assert_eq!(select(text, part), Ok(()), "{text:?} {part:?}");
         }
