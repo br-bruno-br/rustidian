@@ -172,19 +172,11 @@ pub fn comment_card(
                 .sense(egui::Sense::click()),
             );
             crate::ui_probe::record(ui.ctx(), format!("{probe}:resolve"), link.rect);
-            // Ao resolver, o cartão de baixo sobe para o lugar deste: o segundo clique de um
-            // clique duplo não vale para ele.
             resolve = link
+                .clone()
                 .on_hover_cursor(egui::CursorIcon::PointingHand)
                 .clicked()
-                && !ui.input(|input| {
-                    input
-                        .pointer
-                        .button_double_clicked(egui::PointerButton::Primary)
-                        || input
-                            .pointer
-                            .button_triple_clicked(egui::PointerButton::Primary)
-                });
+                && !again(ui, link.rect);
         });
     let rect = frame.response.rect;
     ui.painter().rect_filled(
@@ -194,6 +186,20 @@ pub fn comment_card(
     );
     crate::ui_probe::record(ui.ctx(), probe.to_owned(), rect);
     resolve
+}
+
+/// Ao resolver, o cartão de baixo sobe para o lugar do que saiu: um segundo clique no mesmo
+/// lugar, logo em seguida, não vale para ele.
+fn again(ui: &egui::Ui, rect: egui::Rect) -> bool {
+    let id = egui::Id::unique("comment-resolved");
+    let (now, at) = ui.input(|input| (input.time, input.pointer.interact_pos()));
+    let last = ui.data(|data| data.get_temp::<(f64, egui::Pos2)>(id));
+    if last.is_some_and(|(then, there)| now - then < 1.0 && rect.expand(4.0).contains(there)) {
+        return true;
+    }
+    let at = at.unwrap_or_else(|| rect.center());
+    ui.data_mut(|data| data.insert_temp(id, (now, at)));
+    false
 }
 
 /// A cor do comentário: o trecho sublinhado, o número e a barra do cartão.

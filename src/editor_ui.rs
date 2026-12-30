@@ -4261,6 +4261,12 @@ impl Editor {
         let mut block_rects = Vec::new();
         if !drawn_blocks.is_empty() {
             let galley_pos = output.galley_pos;
+            // Para os lados vale o que a tela mostra: o recorte do texto acaba na linha mais
+            // comprida, e um bloco é mais largo que ela.
+            let text_clip = output.text_clip_rect.intersect(ui.clip_rect());
+            let mut clip = ui.clip_rect();
+            clip.min.y = text_clip.min.y;
+            clip.max.y = text_clip.max.y;
             let outcome = live_blocks::paint(
                 ui,
                 &mut self.blocks_cache,
@@ -4271,7 +4277,7 @@ impl Editor {
                     path: &tab.document.path,
                     vault,
                     left: galley_pos.x,
-                    clip: output.text_clip_rect.intersect(ui.clip_rect()),
+                    clip,
                 },
                 |character| galley_pos.y + positioned.at(character).top(),
             );

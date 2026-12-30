@@ -126,14 +126,16 @@ fn o_segundo_clique_de_um_clique_duplo_nao_resolve_o_comentario_de_baixo() {
     let pos = session.do_rotulo_mais_alto("Resolver").center();
     session.harness.event(egui::Event::PointerMoved(pos));
     session.harness.step();
+    // Um clique inteiro por quadro, um logo depois do outro, como num clique duplo.
     for _ in 0..2 {
         for pressed in [true, false] {
-            session.harness.event(egui::Event::PointerButton {
+            let event = egui::Event::PointerButton {
                 pos,
                 button: egui::PointerButton::Primary,
                 pressed,
                 modifiers: NONE,
-            });
+            };
+            session.harness.input_mut().events.push(event);
         }
         session.harness.step();
     }

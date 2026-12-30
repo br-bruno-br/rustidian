@@ -217,8 +217,7 @@ pub fn paint(
 ) -> Outcome {
     let mut outcome = Outcome::default();
     for (ordinal, block) in drawn.iter().enumerate() {
-        // A largura da quebra do texto passa um pouco do que está à vista.
-        let width = block.width.min(area.clip.right() - area.left).max(1.0);
+        let width = block.width;
         let rect = egui::Rect::from_min_size(
             egui::pos2(area.left, top(block.characters.start)),
             egui::vec2(width, block.height),
