@@ -451,8 +451,6 @@ const grupos = {
       await dorme(3000);
       obs.push(await conferirTema(false, 'voltou-do-fundo-claro'));
       exigir(pid() === antes, 'o app reiniciou em segundo plano');
-      // A nota deste caso não entra na conferência da memória interna.
-      sh(`mv '${INTERNA}/${nota}' /data/local/tmp/nota-do-tema.md`);
       return obs.join('; ');
     });
 
@@ -461,6 +459,8 @@ const grupos = {
     await caso('notas na interna e Android/data criada depois: continua na interna', async () => {
       await noite('no');
       sh(`am force-stop ${PACOTE}`);
+      // Só as duas notas postas pelo roteiro (a do caso do tema sai, tenha ele passado ou não).
+      sh(`cd '${INTERNA}' && for f in *.md; do case "$f" in Semana.md|Outra.md) ;; *) mv "$f" /data/local/tmp/ ;; esac; done`);
       exigir(!existe(EXTERNA), 'a pasta externa do cofre já existia');
       // A pasta do pacote como o sistema criaria (getExternalFilesDir).
       sh(`mkdir -p ${PASTA_EXT}/files`);
@@ -476,7 +476,7 @@ const grupos = {
     });
     await caso('notas nas duas: fica a externa, com aviso, e a interna intacta', async () => {
       sh(`am force-stop ${PACOTE}`);
-      sh(`mkdir -p ${EXTERNA} && cp /data/local/tmp/nota-do-tema.md ${EXTERNA}/Fora.md`);
+      sh(`mkdir -p ${EXTERNA} && cp ${INTERNA}/Outra.md ${EXTERNA}/Fora.md`);
       acertarExterna();
       await abrirApp();
       foto('nas-duas');
