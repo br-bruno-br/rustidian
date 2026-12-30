@@ -87,13 +87,14 @@ fn dentro(zonas: &[Range<usize>], posicao: usize) -> bool {
     zonas.iter().any(|z| z.contains(&posicao))
 }
 
-/// O primeiro `%%` a partir de `desde` fora das zonas. `abrindo`: um `\%%` não abre.
-fn proximo(texto: &str, desde: usize, zonas: &[Range<usize>], abrindo: bool) -> Option<usize> {
+/// O primeiro `%%` a partir de `desde` fora das zonas. Um `\%%` é texto: não abre nem fecha
+/// (como no computador).
+fn proximo(texto: &str, desde: usize, zonas: &[Range<usize>]) -> Option<usize> {
     let mut i = desde;
     while let Some(p) = texto.get(i..)?.find("%%") {
         let p = i + p;
         let barras = texto[..p].bytes().rev().take_while(|c| *c == b'\\').count();
-        if !(dentro(zonas, p) || abrindo && barras % 2 == 1) {
+        if !(dentro(zonas, p) || barras % 2 == 1) {
             return Some(p);
         }
         i = p + 1;
@@ -138,8 +139,8 @@ pub fn achar(texto: &str, caminho: &str) -> Vec<Range<usize>> {
     let mut mascara = texto.to_string();
     let mut literais = zonas(&mascara).literais;
     let mut posicao = 0;
-    while let Some(abre) = proximo(&mascara, posicao, &literais, true) {
-        let Some(fecha) = proximo(&mascara, abre + 2, &literais, false) else {
+    while let Some(abre) = proximo(&mascara, posicao, &literais) {
+        let Some(fecha) = proximo(&mascara, abre + 2, &literais) else {
             break;
         };
         let faixa = abre..fecha + 2;
@@ -236,8 +237,8 @@ pub fn meta(conteudo: &str) -> Option<Meta> {
             continue;
         }
         let data = NaiveDate::parse_from_str(&conteudo[i..i + 10], "%Y-%m-%d").ok()?;
-        let autor = &conteudo[..i.saturating_sub(1)];
-        if i > 0 && (autor.is_empty() || autor.trim() != autor) {
+        let autor = conteudo[..i].trim_end();
+        if i > 0 && (autor.is_empty() || conteudo.starts_with(char::is_whitespace)) {
             return None;
         }
         let texto = &conteudo[i + 12..];
@@ -283,8 +284,12 @@ pub fn montar(autor: &str, data: NaiveDate, texto: &str) -> Option<String> {
     } else {
         format!("{autor} ")
     };
-    // Um `%` colado no fecho viraria o fecho: entra um espaço.
-    let folga = if texto.ends_with('%') { " " } else { "" };
+    // Um `%` colado no fecho viraria o fecho, e uma `\` o anularia: entra um espaço.
+    let folga = if texto.ends_with(['%', '\\']) {
+        " "
+    } else {
+        ""
+    };
     Some(format!(
         "%%{autor}{}: {texto}{folga}%%",
         data.format("%Y-%m-%d")
@@ -354,6 +359,7 @@ mod testes {
             "%%",
             "",
             "\\%%a%%",
+            "%%a\\%% fim",
         ] {
             assert_eq!(some(texto), texto, "{texto:?}");
         }
@@ -429,6 +435,8 @@ mod testes {
         );
         let m = meta("2026-12-29: ok: sim").unwrap();
         assert_eq!((m.autor, m.texto.as_str()), (None, "ok: sim"));
+        let m = meta("Ana  2026-12-29: x").unwrap();
+        assert_eq!(m.autor.as_deref(), Some("Ana"));
         let m = meta("João da Silva 2026-12-29: é 🦀").unwrap();
         assert_eq!(m.autor.as_deref(), Some("João da Silva"));
         for comum in [
@@ -439,7 +447,6 @@ mod testes {
             "2026-12-29:x",
             "2026-12-29 x",
             "Bruno2026-12-29: x",
-            "Bruno  2026-12-29: x",
             " 2026-12-29: x",
             "2026-12-29: ",
             "a\n2026-12-29: x",
@@ -467,6 +474,10 @@ mod testes {
         assert_eq!(
             montar("", dia, "desconto 50%").as_deref(),
             Some("%%2027-01-05: desconto 50% %%")
+        );
+        assert_eq!(
+            montar("", dia, "C:\\").as_deref(),
+            Some("%%2027-01-05: C:\\ %%")
         );
         assert_eq!(montar("x", dia, " \n "), None);
         let feito = montar("", dia, "desconto 50%").unwrap();

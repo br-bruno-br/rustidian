@@ -587,7 +587,11 @@ fn leitura_desenha_colunas_comentarios_e_cartoes() {
         ),
         (
             "Projetos/Links.md",
-            &["class=\"cartao-link\"", "Google Planilhas", "Google Maps"][..],
+            &[
+                "class=\"cartao-link\"",
+                "Google Drive · planilha",
+                "Google Maps",
+            ][..],
         ),
     ] {
         let html = leitura(servicos.clone(), nota);

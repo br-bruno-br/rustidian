@@ -1792,7 +1792,8 @@ mod testes {
     fn servidor_do_link_nao_se_deixa_enganar_por_usuario() {
         let p = md("[x](https://banco.com@evil.com/p) aqui");
         assert!(p.html.contains("(evil.com)"), "{}", p.html);
-        let p = md("[x](https://evil.com\\@banco.com/p) aqui");
+        // Barra invertida de verdade no endereço (`\\` no Markdown).
+        let p = md(r"[x](https://evil.com\\@banco.com/p) aqui");
         assert!(p.html.contains("(evil.com)"), "{}", p.html);
     }
 
@@ -2226,7 +2227,7 @@ mod testes {
     #[test]
     fn linha_so_com_link_vira_cartao() {
         let p = no_ano(
-            "https://docs.google.com/spreadsheets/d/abc\r\n[Loja <b>](https://maps.google.com/x)\r\n\r\nveja https://a.com\r\n",
+            "https://docs.google.com/spreadsheets/d/abc\r\n[Loja & cia](https://maps.google.com/x)\r\n\r\nveja https://a.com\r\n",
         );
         assert_eq!(
             p.html.matches("class=\"cartao-link\"").count(),
@@ -2234,7 +2235,7 @@ mod testes {
             "{}",
             p.html
         );
-        assert!(p.html.contains("Google Planilhas"), "{}", p.html);
+        assert!(p.html.contains("Google Drive · planilha"), "{}", p.html);
         assert!(p.html.contains("data-a=\"0\""), "{}", p.html);
         assert_eq!(
             p.alvos[0],
