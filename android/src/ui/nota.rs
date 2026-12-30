@@ -274,7 +274,12 @@ fn Indicador() -> Element {
         Estado::Salvando => ("estado salvando", "Salvando…".to_string()),
         Estado::Erro(e) => ("estado erro", format!("Não salvou: {e}")),
     };
+    // O `texto.js` escreve "Salvando…" neste nó na própria tecla. Se a gravação vem antes de o
+    // Dioxus redesenhar, para ele nada mudou e o texto do JS ficaria: com a conta de gravações
+    // na `key`, o nó é refeito depois de cada uma.
     rsx! {
-        div { class: "{classe}", role: "status", "{texto}" }
+        for n in std::iter::once(edicao.gravacoes()) {
+            div { key: "{n}", class: "{classe}", role: "status", "{texto}" }
+        }
     }
 }

@@ -80,6 +80,11 @@ impl Edicao {
         self.rascunho.peek().sujo()
     }
 
+    /// Quantas vezes o texto foi gravado.
+    pub fn gravacoes(&self) -> u32 {
+        self.rascunho.read().gravacoes()
+    }
+
     /// O que o indicador mostra (quem chama passa a ser redesenhado quando mudar).
     pub fn estado(&self) -> Estado {
         self.rascunho.read().estado()
