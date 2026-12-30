@@ -435,7 +435,7 @@ fn prints_readme_edicao_completa() {
         let mut session = vitrine(escuro, "# Plano\n\nDigite a barra.\n\n");
         session.type_chars("/");
         gravar(&mut session, &format!("edicao-menu-barra-{tema}.png"));
-        for _ in 0..16 {
+        for _ in 0..18 {
             session.key(NONE, egui::Key::ArrowDown);
         }
         gravar(&mut session, &format!("edicao-menu-barra-fim-{tema}.png"));

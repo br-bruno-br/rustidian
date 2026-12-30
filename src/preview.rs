@@ -1447,6 +1447,12 @@ fn render(
                         &before,
                         &tab.document,
                     );
+                    // O Ctrl+Z da Leitura, onde não há editor, é aplicado pelo app.
+                    let key = egui::Id::unique(("resolved-comment", &tab.document.path));
+                    ui.ctx().data_mut(|data| {
+                        data.get_temp_mut_or_default::<Vec<(String, String)>>(key)
+                            .push((before.text.clone(), tab.document.text.clone()));
+                    });
                 }
                 tab.edited();
                 ui.ctx().request_repaint();

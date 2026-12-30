@@ -5358,7 +5358,7 @@ mod edicao_completa_tests {
     #[test]
     fn o_filtro_acha_os_blocos_novos_sem_acento() {
         let found = |filter: &str| slash_items(filter);
-        assert_eq!(found("").len(), 17);
+        assert_eq!(found("").len(), 19);
         assert_eq!(
             found("titulo"),
             [1, 2, 3, 4].map(SlashItem::Heading).to_vec()

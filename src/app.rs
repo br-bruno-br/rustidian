@@ -353,6 +353,41 @@ pub struct NotesApp {
     links_from_rename: bool,
 }
 
+/// Ctrl+Z na Leitura logo depois de "Resolver": devolve o comentário, pelo mesmo histórico que o
+/// editor usa. Outras mudanças continuam a ser desfeitas só no editor.
+fn undo_resolved_comment(
+    ui: &egui::Ui,
+    tab: &mut Tab,
+    state: &mut egui::widgets::text_edit::TextEditState,
+) {
+    let key = egui::Id::unique(("resolved-comment", &tab.document.path));
+    let mut resolved = ui
+        .data(|data| data.get_temp::<Vec<(String, String)>>(key))
+        .unwrap_or_default();
+    let Some((before, after)) = resolved.pop() else {
+        return;
+    };
+    let undo = ui.input_mut(|input| {
+        after == tab.document.text
+            && !input.modifiers.shift
+            && input.consume_key(egui::Modifiers::COMMAND, egui::Key::Z)
+    });
+    if !undo {
+        return;
+    }
+    let cursor = state
+        .cursor
+        .char_range()
+        .unwrap_or_else(|| egui::text::CCursorRange::one(egui::text::CCursor::new(0)));
+    let mut history = state.undoer();
+    history.undo(&(cursor, tab.document.text.clone()));
+    state.set_undoer(history);
+    tab.document.text = before;
+    tab.edited();
+    ui.data_mut(|data| data.insert_temp(key, resolved));
+    ui.ctx().request_repaint();
+}
+
 impl NotesApp {
     pub fn new(
         cc: &eframe::CreationContext<'_>,
@@ -6197,6 +6232,9 @@ impl NotesApp {
                 &mut state,
                 shortcuts,
             ) {}
+            if shortcuts && view == View::Read {
+                undo_resolved_comment(ui, tab, &mut state);
+            }
             state.store(ui.ctx(), id);
         }
         crate::editor_ui::find_bar(ui, &mut self.find, tab, id);

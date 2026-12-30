@@ -146,7 +146,8 @@ pub fn comment_card(
         })
         .show(ui, |ui| {
             ui.set_min_width(ui.available_width());
-            ui.spacing_mut().item_spacing = egui::vec2(6.0, 4.0);
+            ui.spacing_mut().item_spacing =
+                egui::vec2(crate::theme::space::S, crate::theme::space::XS);
             let size = crate::theme::document_size(ui, 14.0);
             let author = if note.author.is_empty() {
                 today.to_owned()

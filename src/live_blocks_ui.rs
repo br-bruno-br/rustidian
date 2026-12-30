@@ -255,7 +255,7 @@ pub fn paint(
             child.spacing_mut().item_spacing.y = 0.0;
             for (index, card) in block.cards.iter().enumerate() {
                 if index > 0 {
-                    child.add_space(8.0);
+                    child.add_space(crate::theme::space::S);
                 }
                 let (_, open) = child
                     .push_id(index, |ui| crate::video_card::link_card(ui, card))
