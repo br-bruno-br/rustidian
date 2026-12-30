@@ -7,6 +7,8 @@ use crate::rota::{Navegacao, Rota};
 use crate::servicos::Servicos;
 use crate::vista::VistaSync;
 
+pub mod barra;
+pub mod campo;
 pub mod dialogo;
 pub mod leitura;
 pub mod lista;
@@ -52,6 +54,8 @@ pub fn Raiz(servicos: Servicos, inicial: Option<Rota>) -> Element {
         let cofre = cofre.clone();
         let sync = sync.clone();
         async move {
+            // O caminho do texto digitado, antes de qualquer nota ser aberta.
+            let _ = document::eval(campo::SCRIPT_TEXTO);
             let mut ponte = document::eval(ponte::SCRIPT);
             while let Ok(mensagem) = ponte.recv::<String>().await {
                 match ponte::interpretar(&mensagem) {

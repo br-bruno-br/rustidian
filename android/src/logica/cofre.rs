@@ -263,6 +263,18 @@ impl Cofre {
         Ok(rel)
     }
 
+    /// Grava um anexo (imagem) na raiz do cofre como `titulo.ext`; se o nome existe, vira
+    /// `titulo 2.ext`. Nunca sobrescreve. Devolve o nome do arquivo.
+    pub fn gravar_anexo(&self, titulo: &str, ext: &str, bytes: &[u8]) -> io::Result<String> {
+        let _preso = self.portao.0.prender();
+        let usados = self.chaves_em("")?;
+        let titulo = nome_unico(|n| usados.contains(&chave(&format!("{n}.{ext}"))), titulo);
+        let nome = format!("{titulo}.{ext}");
+        disco::escrever_atomico(&self.raiz, &nome, bytes)?;
+        self.portao.0.contou_gravacao();
+        Ok(nome)
+    }
+
     /// Cria uma pasta em `pasta`. Se o nome já existe, vira `nome 2`. Devolve o caminho.
     pub fn criar_pasta(&self, pasta: &str, nome: &str) -> io::Result<String> {
         let _preso = self.portao.0.prender();

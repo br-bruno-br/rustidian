@@ -60,6 +60,22 @@ jobs:
         run: cargo +1.95.0 test --locked
       - name: Compila com o renderer mobile
         run: cargo +1.95.0 check --locked --features mobile
+      - name: JavaScript do app contra as regras em Rust
+        env:
+          RUSTIDIAN_CASOS: ${{ runner.temp }}/casos-enter.json
+        run: |
+          cargo +1.95.0 test --locked gravar_casos_do_enter -- --ignored
+          node testes/js.mjs "$RUSTIDIAN_CASOS"
+      - name: HTML das telas (para conferir o visual fora do celular)
+        env:
+          RUSTIDIAN_PRINTS: ${{ runner.temp }}/telas
+        run: cargo +1.95.0 test --locked gravar_html_das_telas -- --ignored
+      - name: Publica o HTML das telas
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: rustidian-android-telas
+          path: ${{ runner.temp }}/telas
+          if-no-files-found: error
 
   apk:
     needs: testes
@@ -130,6 +146,13 @@ jobs:
           "$aapt2" dump badging "$apk" | grep -E "^(package|sdkVersion|targetSdkVersion|application-debuggable|uses-permission|native-code)"
           "$aapt2" dump xmltree --file AndroidManifest.xml "$apk" > "$RUNNER_TEMP/manifesto.txt"
           grep -E "allowBackup|fullBackupContent" "$RUNNER_TEMP/manifesto.txt"
+          # A barra de formatação precisa que o teclado encolha a tela.
+          grep -E "windowSoftInputMode" "$RUNNER_TEMP/manifesto.txt"
+          # Recriar a tela encerra o app: idioma (0x4), tema (0x200), densidade (0x1000) e
+          # tamanho da fonte (0x40000000) têm de estar no configChanges.
+          marcas="$(grep -m1 'android:configChanges' "$RUNNER_TEMP/manifesto.txt" | sed -E 's/.*=//; s/\(type 0x[0-9a-f]+\)//')"
+          echo "configChanges=$marcas"
+          (( (marcas & 0x40001204) == 0x40001204 ))
           # O token do aparelho não pode ir para backup.
           grep -Eq "android:allowBackup\(0x[0-9a-f]+\)=false" "$RUNNER_TEMP/manifesto.txt"
       - name: Assina com a chave do dono (só se os segredos existirem)

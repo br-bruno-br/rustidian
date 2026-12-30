@@ -3,9 +3,12 @@
 
 pub mod agenda;
 pub mod ajustes;
+pub mod anexo;
 pub mod busca;
 pub mod cofre;
 pub mod conexao;
+pub mod espelho;
+pub mod formatar;
 pub mod leitura;
 pub mod local;
 pub mod markdown;

@@ -10,7 +10,10 @@ use dioxus::prelude::*;
 
 /// Roda uma vez na vida do app; fica escutando e manda texto para o Rust.
 pub const SCRIPT: &str = r#"
-window.addEventListener('popstate', () => dioxus.send('voltar'));
+// Com um painel da barra aberto (ui/barra.js) o Voltar é dele, não do app.
+window.addEventListener('popstate', () => {
+  if (!window.__painel?.consumir()) dioxus.send('voltar');
+});
 document.addEventListener('visibilitychange', () => {
   dioxus.send(document.hidden ? 'oculto' : 'visivel');
 });
@@ -26,6 +29,26 @@ setInterval(() => {
 /// também é barrado: a WebView não navega para fora. Ao sair da tela, `DESLIGAR_LEITURA`.
 pub const SCRIPT_LEITURA: &str = r#"
 if (window.__leituraOff) window.__leituraOff();
+// Marcar uma tarefa redesenha o texto: o callout que o dono abriu ou fechou continua assim.
+const abertos = new Map();
+const callouts = () => {
+  const vistos = new Map();
+  return Array.from(document.querySelectorAll('.leitura details.callout'), (d) => {
+    const titulo = d.firstElementChild ? d.firstElementChild.textContent : '';
+    const n = (vistos.get(titulo) || 0) + 1;
+    vistos.set(titulo, n);
+    return [n + ' ' + titulo, d];
+  });
+};
+const aoAbrir = (e) => {
+  const achado = callouts().find(([, d]) => d === e.target);
+  if (achado) abertos.set(achado[0], e.target.open);
+};
+const olho = new MutationObserver(() => callouts().forEach(([chave, d]) => {
+  if (abertos.has(chave) && d.open !== abertos.get(chave)) d.open = abertos.get(chave);
+}));
+document.addEventListener('toggle', aoAbrir, true);
+olho.observe(document.body, { childList: true, subtree: true });
 const aoTocar = (e) => {
   const alvo = e.target && e.target.closest ? e.target : null;
   if (!alvo) return;
@@ -37,7 +60,11 @@ const aoTocar = (e) => {
   else if (link) dioxus.send('a' + link.dataset.a);
 };
 document.addEventListener('click', aoTocar, true);
-window.__leituraOff = () => document.removeEventListener('click', aoTocar, true);
+window.__leituraOff = () => {
+  document.removeEventListener('click', aoTocar, true);
+  document.removeEventListener('toggle', aoAbrir, true);
+  olho.disconnect();
+};
 "#;
 
 pub const DESLIGAR_LEITURA: &str = "if (window.__leituraOff) window.__leituraOff();";

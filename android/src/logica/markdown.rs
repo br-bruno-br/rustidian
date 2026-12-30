@@ -12,6 +12,10 @@
 //!   `vbscript:`, `file:`...) é descartado, em qualquer caixa e com espaços ou controles no meio;
 //! - imagem só vem do cofre (quem sabe é o `Mundo`) e entra como `data:` gerado por nós.
 //!
+//! Além do Markdown comum, três coisas que a barra de formatação escreve e o Obsidian entende:
+//! callout (`> [!tipo] Título`, que com `-` ou `+` recolhe), marca-texto `==x==` e o par exato
+//! `<u>` / `</u>` (sem atributo nenhum; qualquer outro HTML segue virando texto).
+//!
 //! A caixa de tarefa é um `<span data-t="N">`; `Pagina::tarefas[N].byte` é o lugar exato do
 //! `[ ]` / `[x]` no texto, para a tela trocar só aquele par de colchetes.
 
@@ -238,7 +242,71 @@ struct ImagemAberta {
     fundo: u32,
 }
 
+/// O começo `> [!tipo]-` de um callout, achado no texto da nota.
+struct Callout {
+    cor: &'static str,
+    nome: &'static str,
+    /// `Some(aberto)` quando o título recolhe o corpo.
+    recolhe: Option<bool>,
+    /// Onde o título começa e onde a primeira linha acaba (bytes na nota).
+    titulo: Range<usize>,
+}
+
+/// A cor (classe) e o nome de cada tipo de callout do Obsidian; tipo desconhecido é nota.
+fn tipo_de_callout(tipo: &str) -> (&'static str, &'static str) {
+    match tipo.to_ascii_lowercase().as_str() {
+        "info" => ("azul", "Informação"),
+        "todo" => ("azul", "A fazer"),
+        "abstract" | "summary" | "tldr" => ("ciano", "Resumo"),
+        "tip" | "hint" => ("ciano", "Dica"),
+        "important" => ("ciano", "Importante"),
+        "success" | "check" | "done" => ("verde", "Feito"),
+        "question" | "help" | "faq" => ("laranja", "Pergunta"),
+        "warning" | "caution" | "attention" => ("laranja", "Aviso"),
+        "failure" | "fail" | "missing" => ("vermelho", "Falha"),
+        "danger" | "error" => ("vermelho", "Perigo"),
+        "bug" => ("vermelho", "Bug"),
+        "example" => ("roxo", "Exemplo"),
+        "quote" | "cite" => ("cinza", "Citação"),
+        _ => ("azul", "Nota"),
+    }
+}
+
+/// Se a citação que começa em `inicio` é um callout.
+fn achar_callout(fonte: &str, inicio: usize) -> Option<Callout> {
+    let resto = fonte.get(inicio..)?;
+    let linha = resto.split('\n').next().unwrap_or(resto);
+    let fim = inicio + linha.len();
+    let depois = linha.trim_start().strip_prefix('>')?.trim_start();
+    let (tipo, depois) = depois.strip_prefix("[!")?.split_once(']')?;
+    if tipo.is_empty()
+        || !tipo
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        return None;
+    }
+    let (recolhe, depois) = match depois.strip_prefix('-') {
+        Some(d) => (Some(false), d),
+        None => match depois.strip_prefix('+') {
+            Some(d) => (Some(true), d),
+            None => (None, depois),
+        },
+    };
+    if !depois.is_empty() && !depois.starts_with(char::is_whitespace) {
+        return None;
+    }
+    let (cor, nome) = tipo_de_callout(tipo);
+    Some(Callout {
+        cor,
+        nome,
+        recolhe,
+        titulo: fim - depois.trim_start().len()..fim,
+    })
+}
+
 struct Renderizador<'a> {
+    fonte: &'a str,
     de: &'a str,
     mundo: &'a dyn Mundo,
     saida: String,
@@ -255,11 +323,24 @@ struct Renderizador<'a> {
     numeros: HashMap<String, usize>,
     definicoes: Vec<(usize, String)>,
     rodape_atual: Option<usize>,
+    /// Um callout esperando o seu primeiro parágrafo para começar.
+    callout: Option<Callout>,
+    /// O fechamento de cada citação aberta.
+    citacoes: Vec<&'static str>,
+    /// Dentro do primeiro parágrafo de um callout: onde a linha do título acaba.
+    cabecalho: Option<usize>,
+    corpo_no_cabecalho: bool,
+    /// `<u>` abertos, fechados no fim do bloco se sobrarem.
+    sublinhados: usize,
+    /// Os `==` que têm par: posição na nota -> abre (`true`) ou fecha.
+    marcas: HashMap<usize, bool>,
+    literal: bool,
 }
 
 impl<'a> Renderizador<'a> {
-    fn novo(de: &'a str, mundo: &'a dyn Mundo) -> Self {
+    fn novo(fonte: &'a str, de: &'a str, mundo: &'a dyn Mundo) -> Self {
         Self {
+            fonte,
             de,
             mundo,
             saida: String::new(),
@@ -274,6 +355,13 @@ impl<'a> Renderizador<'a> {
             numeros: HashMap::new(),
             definicoes: Vec::new(),
             rodape_atual: None,
+            callout: None,
+            citacoes: Vec::new(),
+            cabecalho: None,
+            corpo_no_cabecalho: false,
+            sublinhados: 0,
+            marcas: HashMap::new(),
+            literal: false,
         }
     }
 
@@ -287,14 +375,57 @@ impl<'a> Renderizador<'a> {
     }
 
     fn evento(&mut self, evento: Event<'_>, faixa: Range<usize>) {
+        if let Some(callout) = self.callout.take() {
+            if matches!(evento, Event::Start(Tag::Paragraph)) {
+                self.abrir_callout(callout);
+                return;
+            }
+            // A primeira linha não é um parágrafo (virou título, tabela...): é citação comum.
+            self.saida.push_str("<blockquote>\n");
+            self.citacoes.push("</blockquote>\n");
+        }
+        if let Some(fim) = self.cabecalho {
+            match evento {
+                Event::End(TagEnd::Paragraph) => {
+                    self.cabecalho = None;
+                    if !self.corpo_no_cabecalho {
+                        return;
+                    }
+                }
+                Event::SoftBreak | Event::HardBreak if !self.corpo_no_cabecalho => {
+                    self.corpo_no_cabecalho = true;
+                    self.saida.push_str("<p>");
+                    return;
+                }
+                // O resto da linha do título já foi escrito dentro dele.
+                _ if faixa.start < fim => return,
+                _ => {}
+            }
+        }
         if self.imagem.is_some() {
             self.dentro_da_imagem(evento);
             return;
         }
         match evento {
+            Event::Start(Tag::BlockQuote(_)) => match achar_callout(self.fonte, faixa.start) {
+                Some(callout) => self.callout = Some(callout),
+                None => {
+                    self.saida.push_str("<blockquote>\n");
+                    self.citacoes.push("</blockquote>\n");
+                }
+            },
             Event::Start(tag) => self.abrir(tag),
             Event::End(fim) => self.fechar(fim),
-            Event::Text(s) => self.texto(&s),
+            Event::Text(s) => self.texto_da_nota(&s, faixa),
+            // Só o par exato; com atributo é HTML cru como qualquer outro.
+            Event::InlineHtml(s) if &*s == "<u>" => {
+                self.sublinhados += 1;
+                self.saida.push_str("<u>");
+            }
+            Event::InlineHtml(s) if &*s == "</u>" && self.sublinhados > 0 => {
+                self.sublinhados -= 1;
+                self.saida.push_str("</u>");
+            }
             Event::Code(s) => {
                 self.saida.push_str("<code>");
                 self.texto(&s);
@@ -326,6 +457,101 @@ impl<'a> Renderizador<'a> {
                 ));
             }
         }
+    }
+
+    /// Texto da nota, com os `==marca-texto==` que têm par (ver `achar_marcas`).
+    fn texto_da_nota(&mut self, s: &str, faixa: Range<usize>) {
+        if self.literal || self.marcas.is_empty() || self.fonte.get(faixa.clone()) != Some(s) {
+            self.texto(s);
+            return;
+        }
+        let mut feito = 0;
+        for (p, _) in s.match_indices("==") {
+            let Some(&abre) = self.marcas.get(&(faixa.start + p)) else {
+                continue;
+            };
+            self.texto(&s[feito..p]);
+            self.saida.push_str(if abre { "<mark>" } else { "</mark>" });
+            feito = p + 2;
+        }
+        self.texto(&s[feito..]);
+    }
+
+    /// Fecha o que um bloco deixou aberto (`<u>` sem par, por exemplo).
+    fn fechar_soltos(&mut self) {
+        for _ in 0..std::mem::take(&mut self.sublinhados) {
+            self.saida.push_str("</u>");
+        }
+    }
+
+    fn abrir_callout(&mut self, c: Callout) {
+        let (tag, titulo, aberto) = match c.recolhe {
+            Some(true) => ("details", "summary", " open=\"\""),
+            Some(false) => ("details", "summary", ""),
+            None => ("div", "div", ""),
+        };
+        self.saida.push_str(&format!(
+            "<{tag} class=\"callout callout-{}\"{aberto}><{titulo} class=\"callout-titulo\">",
+            c.cor
+        ));
+        let texto = self.fonte[c.titulo.clone()].trim_end();
+        if texto.is_empty() {
+            self.texto(c.nome);
+        } else {
+            self.titulo_do_callout(texto);
+        }
+        self.saida
+            .push_str(&format!("</{titulo}>\n<div class=\"callout-corpo\">"));
+        self.citacoes.push(if c.recolhe.is_some() {
+            "</div></details>\n"
+        } else {
+            "</div></div>\n"
+        });
+        self.cabecalho = Some(c.titulo.end);
+        self.corpo_no_cabecalho = false;
+    }
+
+    /// Só o que é de dentro da linha: um título nunca abre bloco nem cria caixa de tarefa.
+    /// A letra posta na frente faz do título um parágrafo: `1. a`, `- x`, `---` e HTML no
+    /// começo aparecem como foram escritos.
+    fn titulo_do_callout(&mut self, titulo: &str) {
+        let opcoes = Options::ENABLE_STRIKETHROUGH | Options::ENABLE_WIKILINKS;
+        let mut sobra = 2;
+        let paragrafo = format!("x {titulo}");
+        for (mut evento, _) in Parser::new_ext(&paragrafo, opcoes).into_offset_iter() {
+            if sobra > 0
+                && let Event::Text(t) = &evento
+            {
+                let corte = sobra.min(t.len());
+                sobra -= corte;
+                evento = Event::Text(t[corte..].to_string().into());
+            }
+            let de_linha = matches!(
+                evento,
+                Event::Text(_)
+                    | Event::Code(_)
+                    | Event::InlineHtml(_)
+                    | Event::Start(
+                        Tag::Emphasis
+                            | Tag::Strong
+                            | Tag::Strikethrough
+                            | Tag::Link { .. }
+                            | Tag::Image { .. }
+                    )
+                    | Event::End(
+                        TagEnd::Emphasis
+                            | TagEnd::Strong
+                            | TagEnd::Strikethrough
+                            | TagEnd::Link
+                            | TagEnd::Image
+                    )
+            );
+            if de_linha {
+                // A faixa é a do título solto: `usize::MAX` não casa com a nota.
+                self.evento(evento, usize::MAX..usize::MAX);
+            }
+        }
+        self.fechar_soltos();
     }
 
     /// Enquanto uma imagem está aberta só interessa o texto dela (vira o `alt`).
@@ -383,8 +609,10 @@ impl<'a> Renderizador<'a> {
                 let n = level as usize;
                 self.saida.push_str(&format!("<h{n}>"));
             }
-            Tag::BlockQuote(_) => self.saida.push_str("<blockquote>\n"),
+            // Tratada em `evento` (precisa do lugar na nota).
+            Tag::BlockQuote(_) => {}
             Tag::CodeBlock(tipo) => {
+                self.literal = true;
                 let lang = match tipo {
                     CodeBlockKind::Fenced(info) => linguagem(&info),
                     CodeBlockKind::Indented => String::new(),
@@ -397,7 +625,10 @@ impl<'a> Renderizador<'a> {
                     ));
                 }
             }
-            Tag::HtmlBlock => self.saida.push_str("<pre class=\"html-cru\">"),
+            Tag::HtmlBlock => {
+                self.literal = true;
+                self.saida.push_str("<pre class=\"html-cru\">");
+            }
             Tag::List(None) => self.saida.push_str("<ul>\n"),
             Tag::List(Some(1)) => self.saida.push_str("<ol>\n"),
             Tag::List(Some(n)) => self.saida.push_str(&format!("<ol start=\"{n}\">\n")),
@@ -451,9 +682,12 @@ impl<'a> Renderizador<'a> {
                     fundo: 0,
                 });
             }
-            Tag::MetadataBlock(_) => self
-                .saida
-                .push_str("<details class=\"propriedades\"><summary>Propriedades</summary><pre>"),
+            Tag::MetadataBlock(_) => {
+                self.literal = true;
+                self.saida.push_str(
+                    "<details class=\"propriedades\"><summary>Propriedades</summary><pre>",
+                );
+            }
         }
     }
 
@@ -498,12 +732,27 @@ impl<'a> Renderizador<'a> {
 
     fn fechar(&mut self, fim: TagEnd) {
         match fim {
+            TagEnd::CodeBlock | TagEnd::HtmlBlock | TagEnd::MetadataBlock(_) => {
+                self.literal = false;
+            }
+            TagEnd::Paragraph
+            | TagEnd::Heading(_)
+            | TagEnd::Item
+            | TagEnd::TableCell
+            | TagEnd::DefinitionListTitle
+            | TagEnd::DefinitionListDefinition => self.fechar_soltos(),
+            _ => {}
+        }
+        match fim {
             TagEnd::Paragraph => self.saida.push_str("</p>\n"),
             TagEnd::Heading(nivel) => {
                 let n = nivel as usize;
                 self.saida.push_str(&format!("</h{n}>\n"));
             }
-            TagEnd::BlockQuote(_) => self.saida.push_str("</blockquote>\n"),
+            TagEnd::BlockQuote(_) => {
+                let fecho = self.citacoes.pop().unwrap_or("</blockquote>\n");
+                self.saida.push_str(fecho);
+            }
             TagEnd::CodeBlock => self.saida.push_str("</code></pre>\n"),
             TagEnd::HtmlBlock => self.saida.push_str("</pre>\n"),
             TagEnd::List(ordenada) => {
@@ -565,6 +814,73 @@ impl<'a> Renderizador<'a> {
     }
 }
 
+/// Os `==` que abrem e fecham um marca-texto: só em texto corrido (não em código), os dois na
+/// mesma linha e no mesmo nível (dentro ou fora do mesmo negrito, link ou `<u>`).
+fn achar_marcas(fonte: &str, eventos: &[(Event<'_>, Range<usize>)]) -> HashMap<usize, bool> {
+    let mut marcas = HashMap::new();
+    // Um nível por marcação aberta; cada um guarda o `==` que espera o par.
+    let mut niveis: Vec<Option<usize>> = vec![None];
+    let mut literal = false;
+    for (evento, faixa) in eventos {
+        match evento {
+            Event::Start(
+                Tag::Emphasis
+                | Tag::Strong
+                | Tag::Strikethrough
+                | Tag::Link { .. }
+                | Tag::Image { .. },
+            ) => niveis.push(None),
+            Event::End(
+                TagEnd::Emphasis
+                | TagEnd::Strong
+                | TagEnd::Strikethrough
+                | TagEnd::Link
+                | TagEnd::Image,
+            ) => {
+                niveis.pop();
+            }
+            Event::InlineHtml(s) if &**s == "<u>" => niveis.push(None),
+            Event::InlineHtml(s) if &**s == "</u>" && niveis.len() > 1 => {
+                niveis.pop();
+            }
+            Event::SoftBreak | Event::HardBreak => niveis.iter_mut().for_each(|n| *n = None),
+            Event::Start(tag) => {
+                literal = matches!(tag, Tag::CodeBlock(_) | Tag::MetadataBlock(_));
+                niveis = vec![None];
+            }
+            Event::End(_) => {
+                literal = false;
+                niveis = vec![None];
+            }
+            Event::Text(s) if !literal && fonte.get(faixa.clone()) == Some(&**s) => {
+                for (p, _) in s.match_indices("==") {
+                    let p = faixa.start + p;
+                    let antes = fonte[..p].chars().next_back();
+                    if antes == Some('\\') {
+                        continue;
+                    }
+                    let colado =
+                        |c: Option<char>| c.is_some_and(|c| !c.is_whitespace() && c != '=');
+                    let Some(nivel) = niveis.last_mut() else {
+                        continue;
+                    };
+                    match *nivel {
+                        Some(abertura) if colado(antes) => {
+                            marcas.insert(abertura, true);
+                            marcas.insert(p, false);
+                            *nivel = None;
+                        }
+                        None if colado(fonte[p + 2..].chars().next()) => *nivel = Some(p),
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    marcas
+}
+
 /// Converte a nota em HTML seguro. `de` é o caminho da nota (para resolver links e imagens
 /// relativos).
 pub fn renderizar(texto: &str, de: &str, mundo: &dyn Mundo) -> Pagina {
@@ -574,8 +890,10 @@ pub fn renderizar(texto: &str, de: &str, mundo: &dyn Mundo) -> Pagina {
         | Options::ENABLE_TASKLISTS
         | Options::ENABLE_WIKILINKS
         | Options::ENABLE_YAML_STYLE_METADATA_BLOCKS;
-    let mut r = Renderizador::novo(de, mundo);
-    for (evento, faixa) in Parser::new_ext(texto, opcoes).into_offset_iter() {
+    let mut r = Renderizador::novo(texto, de, mundo);
+    let eventos: Vec<_> = Parser::new_ext(texto, opcoes).into_offset_iter().collect();
+    r.marcas = achar_marcas(texto, &eventos);
+    for (evento, faixa) in eventos {
         r.evento(evento, faixa);
     }
     r.terminar()
@@ -679,6 +997,8 @@ mod testes {
             "section",
             "details",
             "summary",
+            "u",
+            "mark",
         ];
         const ATRIBUTOS: &[&str] = &[
             "class",
@@ -691,6 +1011,7 @@ mod testes {
             "value",
             "src",
             "alt",
+            "open",
         ];
         let mut resto = html;
         while let Some(i) = resto.find('<') {
@@ -773,6 +1094,187 @@ mod testes {
         assert!(p.html.contains("class=\"lang-c++\""), "{}", p.html);
         assert!(!p.html.contains("onclick"));
         so_marcacao_permitida(&p.html);
+    }
+
+    // ---------- Callout, marca-texto e sublinhado ----------
+
+    /// Toda tag aberta é fechada, na ordem (fora `br`, `hr` e `img`).
+    fn bem_formado(html: &str) {
+        let mut abertas: Vec<&str> = Vec::new();
+        let mut resto = html;
+        while let Some(i) = resto.find('<') {
+            let depois = &resto[i + 1..];
+            let fim = depois.find('>').expect("tag sem fechar");
+            let tag = &depois[..fim];
+            let nome = tag.trim_start_matches('/').split(' ').next().unwrap();
+            if tag.starts_with('/') {
+                assert_eq!(abertas.pop(), Some(nome), "{html}");
+            } else if !["br", "hr", "img"].contains(&nome) {
+                abertas.push(nome);
+            }
+            resto = &depois[fim + 1..];
+        }
+        assert!(abertas.is_empty(), "{abertas:?} em {html}");
+    }
+
+    fn certo(texto: &str) -> String {
+        let p = md(texto);
+        so_marcacao_permitida(&p.html);
+        bem_formado(&p.html);
+        p.html
+    }
+
+    #[test]
+    fn callout_com_titulo_cor_e_corpo() {
+        assert_eq!(
+            certo("> [!warning] Cuidado com o **forno**\n> Está quente.\n"),
+            "<div class=\"callout callout-laranja\"><div class=\"callout-titulo\">Cuidado com o <strong>forno</strong></div>\n<div class=\"callout-corpo\"><p>Está quente.</p>\n</div></div>\n"
+        );
+        // Sem título: o nome do tipo. Tipo desconhecido é nota.
+        let html = certo("> [!note]\n> corpo\n\n> [!TIP]\n\n> [!xyz]\n> a\n");
+        assert!(html.contains(">Nota</div>"), "{html}");
+        assert!(
+            html.contains("callout-ciano\"><div class=\"callout-titulo\">Dica<"),
+            "{html}"
+        );
+        assert!(html.contains("<p>a</p>"), "{html}");
+        assert!(!html.contains("[!"), "{html}");
+    }
+
+    #[test]
+    fn callout_recolhido_ou_aberto_usa_details() {
+        let html = certo("> [!note]- Fechado\n> escondido\n\n> [!note]+ Aberto\n> à vista\n");
+        assert!(
+            html.contains("<details class=\"callout callout-azul\"><summary class=\"callout-titulo\">Fechado</summary>"),
+            "{html}"
+        );
+        assert!(
+            html.contains("<details class=\"callout callout-azul\" open=\"\"><summary class=\"callout-titulo\">Aberto</summary>"),
+            "{html}"
+        );
+    }
+
+    #[test]
+    fn callout_com_lista_varios_paragrafos_aninhado_e_crlf() {
+        for texto in [
+            "> [!note] T\n> - [ ] um\n> - dois\n",
+            "> [!note] T\n>\n> um\n>\n> dois\n",
+            "> [!note] fora\n> > [!danger]- dentro\n> > x\n> y\n",
+            "> [!note] T\r\n> corpo\r\n\r\ndepois\r\n",
+            "> [!note] **não fecha\n> na linha** seguinte\n",
+            "> [!note] ![f](foto.png) <u>x\n> <u>y\n",
+            "> [!note] - [ ] não é tarefa\n",
+            "> [!note] título\n> ---\n",
+            "- item\n\n  > [!note] na lista\n  > x\n",
+        ] {
+            certo(texto);
+        }
+        // A caixa dentro do callout continua apontando para o lugar certo da nota.
+        let texto = "> [!todo] T\n> - [ ] um\n";
+        let p = md(texto);
+        assert_eq!(&texto[p.tarefas[0].byte..][..3], "[ ]");
+        assert!(md("> [!note] - [ ] x\n").tarefas.is_empty());
+    }
+
+    #[test]
+    fn citacao_comum_e_marcador_mal_formado_continuam_citacao() {
+        for texto in [
+            "> [!note]sem espaço\n",
+            "> [!] vazio\n",
+            "> [! x] y\n",
+            "> texto [!note]\n",
+            "> [!a\"b] y\n",
+        ] {
+            let html = certo(texto);
+            assert!(html.starts_with("<blockquote>"), "{texto:?} -> {html}");
+        }
+    }
+
+    #[test]
+    fn callout_com_html_no_titulo_continua_escapado() {
+        let html = certo("> [!note] <img src=x onerror=alert(1)>\n> <script>a</script>\n");
+        assert!(!html.contains("<img"), "{html}");
+        assert!(!html.contains("<script"), "{html}");
+    }
+
+    #[test]
+    fn marca_texto_e_sublinhado() {
+        assert_eq!(
+            certo("um ==dois== e <u>três</u>"),
+            "<p>um <mark>dois</mark> e <u>três</u></p>\n"
+        );
+        assert_eq!(
+            certo("==**x**=="),
+            "<p><mark><strong>x</strong></mark></p>\n"
+        );
+        // Conta, código e sinal sem par ficam como estão.
+        for texto in [
+            "a == b == c",
+            "`==x==`",
+            "```\n==x==\n```",
+            "==sem par",
+            "\\==x==",
+        ] {
+            let html = certo(texto);
+            assert!(!html.contains("<mark>"), "{texto:?} -> {html}");
+        }
+        // Sem par é fechado no fim do bloco; com atributo é texto.
+        assert_eq!(
+            certo("<u>solto\n\noutro"),
+            "<p><u>solto</u></p>\n<p>outro</p>\n"
+        );
+        let html = certo("a <u onclick=\"x\">b</u> </u>");
+        assert!(!html.contains("<u onclick"), "{html}");
+        assert!(!html.contains("<u>"), "{html}");
+    }
+
+    #[test]
+    fn marca_so_com_o_par_na_mesma_linha_no_mesmo_nivel_e_fora_de_codigo() {
+        for texto in [
+            "==a e `b==` depois",
+            "==a `==` b",
+            "==a **b== c**",
+            "**==a** b==",
+            "==a [link==](b) c",
+            "==a\nb==",
+            "==a <u>b==</u> c",
+        ] {
+            let html = certo(texto);
+            assert!(!html.contains("<mark>"), "{texto:?} -> {html}");
+            assert!(!html.contains("</mark>"), "{texto:?} -> {html}");
+        }
+        assert_eq!(
+            certo("==a `b==` c== e ==d=="),
+            "<p><mark>a <code>b==</code> c</mark> e <mark>d</mark></p>\n"
+        );
+        assert_eq!(certo("==a ==b=="), "<p><mark>a ==b</mark></p>\n");
+        assert_eq!(
+            certo("**==forte==** fim"),
+            "<p><strong><mark>forte</mark></strong> fim</p>\n"
+        );
+    }
+
+    #[test]
+    fn titulo_de_callout_que_parece_bloco_aparece_inteiro() {
+        for (titulo, visto) in [
+            ("1. Contexto", "1. Contexto"),
+            ("- x", "- x"),
+            ("---", "---"),
+            ("# um", "# um"),
+            ("> dois", "&gt; dois"),
+            ("<div>a</div>", "&lt;div&gt;a&lt;/div&gt;"),
+            ("<b>a</b> fim", "&lt;b&gt;a&lt;/b&gt; fim"),
+            ("**forte** e x", "<strong>forte</strong> e x"),
+            ("&amp; fim", "&amp; fim"),
+            ("[ ] caixa", "[ ] caixa"),
+        ] {
+            let html = certo(&format!("> [!note] {titulo}\n> corpo\n"));
+            assert!(
+                html.contains(&format!("<div class=\"callout-titulo\">{visto}</div>")),
+                "{titulo:?} -> {html}"
+            );
+            assert!(html.contains("<p>corpo</p>"), "{titulo:?} -> {html}");
+        }
     }
 
     // ---------- 2. URLs perigosas ----------
