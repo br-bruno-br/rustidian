@@ -53,7 +53,7 @@ impl Session {
     }
 
     /// Botão direito em cima da seleção (o retângulo que a barra registrou).
-    fn botao_direito_na_selecao(&mut self) {
+    pub(super) fn botao_direito_na_selecao(&mut self) {
         let selection = self
             .bar_rect("selection:0")
             .expect("há uma seleção para o botão direito");
