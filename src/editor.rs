@@ -276,44 +276,51 @@ impl Markdown {
     /// (`[[#Título]]`), o `#` escondido. Fica fora de `parse` para a análise não mudar.
     pub fn shown(text: &str) -> Self {
         let mut parsed = Self::parse(text);
-        let mut from = 0;
-        while let Some(found) = text[from..].find("[[#") {
-            let hash = from + found + 2;
-            from = hash + 1;
-            if text[from..].starts_with(['^', '|', ']']) {
-                continue;
-            }
-            let index = parsed.spans.partition_point(|span| span.range.end <= hash);
-            let Some(span) = parsed.spans.get(index) else {
-                continue;
-            };
-            // Só o que a análise tratou como o título visível de um link: dentro de código não há
-            // link, e com apelido o `#` já está escondido.
-            let style = span.style;
-            if !span.range.contains(&hash)
-                || !style.link
-                || style.hidden
-                || style.code
-                || style.property
-            {
-                continue;
-            }
-            let range = span.range.clone();
-            let mut mark = style;
-            (mark.hidden, mark.marker) = (true, true);
-            let pieces = [
-                (range.start..hash, style),
-                (hash..hash + 1, mark),
-                (hash + 1..range.end, style),
-            ];
-            parsed.spans.splice(
-                index..=index,
-                pieces
-                    .into_iter()
-                    .filter(|(range, _)| !range.is_empty())
-                    .map(|(range, style)| Span { range, style }),
-            );
+        let hashes: Vec<usize> = text
+            .match_indices("[[#")
+            .map(|(at, _)| at + 2)
+            .filter(|&hash| !text[hash + 1..].starts_with(['^', '|', ']']))
+            .collect();
+        if hashes.is_empty() {
+            return parsed;
         }
+        // Uma passada só pelos trechos, na ordem dos `#`.
+        let mut next = 0;
+        let mut spans = Vec::with_capacity(parsed.spans.len() + 2 * hashes.len());
+        for span in parsed.spans.drain(..) {
+            let Span { range, style } = span;
+            let mut start = range.start;
+            while let Some(&hash) = hashes.get(next)
+                && hash < range.end
+            {
+                next += 1;
+                // Só o que a análise tratou como o título visível de um link: dentro de código não
+                // há link, e com apelido o `#` já está escondido.
+                if hash < start || !style.link || style.hidden || style.code || style.property {
+                    continue;
+                }
+                let mut mark = style;
+                (mark.hidden, mark.marker) = (true, true);
+                if start < hash {
+                    spans.push(Span {
+                        range: start..hash,
+                        style,
+                    });
+                }
+                spans.push(Span {
+                    range: hash..hash + 1,
+                    style: mark,
+                });
+                start = hash + 1;
+            }
+            if start < range.end {
+                spans.push(Span {
+                    range: start..range.end,
+                    style,
+                });
+            }
+        }
+        parsed.spans = spans;
         parsed
     }
 
@@ -2354,11 +2361,7 @@ pub fn slash_query(text: &str, cursor: usize) -> Option<SlashQuery> {
         return None;
     }
     let front = front_matter_end(text);
-    if line_start < front
-        || code_blocks(text, front)
-            .iter()
-            .any(|&(open, close)| open <= line_start && line_start < close)
-    {
+    if line_start < front || in_code_block(text, front, line_start) {
         return None;
     }
     let start = text[..byte - typed.len()].chars().count();
@@ -2551,8 +2554,64 @@ fn block_cursor(text: &str, start: usize, end: usize) -> usize {
     }
 }
 
+/// Os blocos de código que o leitor de Markdown acha a partir de `front`, em bytes de `text`, e
+/// se cada um é uma cerca que ficou sem fechamento.
+fn markdown_code(text: &str, front: usize) -> Vec<(Range<usize>, bool)> {
+    Parser::new_ext(&text[front..], CONTAINERS)
+        .into_offset_iter()
+        .filter_map(|(event, range)| {
+            let Event::Start(Tag::CodeBlock(kind)) = event else {
+                return None;
+            };
+            let range = front + range.start..front + range.end;
+            let open =
+                matches!(kind, CodeBlockKind::Fenced(_)) && !fence_closed(&text[range.clone()]);
+            Some((range, open))
+        })
+        .collect()
+}
+
+/// Se o bloco cercado `block` (da cerca de abertura em diante) termina com a de fechamento.
+fn fence_closed(block: &str) -> bool {
+    let mut lines = block.trim_end().lines();
+    let Some((mark, length)) = lines.next().and_then(|line| fence_open(line.trim_start())) else {
+        return false;
+    };
+    // Numa citação, as linhas seguintes ainda trazem os `>`.
+    lines
+        .next_back()
+        .is_some_and(|line| fence_close(line.trim_start_matches([' ', '\t', '>']), mark, length))
+}
+
+/// Se a linha que começa em `line_start` é de um bloco de código. A leitura por linhas basta quase
+/// sempre; uma cerca aberta na linha do marcador de lista (`- ```js`) a confunde, e só então vale a
+/// pena a análise inteira (o menu "/" pergunta isto a cada quadro).
+fn in_code_block(text: &str, front: usize, line_start: usize) -> bool {
+    if fence_after_marker(&text[front..line_start]) {
+        markdown_code(text, front)
+            .iter()
+            .any(|(block, _)| block.start <= line_start && line_start < block.end)
+    } else {
+        code_blocks(text, front)
+            .iter()
+            .any(|&(open, close)| open <= line_start && line_start < close)
+    }
+}
+
+/// Se há em `text` uma cerca que abre na mesma linha do marcador de um item de lista.
+fn fence_after_marker(text: &str) -> bool {
+    text.lines().any(|line| {
+        let parts = line_parts(line);
+        matches!(
+            parts.kind,
+            Some(BlockKind::Bullet | BlockKind::Numbered | BlockKind::Task)
+        ) && fence_open(parts.content).is_some()
+    })
+}
+
 /// Se um bloco novo pedido em `selection` cairia dentro de uma cerca de código que não foi
-/// fechada: não há "depois do código", e o bloco viraria texto dele.
+/// fechada: não há "depois do código", e o bloco viraria texto dele. Só a cerca fora de citação e
+/// de lista vai até o fim da nota; a de dentro acaba com a citação ou a lista, e o bloco vai depois.
 pub fn inside_open_fence(text: &str, selection: Range<usize>) -> bool {
     let (Some(start), Some(end)) = (
         char_byte(text, selection.start),
@@ -2565,36 +2624,45 @@ pub fn inside_open_fence(text: &str, selection: Range<usize>) -> bool {
     }
     let front = front_matter_end(text);
     let at = block_cursor(text, start, end).max(front);
-    let line_start = text[..at].rfind('\n').map_or(0, |index| index + 1);
-    scan_fences(text, front)
-        .1
-        .is_some_and(|open| open <= line_start)
+    let line_end = text[at..].find('\n').map_or(text.len(), |index| at + index);
+    let mut depth = 0usize;
+    for (event, range) in Parser::new_ext(&text[front..], CONTAINERS).into_offset_iter() {
+        match event {
+            Event::Start(Tag::BlockQuote(_) | Tag::List(_)) => depth += 1,
+            Event::End(TagEnd::BlockQuote(_) | TagEnd::List(_)) => depth -= 1,
+            Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(_)))
+                if depth == 0
+                    && front + range.start <= line_end
+                    && !fence_closed(&text[front + range.start..front + range.end]) =>
+            {
+                return true;
+            }
+            _ => {}
+        }
+    }
+    false
 }
+
+/// O que o leitor de Markdown precisa ligar para achar citações, listas e código como o app os vê.
+const CONTAINERS: Options = Options::ENABLE_TABLES
+    .union(Options::ENABLE_TASKLISTS)
+    .union(Options::ENABLE_STRIKETHROUGH)
+    .union(Options::ENABLE_FOOTNOTES);
 
 /// Até onde vai o que um bloco novo na linha `first..last` não pode partir: a citação ou o callout
 /// inteiro; fora deles, o código, a tabela, a equação ou o HTML — e, dentro de uma lista, a lista.
 fn enclosing_end(text: &str, front: usize, first: usize, last: usize) -> Option<usize> {
     let (mut quotes, mut lists, mut solids) = (Vec::new(), Vec::new(), Vec::new());
-    for (event, range) in Parser::new_ext(
-        &text[front..],
-        Options::ENABLE_TABLES | Options::ENABLE_TASKLISTS | Options::ENABLE_STRIKETHROUGH,
-    )
-    .into_offset_iter()
-    {
+    for (event, range) in Parser::new_ext(&text[front..], CONTAINERS).into_offset_iter() {
         let range = front + range.start..front + range.end;
         match event {
             Event::Start(Tag::BlockQuote(_)) => quotes.push(range),
             Event::Start(Tag::List(_)) => lists.push(range),
-            Event::Start(Tag::CodeBlock(_) | Tag::Table(_) | Tag::HtmlBlock) => solids.push(range),
+            Event::Start(Tag::Table(_) | Tag::HtmlBlock) => solids.push(range),
             _ => {}
         }
     }
     let parsed = Markdown::parse(text);
-    solids.extend(
-        code_blocks(text, front)
-            .into_iter()
-            .map(|(open, close)| open..close),
-    );
     solids.extend(parsed.tables.iter().map(|table| table.range.clone()));
     solids.extend(
         parsed
@@ -2608,16 +2676,29 @@ fn enclosing_end(text: &str, front: usize, first: usize, last: usize) -> Option<
     if let Some(end) = quotes.iter().filter(touched).map(trimmed).max() {
         return Some(end);
     }
+    // Numa cerca aberta, as linhas em branco do fim ainda são dela.
+    let code = markdown_code(text, front)
+        .into_iter()
+        .filter(|(block, open)| {
+            let reach = if *open { block.end } else { trimmed(block) };
+            // A linha recuada logo depois de uma cerca aberta num item ainda é do código.
+            block.start <= last
+                && (first < reach
+                    || *open && first == reach && text[first..].starts_with([' ', '\t']))
+        })
+        .map(|(block, _)| block);
     let solid = solids
         .iter()
         .filter(touched)
+        .cloned()
+        .chain(code)
         .max_by_key(|block| block.end)?;
     let list = lists
         .iter()
         .filter(|list| list.start <= solid.start && solid.start < list.end)
         .map(trimmed)
         .max();
-    Some(list.unwrap_or(0).max(trimmed(solid)))
+    Some(list.unwrap_or(0).max(trimmed(&solid)))
 }
 
 /// Põe o bloco `item` numa linha própria no cursor: na própria linha, se ela está em branco, ou
@@ -2753,10 +2834,12 @@ pub fn toggle_underline(text: &mut String, selection: Range<usize>) -> Option<Ra
     }
     let start = start.max(front);
     let (first, last) = touched_lines(text, start, end);
-    let fenced = code_blocks(text, front);
-    if fenced
-        .iter()
-        .any(|&(open, close)| open <= last && first < close)
+    // Uma cerca na linha do marcador de lista engana a leitura por linhas: nesse caso quem pula o
+    // código é `UnderlineBlocks`.
+    if !fence_after_marker(&text[front..first])
+        && code_blocks(text, front)
+            .iter()
+            .any(|&(open, close)| open <= last && first < close)
     {
         return None;
     }
@@ -2870,7 +2953,7 @@ pub fn toggle_underline(text: &mut String, selection: Range<usize>) -> Option<Ra
 
 /// Onde o sublinhado não entra, ou entra aos pedaços.
 struct UnderlineBlocks {
-    /// HTML em bloco e equações `$$` de várias linhas.
+    /// Código, HTML em bloco e equações `$$` de várias linhas.
     closed: Vec<Range<usize>>,
     tables: Vec<Range<usize>>,
 }
@@ -2887,10 +2970,13 @@ impl UnderlineBlocks {
             })
             .map(|math| math.range.clone())
             .collect();
+        // Código de qualquer jeito: cercado ou recuado, também em citação, callout e lista.
         closed.extend(
-            Parser::new_ext(&text[front..], Options::ENABLE_TABLES)
+            Parser::new_ext(&text[front..], CONTAINERS)
                 .into_offset_iter()
-                .filter(|(event, _)| matches!(event, Event::Start(Tag::HtmlBlock)))
+                .filter(|(event, _)| {
+                    matches!(event, Event::Start(Tag::HtmlBlock | Tag::CodeBlock(_)))
+                })
                 .map(|(_, range)| front + range.start..front + range.end),
         );
         Self {
@@ -3051,11 +3137,6 @@ pub(crate) fn broken_properties_end(text: &str) -> usize {
 /// Blocos de código cercados a partir de `from`: (início da linha de abertura, fim da linha de
 /// fechamento sem a quebra). Bloco sem fechamento vai até o fim do texto.
 fn code_blocks(text: &str, from: usize) -> Vec<(usize, usize)> {
-    scan_fences(text, from).0
-}
-
-/// `code_blocks` e o começo da cerca que ficou sem fechamento, se houver.
-fn scan_fences(text: &str, from: usize) -> (Vec<(usize, usize)>, Option<usize>) {
     let mut blocks = Vec::new();
     let mut open = None;
     let mut line_start = from;
@@ -3076,11 +3157,10 @@ fn scan_fences(text: &str, from: usize) -> (Vec<(usize, usize)>, Option<usize>) 
         }
         line_start += line.len();
     }
-    let unclosed = open.map(|(opening, _, _)| opening);
-    if let Some(opening) = unclosed {
+    if let Some((opening, _, _)) = open {
         blocks.push((opening, text.len()));
     }
-    (blocks, unclosed)
+    blocks
 }
 
 /// Se as linhas `first..last` estão exatamente entre uma cerca de abertura (linha antes) e uma de
