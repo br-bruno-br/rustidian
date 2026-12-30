@@ -153,6 +153,10 @@ jobs:
           marcas="$(grep -m1 'android:configChanges' "$RUNNER_TEMP/manifesto.txt" | sed -E 's/.*=//; s/\(type 0x[0-9a-f]+\)//')"
           echo "configChanges=$marcas"
           (( (marcas & 0x40001204) == 0x40001204 ))
+          # Tema do sistema: com um tema claro a WebView nunca vê o escuro.
+          tema="$(grep -m1 'android:theme' "$RUNNER_TEMP/manifesto.txt" | sed -E 's/.*=@(0x[0-9a-f]+).*/\1/')"
+          "$aapt2" dump resources "$apk" > "$RUNNER_TEMP/recursos.txt"
+          grep -E "resource $tema style/Theme\.AppCompat\.DayNight\.NoActionBar" "$RUNNER_TEMP/recursos.txt"
           # O token do aparelho não pode ir para backup.
           grep -Eq "android:allowBackup\(0x[0-9a-f]+\)=false" "$RUNNER_TEMP/manifesto.txt"
       - name: Assina com a chave do dono (só se os segredos existirem)
