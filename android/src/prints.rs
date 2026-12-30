@@ -16,7 +16,7 @@ use crate::logica::local::Local;
 use crate::logica::sincronia::{EstadoSync, Fase, explicar_erro};
 use crate::rota::Rota;
 use crate::servicos::Servicos;
-use crate::ui::dialogo::{DialogoConfirmar, DialogoTexto};
+use crate::ui::dialogo::{DialogoComentario, DialogoConfirmar, DialogoTexto};
 use crate::ui::{CSS, Raiz, RaizProps};
 
 const NOTA_DE_EXEMPLO: &str = "# Ideias de app\n\nUm caderno que abre rápido e nunca perde o que escrevi.\n\n- sincronizar com o servidor de casa\n- pastas e busca\n- funcionar sem internet\n\nAção, pão, açúcar e café: os acentos vêm do teclado do celular, como numa página qualquer.\n\n## Para testar\n\nEscrever uma nota grande, girar a tela e ver se o teclado não cobre a última linha.\n";
@@ -29,6 +29,13 @@ const NOTA_CODIGO: &str = "# Código e segurança\n\nUm trecho em `Rust`:\n\n```
 
 /// Nota de exemplo dos callouts e do que a barra escreve.
 const NOTA_AVISOS: &str = "# Avisos\n\n> [!note] Antes de abrir a loja\n> Conferir o caixa e ligar a **vitrine**.\n\n> [!tip] Dica\n> - ==marca-texto== e <u>sublinhado</u>\n> - [ ] uma tarefa dentro\n\n> [!warning]- Recolhido (tocar para abrir)\n> Escondido até o toque.\n\n> [!danger]+ Aberto\n> Com o corpo à vista.\n\n> [!success]\n\n> Uma citação comum continua igual.\n";
+
+/// Os três blocos de docs/bruno/PLANO-BLOCOS.md.
+const NOTA_COLUNAS: &str = "# Semana da loja\n\n> [!multi-column]\n>\n> > [!todo] A fazer\n> > - [ ] Vitrine nova\n> > - [ ] Conferir os cabos\n>\n> > [!note] Fazendo\n> > - [ ] Orçamento da placa\n> > - [x] Ligar para o fornecedor\n\nTexto depois das colunas.\n";
+
+const NOTA_COMENTARIOS: &str = "# Garantia\n\nA troca de tela tem garantia e deve durar ==duas semanas==%%Bruno 2026-12-29: confirmar o prazo com o fornecedor antes de prometer%% no máximo.\n\n- [ ] Avisar o cliente ==hoje==%%2025-11-03: ou amanhã cedo%%\n\n%%anotação só minha: não aparece na leitura%%\n\nFim.\n";
+
+const NOTA_LINKS: &str = "# Links da loja\n\n[Tabela de preços de 2027](https://docs.google.com/spreadsheets/d/abc)\n[Loja no mapa](https://maps.app.goo.gl/x1)\nhttps://github.com/exemplo/projeto\n<https://exemplo.com/um/endereco/bem/comprido/que/nao/cabe/numa/linha/so/do/celular>\n\nNo meio da frase o [link](https://exemplo.com) continua como antes.\n";
 
 fn cofre_de_exemplo(raiz: &Path) -> Servicos {
     let c = Cofre::abrir(raiz.to_path_buf()).unwrap();
@@ -46,6 +53,10 @@ fn cofre_de_exemplo(raiz: &Path) -> Servicos {
         .unwrap();
     c.salvar_nota("Sem título.md", "").unwrap();
     c.salvar_nota("Avisos.md", NOTA_AVISOS).unwrap();
+    c.salvar_nota("Projetos/Semana.md", NOTA_COLUNAS).unwrap();
+    c.salvar_nota("Projetos/Garantia.md", NOTA_COMENTARIOS)
+        .unwrap();
+    c.salvar_nota("Projetos/Links.md", NOTA_LINKS).unwrap();
     c.salvar_nota("Diário/2026-11-18.md", "Hoje testei o app no celular.\n")
         .unwrap();
     Servicos::de_local(Local {
@@ -153,6 +164,20 @@ fn DemoConfirmar() -> Element {
                 titulo: "Mover a nota “Compras” para a lixeira?",
                 mensagem: "Ela vai para a lixeira do cofre (.trash). Nada é apagado de vez.",
                 rotulo_ok: "Mover para a lixeira",
+                on_ok: |_| {},
+                on_cancelar: |_| {},
+            }
+        }
+    }
+}
+
+#[component]
+fn DemoComentario() -> Element {
+    rsx! {
+        div { class: "tela",
+            DialogoComentario {
+                trecho: "duas semanas",
+                autor: "",
                 on_ok: |_| {},
                 on_cancelar: |_| {},
             }
@@ -544,6 +569,56 @@ fn nota_que_sumiu_mostra_o_erro_sem_campo() {
 }
 
 #[test]
+fn leitura_desenha_colunas_comentarios_e_cartoes() {
+    let t = tempfile::tempdir().unwrap();
+    let servicos = cofre_de_exemplo(&t.path().join("Cofre"));
+    for (nota, esperados) in [
+        (
+            "Projetos/Semana.md",
+            &[
+                "class=\"colunas-corpo\"",
+                "callout callout-",
+                "Vitrine nova",
+            ][..],
+        ),
+        (
+            "Projetos/Garantia.md",
+            &["class=\"comentado\"", "Bruno · ", "Resolver"][..],
+        ),
+        (
+            "Projetos/Links.md",
+            &["class=\"cartao-link\"", "Google Planilhas", "Google Maps"][..],
+        ),
+    ] {
+        let html = leitura(servicos.clone(), nota);
+        let corpo = html.rsplit("</style>").next().unwrap();
+        for esperado in esperados {
+            assert!(corpo.contains(esperado), "faltou {esperado:?} em {corpo}");
+        }
+        assert!(!corpo.contains("%%"), "{corpo}");
+        assert!(!corpo.contains("href"), "{corpo}");
+    }
+}
+
+#[test]
+fn barra_tem_comentar_e_as_colunas() {
+    let t = tempfile::tempdir().unwrap();
+    let html = renderizar(
+        cofre_de_exemplo(&t.path().join("Cofre")),
+        Some(Rota::Nota {
+            caminho: "Ideias de app.md".into(),
+        }),
+    );
+    for esperado in [
+        "aria-label=\"Comentar\"",
+        "data-acao=\"novo-colunas2\"",
+        "data-acao=\"novo-colunas3\"",
+    ] {
+        assert!(html.contains(esperado), "faltou {esperado:?}");
+    }
+}
+
+#[test]
 #[ignore = "grava os HTML para o Chrome headless fotografar"]
 fn gravar_html_das_telas() {
     let pasta = std::env::var_os("RUSTIDIAN_PRINTS")
@@ -556,7 +631,51 @@ fn gravar_html_das_telas() {
     let com_sync = |nome: &str, ajustes: Option<Ajustes>, estado: Option<EstadoSync>| {
         servicos_com_sync(&t.path().join(nome).join("Cofre"), ajustes, estado)
     };
+    let nota = renderizar(
+        servicos.clone(),
+        Some(Rota::Nota {
+            caminho: "Ideias de app.md".into(),
+        }),
+    );
+    // Sem JavaScript nos prints: abrir a faixa de marcas, o painel e um cartão é na mão.
+    let marcas = nota
+        .replace(
+            "data-faixa=\"marcas\" hidden",
+            "data-faixa=\"marcas\" data-era",
+        )
+        .replace(
+            "data-faixa=\"principal\"",
+            "data-faixa=\"principal\" hidden",
+        );
+    let mais = nota.replacen(
+        "aria-label=\"Inserir bloco\" hidden",
+        "aria-label=\"Inserir bloco\" data-era",
+        1,
+    );
+    let comentarios = leitura(servicos.clone(), "Projetos/Garantia.md").replacen(
+        "data-k=\"0\" hidden=\"\"",
+        "data-k=\"0\"",
+        1,
+    );
     let telas: Vec<(&str, String)> = vec![
+        ("barra-marcas", marcas),
+        ("barra-mais", mais),
+        (
+            "leitura-colunas",
+            leitura(servicos.clone(), "Projetos/Semana.md"),
+        ),
+        ("leitura-comentarios", comentarios),
+        (
+            "leitura-cartoes",
+            leitura(servicos.clone(), "Projetos/Links.md"),
+        ),
+        (
+            "dialogo-comentario",
+            format!(
+                "<style>{CSS}</style>{}",
+                renderizar_componente(DemoComentario)
+            ),
+        ),
         ("lista", renderizar(servicos.clone(), None)),
         (
             "lista-sincronizada",
