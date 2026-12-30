@@ -162,15 +162,15 @@ async function abrirApp() {
     try {
       await ligar();
       await ate('a tela do app', () => js(`!!${q('.tela')}`), 60000);
-      break;
+      await dorme(800);
+      webview = medirWebview();
+      return;
     } catch (e) {
       if (vez >= 3 || sh(`pidof ${PACOTE} || true`).trim()) throw e;
       saidas++;
       dizer('o app terminou sozinho na abertura; abrindo de novo');
     }
   }
-  await dorme(800);
-  webview = medirWebview();
 }
 async function reiniciar() {
   sh(`am force-stop ${PACOTE}`);
@@ -326,15 +326,26 @@ const ouvirTeclado = () => js(`(() => { window.__ev = [];
 
 // ---------- casos ----------
 const resultados = [];
-async function caso(nome, f) {
+// Num emulador novo o Google Play services reinicia sozinho e o Android mata quem usa as fontes
+// dele, o app junto. Só nesse caso, visto no logcat, o caso é repetido, uma vez.
+const mortesDoSistema = () => Number(sh(`logcat -d -s ActivityManager:I | grep -c '${PACOTE}/.*depends on provider' || true`).trim());
+let repetidos = 0;
+async function caso(nome, f, repetido = false) {
   dizer(`\n=== ${nome}`);
   const antes = erros.length;
+  const mortes = mortesDoSistema();
   try {
     const obs = (await f()) || '';
     const novos = erros.slice(antes);
     exigir(!novos.length, 'erro de JavaScript na tela: ' + novos.join(' | '));
     resultados.push(['passou', nome, obs]);
   } catch (e) {
+    if (!repetido && mortesDoSistema() > mortes) {
+      repetidos++;
+      dizer('o sistema matou o app no meio (provedor de fontes do GMS); repetindo o caso');
+      await reiniciar();
+      return caso(nome, f, true);
+    }
     resultados.push(['FALHOU', nome, e.message]);
     foto('falha');
     try {
@@ -729,6 +740,7 @@ try {
 ws?.close();
 const resumo = resultados.map((r) => r.join(' | ')).join('\n')
   + `\nvezes em que o app terminou sozinho ao abrir: ${saidas}`
+  + `\ncasos repetidos porque o sistema matou o app: ${repetidos}`
   + '\nerros de JavaScript vistos: ' + (erros.join(' || ') || 'nenhum') + '\n';
 writeFileSync(`${SAIDA}/resultados-${grupo}.txt`, resumo);
 console.log('\n' + resumo);
