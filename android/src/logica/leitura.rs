@@ -291,9 +291,9 @@ fn trocar_no_disco(
     Ok(novo)
 }
 
-/// Abre um endereço `http(s)` no navegador do sistema, sem JNI: no Android pede ao `am start`
-/// (o utilitário do sistema) uma `VIEW` para o endereço. O endereço vai como argumento, nunca
-/// por shell. Fora do Android devolve `Unsupported` (a tela mostra o endereço).
+/// Abre um endereço `http(s)` no navegador do sistema, com uma `ACTION_VIEW` feita pelo próprio
+/// processo do app (o `am start` é recusado pelo Android: ele se declara do pacote do terminal).
+/// O erro volta para a tela mostrar o endereço. Fora do Android devolve `Unsupported`.
 pub fn abrir_no_navegador(url: &str) -> io::Result<()> {
     let Some(url) = markdown::url_web(url) else {
         return Err(io::Error::new(
@@ -304,20 +304,11 @@ pub fn abrir_no_navegador(url: &str) -> io::Result<()> {
     abrir_url_do_sistema(&url)
 }
 
+/// JNI pela `webbrowser`, com o contexto que o `tao` registra antes de o app rodar: ela anexa a
+/// thread de quem chama à JVM, e exceção do Java (sem navegador, por exemplo) volta como erro.
 #[cfg(target_os = "android")]
 fn abrir_url_do_sistema(url: &str) -> io::Result<()> {
-    use std::process::{Command, Stdio};
-    let mut filho = Command::new("am")
-        .args(["start", "-a", "android.intent.action.VIEW", "-d", url])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()?;
-    // Recolhe o processo para não deixar zumbi; não bloqueia a tela.
-    std::thread::spawn(move || {
-        let _ = filho.wait();
-    });
-    Ok(())
+    webbrowser::open(url)
 }
 
 #[cfg(not(target_os = "android"))]
