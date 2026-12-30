@@ -119,7 +119,7 @@ impl Marks {
 }
 
 fn height_id(source: &str, width: f32) -> egui::Id {
-    egui::Id::new(("live-block", source, width.round() as i32))
+    egui::Id::unique(("live-block", source, width.round() as i32))
 }
 
 /// Pinta os `%%…%%` (em caracteres, em ordem) com `color`, partindo as seções do texto.
