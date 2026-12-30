@@ -205,6 +205,58 @@ const exigir = (cond, msg) => {
   if (!cond) throw new Error(msg);
 };
 
+// ---------- segundo plano e o que a página avisou ----------
+// Quando o arquivo foi gravado, pelo relógio do aparelho, em ms.
+const gravadoEm = (nome) => {
+  const visto = sh(`stat -c %y '${COFRE}/${nome}'`).trim();
+  const [dia, hora, fuso] = visto.split(' ');
+  const z = fuso || sh('date +%z').trim();
+  return Date.parse(`${dia}T${hora.slice(0, 12)}${z.slice(0, 3)}:${z.slice(3)}`);
+};
+const naFrente = () => sh('dumpsys activity activities | grep -m1 -E "topResumedActivity|mResumedActivity" || true').trim();
+
+// Digita e vai para a tela inicial no mesmo comando. O arquivo tem de ficar certo com o app fora
+// da tela, sem ninguém tocar nele; só depois o app é morto e reaberto.
+async function digitarESair(nome, texto, esperado) {
+  await js(`(() => { window.__ocultou = null;
+    document.addEventListener('visibilitychange', () => { if (document.hidden) window.__ocultou ??= Date.now(); });
+    return 1; })()`);
+  const t0 = Math.round(parseFloat(sh(`input text '${texto}' && date +%s.%N && input keyevent ${INICIO}`)) * 1000);
+  let visto;
+  try {
+    await ate('o arquivo com o texto, app em segundo plano', () => (visto = ler(nome)) === esperado, 15000);
+  } catch {
+    const frente = naFrente();
+    const oculto = await js('window.__ocultou').catch((e) => e.message);
+    sh(`am start -W -n ${PACOTE}/dev.dioxus.main.MainActivity`);
+    await dorme(4000);
+    const c = (await campo().catch(() => null)) ?? '';
+    throw new Error(`em segundo plano o arquivo não ficou certo: termina em ${JSON.stringify(visto?.slice(-40))}, `
+      + `o digitado está na posição ${visto?.indexOf(texto)}; página oculta em ${oculto ? oculto - t0 : 'nunca'} ms; `
+      + `de volta à tela, o campo termina em ${JSON.stringify(c.slice(-40))} e o arquivo em ${JSON.stringify(ler(nome).slice(-40))}; ${frente}`);
+  }
+  const ms = gravadoEm(nome) - t0;
+  const oculto = await js('window.__ocultou');
+  const frente = naFrente();
+  exigir(!frente.includes(PACOTE), `o app continuou na frente: ${frente}`);
+  foto('segundo-plano');
+  sh(`am force-stop ${PACOTE}`);
+  await dorme(500);
+  exigir(ler(nome) === esperado, 'matar o app mudou o arquivo');
+  await abrirApp();
+  return `gravado ${ms} ms depois da última tecla, página oculta ${oculto ? oculto - t0 + ' ms depois' : 'sem evento'}; morto em seguida, o arquivo ficou igual`;
+}
+
+// Anota na página o arquivo escolhido e todo aviso que aparecer (o aviso solto some sozinho).
+const observar = () => js(`(() => { window.__registro = [];
+  if (window.__olho) return 1; window.__olho = true;
+  const anotar = (t) => window.__registro.includes(t) || window.__registro.push(t);
+  document.addEventListener('change', (e) => { const f = e.target.files?.[0]; if (f) anotar('escolhido ' + f.type + ' ' + f.size); }, true);
+  new MutationObserver(() => document.querySelectorAll('.aviso-solto, .aviso span').forEach((a) => anotar('aviso ' + a.textContent)))
+    .observe(document.body, { childList: true, subtree: true, characterData: true });
+  return 1; })()`);
+const registro = () => js('window.__registro ?? []');
+
 // ---------- teclado da tela (Gboard ou o do AOSP) ----------
 let teclas = null;
 // Descobre onde ficam as teclas tocando numa coluna do meio e vendo o que aparece.
@@ -218,7 +270,8 @@ async function acharTeclas() {
   })();
   const topo = webview.y + Math.round((await js('innerHeight * devicePixelRatio')));
   const achados = {};
-  for (let y = topo + 60; y < altura - 130; y += 45) {
+  // Começa abaixo da faixa de sugestões: um toque nela troca a palavra ou abre um painel.
+  for (let y = topo + 170; y < altura - 130; y += 45) {
     const antes = await campo();
     await toque(Math.round(largura * 0.5), y, 450);
     const depois = await campo();
@@ -242,9 +295,15 @@ async function acharTeclas() {
   teclas = mapa;
   return mapa;
 }
+// A calibração escreve lixo no campo: acontece numa nota só dela, antes do caso.
+async function calibrar() {
+  if (teclas) return;
+  await novaNota();
+  await acharTeclas();
+}
 async function tocarTeclas(s) {
-  const mapa = await acharTeclas();
-  for (const c of s) await toque(...mapa[c], 350);
+  exigir(teclas, 'teclado não calibrado');
+  for (const c of s) await toque(...teclas[c], 350);
 }
 
 // ---------- casos ----------
@@ -299,8 +358,7 @@ const grupos = {
       return `tela ${alto} -> ${baixo} px css, pé da barra ${Math.round(pe)}, --sob-teclado "${sob}"; ver ${arq}`;
     });
     await caso('teclado da tela: digitar com composição', async () => {
-      nota = await novaNota();
-      await acharTeclas();
+      await calibrar();
       nota = await novaNota();
       await focarCampo();
       await tocarTeclas('casa');
@@ -312,6 +370,11 @@ const grupos = {
       return JSON.stringify(v);
     });
     await caso('Negrito numa palavra digitada (teclado da tela) e continuar digitando', async () => {
+      await calibrar();
+      nota = await novaNota();
+      await focarCampo();
+      await tocarTeclas('casa');
+      await dorme(1200);
       const antes = await campo();
       await tocar(botaoBarra('marcas'));
       await tocar(botaoBarra('negrito'), 900);
@@ -327,6 +390,7 @@ const grupos = {
       return `${JSON.stringify(v)}; teclado ${aberto ? 'continuou aberto' : 'FECHOU'} ao tocar no botão`;
     });
     await caso('lista com Enter (tecla Enter do adb e do teclado da tela)', async () => {
+      await calibrar();
       nota = await novaNota();
       await focarCampo();
       digitar('- um');
@@ -450,19 +514,7 @@ const grupos = {
       await focarCampo();
       digitar('antes');
       await arquivoFica(nota, 'antes');
-      const t0 = Date.now();
-      digitar('depois');
-      tecla(INICIO);
-      await dorme(150);
-      const lido = ler(nota);
-      const ms = Date.now() - t0;
-      foto('segundo-plano');
-      sh(`am force-stop ${PACOTE}`);
-      const depois = ler(nota);
-      await abrirApp();
-      exigir(depois === 'antesdepois', `depois de matar: ${JSON.stringify(depois)}`);
-      exigir(lido === 'antesdepois', `${ms} ms depois de digitar o arquivo tinha ${JSON.stringify(lido)}`);
-      return `no arquivo ${ms} ms depois de começar a digitar (o salvamento sozinho leva 1000 ms)`;
+      return digitarESair(nota, 'depois', 'antesdepois');
     });
     await caso('nota de 500 KB: segundo plano logo depois de digitar', async () => {
       let t = '';
@@ -473,15 +525,26 @@ const grupos = {
       await abrirNota('Plano500');
       await ate('campo liberado', () => js(`!${q('textarea.editor')}.readOnly`), 60000);
       await focarCampo();
+      await dorme(1500);
       sh('input keycombination 113 123');
+      await ate('o cursor no fim', () => js(`(() => { const c = ${q('textarea.editor')}; return c.selectionStart === c.value.length; })()`), 20000);
+      return digitarESair('Plano500.md', 'tchau', t + 'tchau');
+    });
+    await caso('Voltar do Android com o foco no campo: a lista abre sem aviso', async () => {
+      const nota = await novaNota();
+      await focarCampo();
+      await observar();
+      digitar('volta');
+      tecla(VOLTAR); // fecha o teclado; o foco fica no campo
       await dorme(1500);
-      digitar('tchau');
-      tecla(INICIO);
+      exigir(await js(`document.activeElement === ${q('textarea.editor')}`), 'fechar o teclado tirou o foco do campo');
+      tecla(VOLTAR);
+      await ate('a lista', () => js(`!${q('textarea.editor')} && !!${comTexto('button', 'Nova nota')}`));
       await dorme(1500);
-      sh(`am force-stop ${PACOTE}`);
-      const lido = ler('Plano500.md');
-      await abrirApp();
-      exigir(lido === t + 'tchau', `o arquivo termina em ${JSON.stringify(lido.slice(-40))}`);
+      foto('voltar-com-foco');
+      const visto = await registro();
+      exigir(!visto.some((v) => v.includes('Não consegui mandar')), `apareceu aviso: ${JSON.stringify(visto)}`);
+      await arquivoFica(nota, 'volta');
     });
     await caso('matar o app depois do "Salvo"', async () => {
       const nota = await novaNota();
@@ -545,9 +608,15 @@ async function imagem(arquivo, ext) {
   await arquivoFica(nota, 'foto');
   const anexos = () => sh(`ls '${COFRE}'`).split('\n').filter((n) => n.endsWith('.' + ext));
   const antes = new Set(anexos());
+  await observar();
   await tocar(botaoBarra('imagem'), 2500);
   await escolherNoSistema(arquivo);
-  const nome = await ate('a imagem no cofre', () => anexos().find((n) => !antes.has(n)), 90000);
+  let nome;
+  try {
+    nome = await ate('a imagem no cofre', () => anexos().find((n) => !antes.has(n)), 90000);
+  } catch (e) {
+    throw new Error(`${e.message}; na página: ${JSON.stringify(await registro())}; campo: ${JSON.stringify(await campo())}`);
+  }
   await arquivoFica(nota, `foto\n![[${nome}]]\n`, 20000);
   const gravada = lerBytes(nome);
   foto(`imagem-${ext}-na-nota`);
