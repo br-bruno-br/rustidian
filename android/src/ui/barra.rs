@@ -233,8 +233,8 @@ const INSERIR: [(&str, &str, &str); 16] = [
     ("novo-tabela", "| |", "Tabela"),
     ("novo-divisor", "---", "Divisor"),
     ("novo-callout", "[!note]", "Callout"),
-    ("novo-colunas2", "▯▯", "2 colunas"),
-    ("novo-colunas3", "▯▯▯", "3 colunas"),
+    ("novo-colunas2", "||", "2 colunas"),
+    ("novo-colunas3", "|||", "3 colunas"),
     ("novo-equacao", "$$", "Equação"),
     ("novo-mermaid", "mermaid", "Diagrama"),
 ];
