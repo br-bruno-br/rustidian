@@ -1,0 +1,1355 @@
+//! Colunas, comentários e cartões de link (docs/bruno/PLANO-BLOCOS.md). A nota continua um `.md`
+//! comum. Aqui só há funções puras: a Leitura, o editor e a exportação perguntam a elas onde está
+//! cada bloco.
+use crate::{callouts::Callout, editor::Markdown};
+use chrono::{Datelike, NaiveDate};
+use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
+use std::{borrow::Cow, ops::Range};
+
+/// O identificador do callout que põe os filhos em colunas.
+pub const MULTI_COLUMN: &str = "multi-column";
+/// A coluna menos larga que isto passa para a linha de baixo.
+pub const MIN_COLUMN: f32 = 180.0;
+
+/// As marcas que seguram o lugar de um comentário escondido no texto que a Leitura analisa. São de
+/// uma área de uso privado que fontes de ícones não usam.
+const OPEN: char = '\u{10FE00}';
+const CLOSE: char = '\u{10FE01}';
+
+fn options() -> Options {
+    Options::ENABLE_STRIKETHROUGH
+        | Options::ENABLE_TABLES
+        | Options::ENABLE_TASKLISTS
+        | Options::ENABLE_MATH
+}
+
+/// Onde o corpo começa: depois das propriedades.
+fn body_start(text: &str) -> usize {
+    crate::metadata::frontmatter(text)
+        .ok()
+        .flatten()
+        .map_or(0, |properties| properties.range.end)
+}
+
+/// O que há no corpo e não pode ser partido por um comentário nem por uma marca.
+#[derive(Default)]
+struct Regions {
+    /// Blocos de código.
+    code_blocks: Vec<Range<usize>>,
+    /// Código na linha e fórmulas.
+    inline: Vec<Range<usize>>,
+    /// Links e imagens inteiros, com o trecho do destino de cada um.
+    links: Vec<(Range<usize>, Range<usize>)>,
+    html: Vec<Range<usize>>,
+    wiki: Vec<Range<usize>>,
+}
+
+fn regions(text: &str) -> Regions {
+    let body = body_start(text);
+    let source = &text[body..];
+    let mut found = Regions::default();
+    let mut maths = Vec::new();
+    for (event, range) in Parser::new_ext(source, options()).into_offset_iter() {
+        let shifted = body + range.start..body + range.end;
+        if let Some(math) = crate::math::span(source, &event, range.clone()) {
+            maths.push(math);
+            found.inline.push(shifted);
+            continue;
+        }
+        match event {
+            Event::Code(_) => found.inline.push(shifted),
+            Event::Start(Tag::CodeBlock(_)) => found.code_blocks.push(shifted),
+            Event::Start(Tag::Link { .. } | Tag::Image { .. }) => {
+                let raw = &source[range];
+                let destination = match raw.rfind("](") {
+                    Some(at) => shifted.start + at..shifted.end,
+                    None if raw.starts_with('<') => shifted.clone(),
+                    None => shifted.end..shifted.end,
+                };
+                found.links.push((shifted, destination));
+            }
+            Event::Html(_) | Event::InlineHtml(_) => found.html.push(shifted),
+            _ => {}
+        }
+    }
+    if source.contains("[[") {
+        found.wiki = crate::vault::wiki_spans_outside(source, &maths)
+            .into_iter()
+            .map(|(range, _)| body + range.start..body + range.end)
+            .collect();
+    }
+    found
+}
+
+fn escaped(text: &str, at: usize) -> bool {
+    text.as_bytes()[..at]
+        .iter()
+        .rev()
+        .take_while(|byte| **byte == b'\\')
+        .count()
+        % 2
+        == 1
+}
+
+/// Os `%%…%%` da nota, na ordem, com as duas marcas. Um `%%` sem par não entra: continua texto.
+/// Dentro de código, de fórmula, das propriedades e do destino de um link, `%%` é texto.
+pub fn comment_ranges(text: &str) -> Vec<Range<usize>> {
+    if !text.contains("%%") {
+        return Vec::new();
+    }
+    let found = regions(text);
+    let mut protected: Vec<Range<usize>> = found
+        .code_blocks
+        .into_iter()
+        .chain(found.inline)
+        .chain(found.links.into_iter().map(|(_, destination)| destination))
+        .chain(found.wiki)
+        .filter(|range| !range.is_empty())
+        .collect();
+    protected.sort_by_key(|range| range.start);
+    let mut merged: Vec<Range<usize>> = Vec::new();
+    for range in protected {
+        match merged.last_mut().filter(|last| last.end >= range.start) {
+            Some(last) => last.end = last.end.max(range.end),
+            None => merged.push(range),
+        }
+    }
+    let inside = |at: usize| {
+        let next = merged.partition_point(|range| range.end <= at);
+        merged.get(next).is_some_and(|range| range.start <= at)
+    };
+    let body = body_start(text);
+    let mut ranges = Vec::new();
+    let mut open = None;
+    let mut from = body;
+    while let Some(found) = text[from..].find("%%") {
+        let at = from + found;
+        if escaped(text, at) || inside(at) || inside(at + 1) {
+            from = at + 1;
+            continue;
+        }
+        match open.take() {
+            None => open = Some(at),
+            Some(start) => ranges.push(start..at + 2),
+        }
+        from = at + 2;
+    }
+    ranges
+}
+
+/// Um comentário preso a um trecho: `==trecho==%%[Autor ]AAAA-MM-DD: texto%%`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Note {
+    /// O trecho com os dois `==`.
+    pub highlight: Range<usize>,
+    /// O `%%…%%`.
+    pub comment: Range<usize>,
+    pub author: String,
+    pub date: NaiveDate,
+    pub text: String,
+    /// `==trecho==%%…%%` como estava, para conferir antes de gravar.
+    snapshot: String,
+}
+
+impl Note {
+    /// As mesmas posições num texto em que este começa em `offset`.
+    pub fn shifted(mut self, offset: usize) -> Self {
+        self.highlight = self.highlight.start + offset..self.highlight.end + offset;
+        self.comment = self.comment.start + offset..self.comment.end + offset;
+        self
+    }
+
+    /// DD/MM, com o ano quando não é o atual.
+    pub fn shown_date(&self, current_year: i32) -> String {
+        if self.date.year() == current_year {
+            self.date.format("%d/%m").to_string()
+        } else {
+            self.date.format("%d/%m/%Y").to_string()
+        }
+    }
+}
+
+/// `AAAA-MM-DD: ` no começo de `text`: a data, ou `Err` quando tem a forma mas não existe.
+fn date_prefix(text: &str) -> Option<Result<NaiveDate, ()>> {
+    let bytes = text.as_bytes();
+    if bytes.len() < 12 || &bytes[10..12] != b": " {
+        return None;
+    }
+    let shape = bytes[..10].iter().enumerate().all(|(index, byte)| {
+        if matches!(index, 4 | 7) {
+            *byte == b'-'
+        } else {
+            byte.is_ascii_digit()
+        }
+    });
+    if !shape {
+        return None;
+    }
+    let number = |range: Range<usize>| text[range].parse::<u32>().unwrap_or(0);
+    Some(NaiveDate::from_ymd_opt(number(0..4) as i32, number(5..7), number(8..10)).ok_or(()))
+}
+
+/// O miolo de um comentário de trecho: autor (pode ser vazio), data e texto.
+fn annotation(inner: &str) -> Option<(String, NaiveDate, String)> {
+    if inner.contains(['\n', '\r']) || inner.starts_with(char::is_whitespace) {
+        return None;
+    }
+    for (at, _) in inner.char_indices() {
+        if at != 0 && !inner[..at].ends_with(' ') {
+            continue;
+        }
+        let Some(date) = date_prefix(&inner[at..]) else {
+            continue;
+        };
+        let date = date.ok()?;
+        return Some((
+            inner[..at].trim_end().to_owned(),
+            date,
+            inner[at + 12..].trim().to_owned(),
+        ));
+    }
+    None
+}
+
+/// O texto com o miolo dos comentários trocado por `x`, byte a byte: um `==` escrito dentro de um
+/// comentário não abre nem fecha destaque nenhum.
+fn masked(text: &str, comments: &[Range<usize>]) -> String {
+    let mut bytes = text.as_bytes().to_vec();
+    for range in comments {
+        for byte in &mut bytes[range.start + 2..range.end - 2] {
+            if !matches!(*byte, b'\n' | b'\r') {
+                *byte = b'x';
+            }
+        }
+    }
+    String::from_utf8(bytes).unwrap_or_else(|_| text.to_owned())
+}
+
+fn notes_among(text: &str, comments: &[Range<usize>]) -> Vec<Note> {
+    let candidates: Vec<_> = comments
+        .iter()
+        .filter(|range| text[..range.start].ends_with("=="))
+        .filter_map(|range| {
+            annotation(&text[range.start + 2..range.end - 2]).map(|found| (range.clone(), found))
+        })
+        .collect();
+    if candidates.is_empty() {
+        return Vec::new();
+    }
+    let highlights = Markdown::parse(&masked(text, comments)).highlights;
+    candidates
+        .into_iter()
+        .filter_map(|(comment, (author, date, message))| {
+            let highlight = highlights
+                .iter()
+                .find(|highlight| highlight.end == comment.start)?
+                .clone();
+            let snapshot = text[highlight.start..comment.end].to_owned();
+            Some(Note {
+                highlight,
+                comment,
+                author,
+                date,
+                text: message,
+                snapshot,
+            })
+        })
+        .collect()
+}
+
+/// Os comentários presos a trechos, na ordem da nota (o número de cada um é a posição mais 1).
+pub fn notes(text: &str) -> Vec<Note> {
+    notes_among(text, &comment_ranges(text))
+}
+
+/// O comentário do trecho ou do `%%…%%` em que o byte `at` está.
+pub fn note_at(text: &str, at: usize) -> Option<Note> {
+    notes(text)
+        .into_iter()
+        .find(|note| note.highlight.start <= at && at <= note.comment.end)
+}
+
+/// Apaga o comentário e tira o `==` do trecho. `false` (e o texto intacto) se o que está naquela
+/// posição já não é o mesmo.
+pub fn resolve(text: &mut String, note: &Note) -> bool {
+    let range = note.highlight.start..note.comment.end;
+    if text.get(range.clone()) != Some(note.snapshot.as_str()) {
+        return false;
+    }
+    let trecho = text[note.highlight.start + 2..note.highlight.end - 2].to_owned();
+    text.replace_range(range, &trecho);
+    true
+}
+
+fn sentinel(index: usize) -> String {
+    format!("{OPEN}{index}{CLOSE}")
+}
+
+/// Um trecho do texto que a Leitura analisa.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Piece<'a> {
+    Text(&'a str),
+    /// O lugar do item `0..` (um comentário de trecho, ou um comentário mostrado como está).
+    Mark(usize),
+}
+
+/// Parte `text` nas marcas postas por [`hide_comments`] e [`mark_comments`].
+pub fn pieces(text: &str) -> Vec<Piece<'_>> {
+    let mut result = Vec::new();
+    let mut rest = text;
+    while let Some(at) = rest.find(OPEN) {
+        let after = &rest[at + OPEN.len_utf8()..];
+        let mark = after
+            .find(CLOSE)
+            .and_then(|end| Some((after[..end].parse::<usize>().ok()?, end)));
+        let Some((index, end)) = mark else {
+            break;
+        };
+        if at > 0 {
+            result.push(Piece::Text(&rest[..at]));
+        }
+        result.push(Piece::Mark(index));
+        rest = &after[end + CLOSE.len_utf8()..];
+    }
+    if !rest.is_empty() {
+        result.push(Piece::Text(rest));
+    }
+    result
+}
+
+/// O texto sem as marcas (para um título, ou para o renderizador reserva).
+pub fn without_marks(text: &str) -> Cow<'_, str> {
+    if !text.contains(OPEN) {
+        return Cow::Borrowed(text);
+    }
+    Cow::Owned(
+        pieces(text)
+            .into_iter()
+            .filter_map(|piece| match piece {
+                Piece::Text(text) => Some(text),
+                Piece::Mark(_) => None,
+            })
+            .collect(),
+    )
+}
+
+/// O texto sem os comentários, com uma marca no lugar de cada comentário de trecho.
+pub struct Hidden {
+    pub text: String,
+    pub notes: Vec<Note>,
+}
+
+/// Esconde os comentários. `None` se não há o que esconder. Uma linha que só tinha comentário sai
+/// inteira; `numbered = false` não deixa marca nenhuma (exportação).
+pub fn hide_comments(text: &str, numbered: bool) -> Option<Hidden> {
+    let comments = comment_ranges(text);
+    if comments.is_empty() {
+        return None;
+    }
+    let mut notes = if numbered {
+        notes_among(text, &comments)
+    } else {
+        Vec::new()
+    };
+    // No cabeçalho de um callout não cabe cartão: o comentário some como qualquer outro.
+    notes.retain(|note| {
+        let line = text[..note.highlight.start]
+            .rfind('\n')
+            .map_or(0, |index| index + 1);
+        !text[line..note.highlight.start]
+            .trim_start_matches([' ', '\t', '>'])
+            .starts_with("[!")
+    });
+    let mut out = String::with_capacity(text.len());
+    let mut line_start = 0;
+    let mut touched = false;
+    let push = |out: &mut String, line_start: &mut usize, touched: &mut bool, segment: &str| {
+        for part in segment.split_inclusive('\n') {
+            out.push_str(part);
+            if part.ends_with('\n') {
+                if *touched && blank(&out[*line_start..]) {
+                    out.truncate(*line_start);
+                }
+                *line_start = out.len();
+                *touched = false;
+            }
+        }
+    };
+    let mut previous = 0;
+    let mut next_note = 0;
+    for comment in &comments {
+        push(
+            &mut out,
+            &mut line_start,
+            &mut touched,
+            &text[previous..comment.start],
+        );
+        if notes
+            .get(next_note)
+            .is_some_and(|note| note.comment == *comment)
+        {
+            out.push_str(&sentinel(next_note));
+            next_note += 1;
+        } else {
+            touched = true;
+        }
+        previous = comment.end;
+    }
+    push(&mut out, &mut line_start, &mut touched, &text[previous..]);
+    if touched && blank(&out[line_start..]) {
+        out.truncate(line_start);
+    }
+    Some(Hidden { text: out, notes })
+}
+
+/// Só recuo, marcas de citação e fim de linha.
+fn blank(line: &str) -> bool {
+    line.chars().all(|c| c.is_whitespace() || c == '>')
+}
+
+/// O texto com uma marca no lugar de cada `%%…%%` e os comentários como estão escritos: o modo ao
+/// vivo os mostra apagados, sem escondê-los.
+pub fn mark_comments(text: &str) -> Option<(String, Vec<String>)> {
+    let comments = comment_ranges(text);
+    if comments.is_empty() {
+        return None;
+    }
+    let mut out = text.to_owned();
+    let mut raw = vec![String::new(); comments.len()];
+    for (index, range) in comments.iter().enumerate().rev() {
+        // Um comentário de várias linhas fica como está: a marca vale por uma linha só.
+        if text[range.clone()].contains('\n') {
+            continue;
+        }
+        raw[index] = text[range.clone()].to_owned();
+        out.replace_range(range.clone(), &sentinel(index));
+    }
+    Some((out, raw))
+}
+
+/// Onde está o `[` de cada marcador de tarefa, na ordem que `editor::toggle_task` conta.
+pub fn task_markers(text: &str) -> Vec<usize> {
+    let body = body_start(text);
+    Parser::new_ext(&text[body..], Options::ENABLE_TASKLISTS)
+        .into_offset_iter()
+        .filter_map(|(event, range)| {
+            matches!(event, Event::TaskListMarker(_)).then_some(body + range.start)
+        })
+        .collect()
+}
+
+/// Os números (para `editor::toggle_task`) das tarefas que não estão dentro de um comentário: a
+/// Leitura, que não mostra as outras, conta só estas.
+pub fn visible_tasks(text: &str) -> Vec<usize> {
+    let comments = comment_ranges(text);
+    task_markers(text)
+        .into_iter()
+        .enumerate()
+        .filter(|(_, at)| !comments.iter().any(|range| range.contains(at)))
+        .map(|(ordinal, _)| ordinal)
+        .collect()
+}
+
+/// Por que um trecho não aceita comentário.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Refusal {
+    Empty,
+    Lines,
+    /// Código, fórmula, link, propriedades, HTML ou outro comentário.
+    Forbidden,
+    /// Atravessa a borda de um destaque.
+    Partial,
+    Already,
+    Table,
+    NoMessage,
+}
+
+impl Refusal {
+    pub fn message(self) -> &'static str {
+        match self {
+            Self::Empty => "Selecione um trecho para comentar.",
+            Self::Lines => "O comentário vale para um trecho de uma linha só.",
+            Self::Forbidden => {
+                "Aqui não dá para comentar: código, fórmula, link, propriedades ou HTML."
+            }
+            Self::Partial => "A seleção atravessa um destaque. Selecione dentro ou fora dele.",
+            Self::Already => "Este trecho já tem um comentário.",
+            Self::Table => "O trecho não pode passar de uma célula da tabela para outra.",
+            Self::NoMessage => "Escreva o comentário.",
+        }
+    }
+}
+
+/// Onde o comentário entra.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Target {
+    /// O trecho sem os `==`.
+    pub trecho: Range<usize>,
+    /// O trecho já é um destaque: só o `%%` entra, depois dele.
+    pub highlight: Option<Range<usize>>,
+}
+
+/// Quantos bytes do começo da linha são marca de bloco (citação, título, lista, tarefa, callout).
+fn line_prefix(line: &str) -> usize {
+    let mut rest = line.trim_start_matches([' ', '\t']);
+    let mut quoted = false;
+    while let Some(after) = rest.strip_prefix('>') {
+        rest = after.trim_start_matches([' ', '\t']);
+        quoted = true;
+    }
+    if quoted
+        && rest.starts_with("[!")
+        && let Some(end) = rest.find(']')
+    {
+        rest = rest[end + 1..]
+            .trim_start_matches(['+', '-'])
+            .trim_start_matches([' ', '\t']);
+    }
+    let hashes = rest.bytes().take_while(|byte| *byte == b'#').count();
+    if (1..=6).contains(&hashes) && rest[hashes..].starts_with([' ', '\t']) {
+        rest = rest[hashes..].trim_start_matches([' ', '\t']);
+    } else {
+        let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+        let marker = if digits > 0 && rest[digits..].starts_with(['.', ')']) {
+            digits + 1
+        } else {
+            usize::from(rest.starts_with(['-', '*', '+']))
+        };
+        if marker > 0 && rest[marker..].starts_with([' ', '\t']) {
+            rest = rest[marker..].trim_start_matches([' ', '\t']);
+            for task in ["[ ]", "[x]", "[X]"] {
+                if let Some(after) = rest.strip_prefix(task) {
+                    rest = after.trim_start_matches([' ', '\t']);
+                }
+            }
+        }
+    }
+    line.len() - rest.len()
+}
+
+/// Se `selection` (em bytes) aceita um comentário, e onde ele entraria.
+pub fn comment_target(text: &str, selection: Range<usize>) -> Result<Target, Refusal> {
+    let selected = text.get(selection.clone()).ok_or(Refusal::Empty)?;
+    let mut start = selection.start + selected.len() - selected.trim_start().len();
+    let end = selection.start + selected.trim_end().len();
+    if start >= end {
+        return Err(Refusal::Empty);
+    }
+    if text[start..end].contains(['\n', '\r']) {
+        return Err(Refusal::Lines);
+    }
+    if start < body_start(text) {
+        return Err(Refusal::Forbidden);
+    }
+    let line = text[..start].rfind('\n').map_or(0, |index| index + 1);
+    let line_end = text[start..]
+        .find('\n')
+        .map_or(text.len(), |index| start + index);
+    start = start.max(line + line_prefix(text[line..line_end].trim_end_matches('\r')));
+    start += text[start..end.max(start)].len() - text[start..end.max(start)].trim_start().len();
+    if start >= end {
+        return Err(Refusal::Empty);
+    }
+    let comments = comment_ranges(text);
+    let parsed = Markdown::parse(&masked(text, &comments));
+    let mut found = regions(text);
+    // Um destaque em volta do trecho (ou a própria seleção, com os `==`).
+    let mut highlight = None;
+    for range in &parsed.highlights {
+        if range.start <= start && end <= range.end {
+            highlight = Some(range.clone());
+        } else if range.start < end && start < range.end {
+            return Err(Refusal::Partial);
+        }
+    }
+    let overlaps = |range: &Range<usize>| start < range.end && range.start < end;
+    let cuts =
+        |range: &Range<usize>| overlaps(range) && !(start <= range.start && range.end <= end);
+    found.inline.append(&mut found.wiki);
+    found.inline.append(&mut found.html);
+    found
+        .inline
+        .extend(found.links.iter().map(|(link, _)| link.clone()));
+    if found.code_blocks.iter().any(overlaps)
+        || comments.iter().any(overlaps)
+        || found.inline.iter().any(cuts)
+        || comments
+            .iter()
+            .any(|range| start > range.start && start < range.end)
+    {
+        return Err(Refusal::Forbidden);
+    }
+    if text[start..end].contains('|') && parsed.tables.iter().any(|table| overlaps(&table.range)) {
+        return Err(Refusal::Table);
+    }
+    if let Some(highlight) = highlight {
+        let annotated = comments.iter().any(|range| {
+            range.start == highlight.end
+                && annotation(&text[range.start + 2..range.end - 2]).is_some()
+        });
+        if annotated {
+            return Err(Refusal::Already);
+        }
+        let color =
+            crate::highlight::NativeColor::prefix(&text[highlight.start + 2..highlight.end - 2])
+                .map_or(0, |(_, size)| size);
+        return Ok(Target {
+            trecho: highlight.start + 2 + color..highlight.end - 2,
+            highlight: Some(highlight),
+        });
+    }
+    if text[start..end].contains("==")
+        || text[..start].ends_with('=')
+        || text[end..].starts_with('=')
+    {
+        return Err(Refusal::Partial);
+    }
+    Ok(Target {
+        trecho: start..end,
+        highlight: None,
+    })
+}
+
+/// O que se digitou, numa linha só e sem `%%`.
+fn one_line(typed: &str) -> String {
+    let mut text = typed.replace("\r\n", " ").replace(['\n', '\r'], " ");
+    while text.contains("%%") {
+        text = text.replace("%%", "%");
+    }
+    text.trim().to_owned()
+}
+
+/// Comenta o trecho `selection` (em bytes). Devolve onde o trecho ficou; em erro o texto não muda.
+pub fn add_comment(
+    text: &mut String,
+    selection: Range<usize>,
+    author: &str,
+    message: &str,
+    date: NaiveDate,
+) -> Result<Range<usize>, Refusal> {
+    let target = comment_target(text, selection)?;
+    let mut message = one_line(message);
+    if message.is_empty() {
+        return Err(Refusal::NoMessage);
+    }
+    // Um `%` no fim juntaria com as marcas e fecharia o comentário antes da hora.
+    if message.ends_with('%') {
+        message.push(' ');
+    }
+    let author = one_line(author);
+    let space = if author.is_empty() { "" } else { " " };
+    let comment = format!("%%{author}{space}{}: {message}%%", date.format("%Y-%m-%d"));
+    let mut result = text.clone();
+    let (at, trecho) = match &target.highlight {
+        Some(highlight) => {
+            result.insert_str(highlight.end, &comment);
+            (highlight.end, target.trecho.clone())
+        }
+        None => {
+            let Range { start, end } = target.trecho;
+            result.insert_str(end, &format!("=={comment}"));
+            result.insert_str(start, "==");
+            (end + 4, start + 2..end + 2)
+        }
+    };
+    // Confere que a nota lê de volta o que se quis escrever (uma crase solta no comentário, por
+    // exemplo, poderia engolir o `%%` que o fecha).
+    let written = notes(&result)
+        .into_iter()
+        .any(|note| note.comment == (at..at + comment.len()) && note.text == message.trim_end());
+    if !written {
+        return Err(Refusal::Forbidden);
+    }
+    *text = result;
+    Ok(trecho)
+}
+
+/// Um link `http` ou `https` sozinho na linha, com o que o cartão mostra.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LinkCard {
+    pub url: String,
+    pub title: String,
+    /// `Serviço · tipo`, ou o servidor.
+    pub caption: String,
+    pub letter: char,
+    pub color: [u8; 3],
+}
+
+const GREEN: [u8; 3] = [46, 125, 91];
+const BLUE: [u8; 3] = [52, 101, 176];
+const AMBER: [u8; 3] = [168, 112, 24];
+const PURPLE: [u8; 3] = [111, 84, 153];
+const RED: [u8; 3] = [176, 78, 58];
+const ORANGE: [u8; 3] = [196, 92, 36];
+const TEAL: [u8; 3] = [28, 122, 128];
+const GRAY: [u8; 3] = [96, 106, 122];
+
+fn is_web(url: &str) -> bool {
+    ["http://", "https://"].iter().any(|scheme| {
+        url.get(..scheme.len())
+            .is_some_and(|start| start.eq_ignore_ascii_case(scheme))
+    })
+}
+
+/// O servidor e o caminho de um endereço, como o navegador os separa: a barra invertida vale como
+/// barra, e o que vem antes de `@` é usuário, não servidor.
+fn host_and_path(url: &str) -> (String, &str) {
+    let rest = url.split_once("://").map_or("", |(_, rest)| rest);
+    let end = rest.find(['/', '?', '#', '\\']).unwrap_or(rest.len());
+    let authority = &rest[..end];
+    let host = authority
+        .rsplit_once('@')
+        .map_or(authority, |(_, host)| host);
+    let host = match host.rsplit_once(':') {
+        Some((name, port)) if port.bytes().all(|byte| byte.is_ascii_digit()) => name,
+        _ => host,
+    };
+    (
+        host.trim_end_matches('.').to_ascii_lowercase(),
+        &rest[end..],
+    )
+}
+
+/// O serviço reconhecido pelo servidor exato ou por um subdomínio verdadeiro.
+fn service(host: &str, path: &str) -> Option<(&'static str, &'static str, char, [u8; 3])> {
+    let at = |domain: &str| {
+        host == domain
+            || host
+                .strip_suffix(domain)
+                .is_some_and(|before| before.ends_with('.'))
+    };
+    let under = |prefix: &str| path.starts_with(prefix);
+    let segments = path
+        .split(['?', '#'])
+        .next()
+        .unwrap_or("")
+        .split('/')
+        .filter(|segment| !segment.is_empty())
+        .count();
+    Some(if at("docs.google.com") {
+        if under("/spreadsheets") {
+            ("Google Drive", "planilha", 'P', GREEN)
+        } else if under("/document") {
+            ("Google Drive", "documento", 'D', BLUE)
+        } else if under("/presentation") {
+            ("Google Drive", "apresentação", 'A', AMBER)
+        } else if under("/forms") {
+            ("Google Drive", "formulário", 'F', PURPLE)
+        } else {
+            ("Google Docs", "", 'D', BLUE)
+        }
+    } else if at("forms.gle") {
+        ("Google Drive", "formulário", 'F', PURPLE)
+    } else if at("drive.google.com") {
+        let kind = if under("/drive/folders") {
+            "pasta"
+        } else if under("/file") {
+            "arquivo"
+        } else {
+            ""
+        };
+        ("Google Drive", kind, 'D', GREEN)
+    } else if at("maps.google.com")
+        || at("maps.google.com.br")
+        || at("maps.app.goo.gl")
+        || matches!(
+            host,
+            "google.com" | "www.google.com" | "google.com.br" | "www.google.com.br"
+        ) && under("/maps")
+    {
+        ("Google Maps", "lugar", 'M', RED)
+    } else if at("calendar.google.com") || at("calendar.app.google") {
+        ("Google Agenda", "agenda", 'A', BLUE)
+    } else if at("github.com") || at("gitlab.com") {
+        let kind = if path.contains("/pull/") || path.contains("/merge_requests/") {
+            "pedido de mudança"
+        } else if path.contains("/issues/") {
+            "tarefa"
+        } else if segments == 2 {
+            "repositório"
+        } else {
+            ""
+        };
+        if at("github.com") {
+            ("GitHub", kind, 'G', PURPLE)
+        } else {
+            ("GitLab", kind, 'G', ORANGE)
+        }
+    } else if at("figma.com") {
+        ("Figma", "design", 'F', PURPLE)
+    } else if at("notion.so") || at("notion.site") {
+        ("Notion", "página", 'N', GRAY)
+    } else if at("trello.com") {
+        let kind = if under("/b/") {
+            "quadro"
+        } else if under("/c/") {
+            "cartão"
+        } else {
+            ""
+        };
+        ("Trello", kind, 'T', BLUE)
+    } else if at("dropbox.com") || at("db.tt") {
+        ("Dropbox", "arquivo", 'D', BLUE)
+    } else if at("onedrive.live.com") || at("1drv.ms") {
+        ("OneDrive", "arquivo", 'O', BLUE)
+    } else if at("spotify.com") {
+        let kind = if under("/track/") {
+            "música"
+        } else if under("/album/") {
+            "álbum"
+        } else if under("/playlist/") {
+            "lista"
+        } else if under("/episode/") || under("/show/") {
+            "podcast"
+        } else {
+            ""
+        };
+        ("Spotify", kind, 'S', GREEN)
+    } else if at("vimeo.com") {
+        ("Vimeo", "vídeo", 'V', TEAL)
+    } else if at("loom.com") {
+        ("Loom", "vídeo", 'L', PURPLE)
+    } else if at("miro.com") {
+        ("Miro", "quadro", 'M', AMBER)
+    } else if at("canva.com") {
+        ("Canva", "design", 'C', TEAL)
+    } else if at("slack.com") {
+        ("Slack", "conversa", 'S', PURPLE)
+    } else if at("discord.com") || at("discord.gg") {
+        let kind = if at("discord.gg") || under("/invite/") {
+            "convite"
+        } else {
+            "conversa"
+        };
+        ("Discord", kind, 'D', PURPLE)
+    } else if at("whatsapp.com") || at("wa.me") {
+        ("WhatsApp", "conversa", 'W', GREEN)
+    } else if at("instagram.com") {
+        let kind = if under("/p/") || under("/reel/") {
+            "publicação"
+        } else {
+            "perfil"
+        };
+        ("Instagram", kind, 'I', RED)
+    } else if at("wikipedia.org") {
+        ("Wikipédia", "artigo", 'W', GRAY)
+    } else {
+        return None;
+    })
+}
+
+fn card(url: &str, label: &str) -> Option<LinkCard> {
+    if !is_web(url) || url.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return None;
+    }
+    let (host, path) = host_and_path(url);
+    if host.is_empty() {
+        return None;
+    }
+    let title = label.split_whitespace().collect::<Vec<_>>().join(" ");
+    let title = if title.is_empty() {
+        match url.get(..8) {
+            Some(scheme) if scheme.eq_ignore_ascii_case("https://") => url[8..].to_owned(),
+            _ => url.to_owned(),
+        }
+    } else {
+        title
+    };
+    let (caption, letter, color) = match service(&host, path) {
+        Some((name, "", letter, color)) => (name.to_owned(), letter, color),
+        Some((name, kind, letter, color)) => (format!("{name} · {kind}"), letter, color),
+        None => {
+            let letter = host
+                .strip_prefix("www.")
+                .unwrap_or(&host)
+                .chars()
+                .find(|c| c.is_alphanumeric())
+                .and_then(|c| c.to_uppercase().next())
+                .unwrap_or('L');
+            (host.clone(), letter, GRAY)
+        }
+    };
+    Some(LinkCard {
+        url: url.to_owned(),
+        title,
+        caption,
+        letter,
+        color,
+    })
+}
+
+/// O cartão de uma linha que só tem um link: `https://…`, `<https://…>` ou `[texto](https://…)`.
+pub fn link_line(line: &str) -> Option<LinkCard> {
+    let line = line.trim();
+    if is_web(line) {
+        return (!line.contains(['<', '>']))
+            .then(|| card(line, ""))
+            .flatten();
+    }
+    if let Some(inner) = line
+        .strip_prefix('<')
+        .and_then(|rest| rest.strip_suffix('>'))
+    {
+        return (!inner.contains(['<', '>']))
+            .then(|| card(inner, ""))
+            .flatten();
+    }
+    if !line.starts_with('[') || !line.ends_with(')') {
+        return None;
+    }
+    let mut url = None;
+    let mut label = String::new();
+    let mut closed = false;
+    for (event, range) in Parser::new_ext(line, options()).into_offset_iter() {
+        match event {
+            Event::Start(Tag::Paragraph) | Event::End(TagEnd::Paragraph) => {}
+            Event::Start(Tag::Link { dest_url, .. })
+                if url.is_none() && range == (0..line.len()) =>
+            {
+                url = Some(dest_url.into_string());
+            }
+            Event::End(TagEnd::Link) if url.is_some() && !closed => closed = true,
+            _ if url.is_none() || closed => return None,
+            Event::Start(Tag::Image { .. } | Tag::Link { .. }) => return None,
+            Event::Text(text) | Event::Code(text) => label.push_str(&text),
+            _ => {}
+        }
+    }
+    let url = url?;
+    // `[https://…](https://…)` não tem texto próprio.
+    let label = if label == url { "" } else { &label };
+    card(&url, label)
+}
+
+/// Os cartões de um parágrafo, se todas as linhas dele são links sozinhos.
+pub fn link_paragraph(source: &str) -> Option<Vec<LinkCard>> {
+    let cards = source
+        .trim_end()
+        .lines()
+        .map(link_line)
+        .collect::<Option<Vec<_>>>()?;
+    (!cards.is_empty()).then_some(cards)
+}
+
+/// Se há alguma linha com cara de link sozinho: barato, para não analisar a nota à toa.
+pub fn may_have_link_lines(text: &str) -> bool {
+    text.lines().any(|line| {
+        let line = line.trim_start();
+        match line.as_bytes().first() {
+            Some(b'h' | b'H') => is_web(line),
+            Some(b'<') => is_web(&line[1..]),
+            Some(b'[') => {
+                line.contains("](") && line.to_ascii_lowercase().contains("](http")
+                    || line.contains("](<")
+            }
+            _ => false,
+        }
+    })
+}
+
+/// Os parágrafos da nota que viram cartões: fora de lista, citação e tabela. O trecho vai do
+/// começo da primeira linha ao fim da última, sem a quebra.
+pub fn link_paragraphs(text: &str) -> Vec<(Range<usize>, Vec<LinkCard>)> {
+    if !may_have_link_lines(text) {
+        return Vec::new();
+    }
+    let body = body_start(text);
+    let mut depth = 0usize;
+    let mut found = Vec::new();
+    for (event, range) in
+        Parser::new_ext(&text[body..], options() | Options::ENABLE_FOOTNOTES).into_offset_iter()
+    {
+        match event {
+            Event::Start(
+                Tag::BlockQuote(_) | Tag::List(_) | Tag::Table(_) | Tag::FootnoteDefinition(_),
+            ) => depth += 1,
+            Event::End(
+                TagEnd::BlockQuote(_)
+                | TagEnd::List(_)
+                | TagEnd::Table
+                | TagEnd::FootnoteDefinition,
+            ) => depth = depth.saturating_sub(1),
+            Event::Start(Tag::Paragraph) if depth == 0 => {
+                let range = body + range.start..body + range.end;
+                if let Some(cards) = link_paragraph(&text[range.clone()]) {
+                    let start = text[..range.start].rfind('\n').map_or(0, |index| index + 1);
+                    let end = range.start + text[range].trim_end().len();
+                    found.push((start..end, cards));
+                }
+            }
+            _ => {}
+        }
+    }
+    if !found.is_empty() {
+        // Um link dentro de um comentário continua só texto apagado.
+        let comments = comment_ranges(text);
+        found.retain(|(range, _)| {
+            !comments
+                .iter()
+                .any(|comment| comment.start < range.end && range.start < comment.end)
+        });
+    }
+    found
+}
+
+/// O bloco de `count` colunas vazias, como o menu o escreve.
+pub fn columns_template(count: u8, indent: &str, newline: &str) -> (String, usize) {
+    let mut block = format!("{indent}> [!{MULTI_COLUMN}]");
+    let mut caret = 0;
+    for column in 1..=count {
+        block.push_str(&format!(
+            "{newline}{indent}>{newline}{indent}> > [!note] Coluna {column}{newline}{indent}> > "
+        ));
+        if column == 1 {
+            caret = block.len();
+        }
+    }
+    (block, caret)
+}
+
+/// Se o callout `quote` (o texto inteiro dele) tem um callout filho direto: sem nenhum, um
+/// `multi-column` é um callout comum.
+pub fn has_column_children(quote: &str) -> bool {
+    let mut depth = 0usize;
+    let mut lists = 0usize;
+    for (event, range) in Parser::new_ext(quote, options()).into_offset_iter() {
+        match event {
+            Event::Start(Tag::BlockQuote(_)) => {
+                if depth == 1 && lists == 0 && Callout::from_range(quote, range).is_some() {
+                    return true;
+                }
+                depth += 1;
+            }
+            Event::End(TagEnd::BlockQuote(_)) => depth = depth.saturating_sub(1),
+            Event::Start(Tag::List(_)) => lists += 1,
+            Event::End(TagEnd::List(_)) => lists = lists.saturating_sub(1),
+            _ => {}
+        }
+    }
+    false
+}
+
+/// Os blocos de colunas que o modo ao vivo pode desenhar: os que começam na margem e não estão
+/// dentro de outro callout. Devolve o índice de cada um em `callouts`.
+pub fn column_blocks(text: &str, callouts: &[Callout]) -> Vec<usize> {
+    let mut end = 0;
+    let mut found = Vec::new();
+    for (index, callout) in callouts.iter().enumerate() {
+        if callout.range.start < end {
+            continue;
+        }
+        end = callout.range.end;
+        let at_margin = callout.range.start == 0 || text[..callout.range.start].ends_with('\n');
+        if callout.identifier == MULTI_COLUMN
+            && at_margin
+            && has_column_children(&text[callout.range.clone()])
+        {
+            found.push(index);
+        }
+    }
+    found
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn date() -> NaiveDate {
+        NaiveDate::from_ymd_opt(2026, 12, 30).unwrap()
+    }
+
+    fn hidden(text: &str) -> String {
+        hide_comments(text, false).map_or_else(|| text.to_owned(), |hidden| hidden.text)
+    }
+
+    #[test]
+    fn comentario_some_e_o_par_solto_continua_texto() {
+        assert_eq!(hidden("a %%x%% b"), "a  b");
+        assert_eq!(hidden("a %%x\ny%% b\nfim"), "a  b\nfim");
+        assert_eq!(hidden("antes\n%%\nlinha\n%%\ndepois"), "antes\ndepois");
+        assert_eq!(hidden("antes\r\n%%só%%\r\ndepois"), "antes\r\ndepois");
+        assert_eq!(hidden("> a\n> %%x%%\n> b"), "> a\n> b");
+        assert_eq!(hidden("%%tudo%%"), "");
+        for text in [
+            "um %% sem par",
+            "%%",
+            "%%%",
+            "a `%%` b `%%`",
+            "```\n%%x%%\n```\n",
+            "    %%x%%\n",
+            "$a %% b$",
+            "$$\n%%x%%\n$$\n",
+            "---\na: \"%%x%%\"\n---\n",
+            "[x](a%%b) e [y](c%%d)",
+            "\\%%x\\%%",
+            "",
+        ] {
+            assert_eq!(comment_ranges(text), Vec::<Range<usize>>::new(), "{text:?}");
+            assert_eq!(hidden(text), text, "{text:?}");
+        }
+        // O que está fora do par solto não some; o código dentro do comentário não o parte.
+        assert_eq!(hidden("%%a%% meio %% resto"), " meio %% resto");
+        assert_eq!(hidden("x %%\n```\n%%\n```\n%% y"), "x  y");
+        assert_eq!(hidden("%% use `%%` aqui %% fim"), " fim");
+        assert_eq!(hidden("coração 🎉 %%é%% ção"), "coração 🎉  ção");
+    }
+
+    #[test]
+    fn so_o_formato_certo_depois_do_destaque_vira_cartao() {
+        let text = "deve durar ==duas semanas==%%Bruno 2026-12-29: Confirmar o prazo.%%, e";
+        let found = notes(text);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].author, "Bruno");
+        assert_eq!(found[0].text, "Confirmar o prazo.");
+        assert_eq!(
+            found[0].date,
+            NaiveDate::from_ymd_opt(2026, 12, 29).unwrap()
+        );
+        assert_eq!(&text[found[0].highlight.clone()], "==duas semanas==");
+        assert_eq!(found[0].shown_date(2026), "29/12");
+        assert_eq!(found[0].shown_date(2027), "29/12/2026");
+
+        let found = notes("==a==%%2026-01-02: sem autor%% ==b==%%Ana Lúcia 2026-01-03: dois%%");
+        assert_eq!(found.len(), 2);
+        assert_eq!(found[0].author, "");
+        assert_eq!(found[1].author, "Ana Lúcia");
+        for text in [
+            "==a==%%2026-02-30: data que não existe%%",
+            "==a==%%2026-13-01: x%%",
+            "==a==%%recado%%",
+            "==a==%% 2026-01-01: x %%",
+            "==a== %%2026-01-01: x%%",
+            "a%%2026-01-01: x%%",
+            "==a==%%2026-01-01:x%%",
+            "`==a==`%%2026-01-01: x%%",
+        ] {
+            assert!(notes(text).is_empty(), "{text:?}");
+            // Continua sendo um comentário comum: some.
+            assert!(!hidden(text).contains("2026"), "{text:?}");
+        }
+        // Um `==` dentro do comentário não abre destaque.
+        let text = "==a==%%2026-01-01: x == y%% e ==b==%%2026-01-01: z%%";
+        assert_eq!(notes(text).len(), 2);
+    }
+
+    #[test]
+    fn esconder_deixa_uma_marca_no_lugar_de_cada_comentario_de_trecho() {
+        let text = "==a==%%2026-01-01: x%% %%y%% ==b==%%2026-01-01: z%%";
+        let found = hide_comments(text, true).unwrap();
+        assert_eq!(found.notes.len(), 2);
+        assert_eq!(
+            pieces(&found.text),
+            [
+                Piece::Text("==a=="),
+                Piece::Mark(0),
+                Piece::Text("  ==b=="),
+                Piece::Mark(1)
+            ]
+        );
+        assert_eq!(without_marks(&found.text), "==a==  ==b==");
+    }
+
+    #[test]
+    fn resolver_apaga_o_comentario_e_o_destaque_so_se_nada_mudou() {
+        let text = "a ==duas ção 🎉==%%Bruno 2026-12-29: x%%, b".to_owned();
+        let note = notes(&text).remove(0);
+        let mut changed = text.clone();
+        changed.insert(0, 'z');
+        let before = changed.clone();
+        assert!(!resolve(&mut changed, &note));
+        assert_eq!(changed, before);
+        let mut text = text;
+        assert!(resolve(&mut text, &note));
+        assert_eq!(text, "a duas ção 🎉, b");
+        let crlf = "---\r\nk: v\r\n---\r\n==m==%%2026-01-01: x%%\r\nfim";
+        let mut text = crlf.to_owned();
+        assert!(resolve(&mut text, &note_at(crlf, crlf.len() - 8).unwrap()));
+        assert_eq!(text, "---\r\nk: v\r\n---\r\nm\r\nfim");
+    }
+
+    fn comment(text: &str, trecho: &str) -> Result<String, Refusal> {
+        let start = text.find(trecho).expect("trecho");
+        let mut result = text.to_owned();
+        add_comment(
+            &mut result,
+            start..start + trecho.len(),
+            "Ana",
+            "ok",
+            date(),
+        )
+        .map(|_| result)
+    }
+
+    #[test]
+    fn comentar_marca_o_trecho_ou_reaproveita_o_destaque() {
+        let mark = "%%Ana 2026-12-30: ok%%";
+        assert_eq!(
+            comment("um dois três", "dois "),
+            Ok(format!("um ==dois=={mark} três"))
+        );
+        assert_eq!(
+            comment("- [ ] pão", "- [ ] pão"),
+            Ok(format!("- [ ] ==pão=={mark}"))
+        );
+        assert_eq!(
+            comment("## Título", "## Título"),
+            Ok(format!("## ==Título=={mark}"))
+        );
+        assert_eq!(
+            comment("> [!note] a\n> bc", "> bc"),
+            Ok(format!("> [!note] a\n> ==bc=={mark}"))
+        );
+        assert_eq!(
+            comment("a ==bcd== e", "c"),
+            Ok(format!("a ==bcd=={mark} e"))
+        );
+        assert_eq!(
+            comment("a **b** e", "**b**"),
+            Ok(format!("a ==**b**=={mark} e"))
+        );
+        assert_eq!(
+            comment("v [x](u) f", "[x](u)"),
+            Ok(format!("v ==[x](u)=={mark} f"))
+        );
+        for (text, trecho, refusal) in [
+            ("a `bc` d", "b", Refusal::Forbidden),
+            ("a $bc$ d", "b", Refusal::Forbidden),
+            ("```\nbc\n```\n", "bc", Refusal::Forbidden),
+            ("    bc\n", "bc", Refusal::Forbidden),
+            ("[rótulo](u)", "rótulo", Refusal::Forbidden),
+            ("[[Nota]]", "Nota", Refusal::Forbidden),
+            ("---\na: bc\n---\n", "bc", Refusal::Forbidden),
+            ("a %%bc%% d", "bc", Refusal::Forbidden),
+            ("a\nbc", "a\nbc", Refusal::Lines),
+            ("a   b", "   ", Refusal::Empty),
+            ("==ab== cd", "b== c", Refusal::Partial),
+            ("==ab==%%2026-01-01: x%%", "ab", Refusal::Already),
+            ("| a | b |\n|---|---|\n", "a | b", Refusal::Table),
+        ] {
+            assert_eq!(comment(text, trecho), Err(refusal), "{text:?} {trecho:?}");
+        }
+    }
+
+    #[test]
+    fn o_texto_digitado_fica_numa_linha_e_sem_marcas() {
+        let mut text = "um dois".to_owned();
+        add_comment(&mut text, 0..2, "", "linha\r\noutra %%%% 100%", date()).unwrap();
+        assert_eq!(text, "==um==%%2026-12-30: linha outra % 100% %% dois");
+        assert_eq!(notes(&text)[0].text, "linha outra % 100%");
+        let mut text = "um `a`".to_owned();
+        let before = text.clone();
+        assert_eq!(
+            add_comment(&mut text, 0..2, "", "crase ` solta", date()),
+            Err(Refusal::Forbidden)
+        );
+        assert_eq!(
+            add_comment(&mut text, 0..2, "", " \n ", date()),
+            Err(Refusal::NoMessage)
+        );
+        assert_eq!(text, before);
+    }
+
+    #[test]
+    fn tarefas_dentro_de_comentario_nao_contam_na_leitura() {
+        let text = "- [ ] a\n\n%%\n- [ ] escondida\n%%\n\n- [x] b\n";
+        assert_eq!(visible_tasks(text), [0, 2]);
+        assert_eq!(task_markers(text).len(), 3);
+    }
+
+    #[test]
+    fn as_tres_formas_de_link_sozinho_viram_cartao() {
+        let sheet = "https://docs.google.com/spreadsheets/d/1";
+        let card = link_line(&format!("[Orçamento **da** obra]({sheet})")).unwrap();
+        assert_eq!(card.title, "Orçamento da obra");
+        assert_eq!(card.caption, "Google Drive · planilha");
+        assert_eq!(card.url, sheet);
+        assert_eq!(link_line(sheet).unwrap().title, &sheet[8..]);
+        assert_eq!(link_line(&format!(" <{sheet}>\r")).unwrap().url, sheet);
+        assert_eq!(
+            link_line("http://exemplo.com").unwrap().title,
+            "http://exemplo.com"
+        );
+        for line in [
+            "veja https://a.com",
+            "https://a.com agora",
+            "[x](https://a.com) e",
+            "[x](https://a.com) [y](https://b.com)",
+            "![x](https://a.com/i.png)",
+            "[![x](https://a.com/i.png)](https://b.com)",
+            "[x](nota.md)",
+            "[x](mailto:a@b.com)",
+            "[[Nota]]",
+            "https://",
+            "ftp://a.com",
+            "",
+        ] {
+            assert_eq!(link_line(line), None, "{line:?}");
+        }
+    }
+
+    #[test]
+    fn o_servico_e_o_do_servidor_verdadeiro() {
+        let caption = |url: &str| link_line(url).unwrap().caption;
+        assert_eq!(caption("https://github.com/a/b"), "GitHub · repositório");
+        assert_eq!(caption("https://GIST.GitHub.com/a"), "GitHub");
+        assert_eq!(
+            caption("https://www.google.com/maps/place/x"),
+            "Google Maps · lugar"
+        );
+        assert_eq!(
+            caption("https://pt.wikipedia.org/wiki/x"),
+            "Wikipédia · artigo"
+        );
+        assert_eq!(caption("https://u:s@trello.com:443/b/x"), "Trello · quadro");
+        for url in [
+            "https://docs.google.com.golpe.com/spreadsheets",
+            "https://golpegithub.com/a/b",
+            "https://docs.google.com@golpe.com/x",
+            "https://golpe.com\\@docs.google.com/x",
+            "https://golpe.com/?u=https://github.com",
+            "https://golpe.com#github.com",
+            "https://youtu.be/dQw4w9WgXcQ",
+        ] {
+            let found = caption(url);
+            assert!(!found.contains(' '), "{url}: {found}");
+        }
+        assert_eq!(caption("https://docs.google.com@golpe.com/x"), "golpe.com");
+    }
+
+    #[test]
+    fn so_o_paragrafo_so_de_links_fora_de_lista_citacao_e_tabela() {
+        let text = "https://a.com\n[b](https://b.com)\n\ntexto\nhttps://c.com\n\n- https://d.com\n\n> https://e.com\n\n| https://f.com |\n|---|\n\n```\nhttps://g.com\n```\n\n<https://h.com>\r\n\r\n%%\n\nhttps://i.com\n\n%%\n";
+        let found = link_paragraphs(text);
+        let urls: Vec<_> = found
+            .iter()
+            .flat_map(|(_, cards)| cards.iter().map(|card| card.url.as_str()))
+            .collect();
+        assert_eq!(urls, ["https://a.com", "https://b.com", "https://h.com"]);
+        assert_eq!(
+            &text[found[0].0.clone()],
+            "https://a.com\n[b](https://b.com)"
+        );
+        assert_eq!(&text[found[1].0.clone()], "<https://h.com>");
+        assert!(!may_have_link_lines("um [x](u) e texto https://a.com"));
+    }
+
+    #[test]
+    fn colunas_pedem_um_callout_filho_direto() {
+        let (block, caret) = columns_template(2, "", "\n");
+        assert_eq!(
+            block,
+            "> [!multi-column]\n>\n> > [!note] Coluna 1\n> > \n>\n> > [!note] Coluna 2\n> > "
+        );
+        assert_eq!(
+            &block[..caret],
+            "> [!multi-column]\n>\n> > [!note] Coluna 1\n> > "
+        );
+        assert!(has_column_children(&block));
+        assert!(has_column_children("> [!Multi-Column]\r\n> > [!todo]\r\n"));
+        assert!(!has_column_children("> [!multi-column]\n> só texto\n"));
+        assert!(!has_column_children("> [!multi-column]\n> > citação\n"));
+        let text = format!("a\n\n{block}\n\n> > [!multi-column]\n> > > [!note]\n");
+        let parsed = Markdown::parse(&text);
+        assert_eq!(column_blocks(&text, &parsed.callouts).len(), 1);
+    }
+}
