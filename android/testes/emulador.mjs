@@ -691,44 +691,54 @@ const grupos = {
       foto('tarefa-na-coluna');
     });
     // A prova da abertura: quem foi chamado, com qual endereço, por qual processo, e a volta.
+    // O Google Drive da imagem atende docs.google.com e, sem conta, fecha sozinho: fora do
+    // caminho neste caso, para o navegador receber o endereço e ele poder ser lido inteiro.
     await caso('cartão e link comum: outra atividade recebe o endereço e a volta mantém a nota', async () => {
-      const uid = sh(`dumpsys package ${PACOTE} | grep -m1 userId=`).match(/userId=(\d+)/)[1];
+      const uid = sh(`pm list packages -U ${PACOTE}`).match(/uid:(\d+)/)[1];
       const inicios = () => sh(`logcat -d -s ActivityTaskManager:I | grep 'START u0' | grep 'act=android.intent.action.VIEW' || true`).split('\n').filter(Boolean);
+      sh(`echo 'chrome --disable-fre --no-first-run --no-default-browser-check' > /data/local/tmp/chrome-command-line`);
+      sh('am set-debug-app --persistent com.android.chrome');
+      sh('pm disable-user --user 0 com.google.android.apps.docs || true');
       const obs = [];
-      for (const [rotulo, seletor, url] of [
-        ['cartão', '.leitura .cartao-link', 'https://docs.google.com/spreadsheets/d/exemplo'],
-        ['link comum', '.leitura .link-web', 'https://exemplo.com/'],
-      ]) {
-        sh('am force-stop com.android.chrome');
-        await abrirBlocos();
-        const pid = sh(`pidof ${PACOTE}`).trim();
-        const antes = inicios().length;
-        await tocar(q(seletor), 6000);
-        const novos = inicios().slice(antes);
-        const meu = novos.find((l) => l.includes(`from uid ${uid} `));
-        const host = url.match(/^https:\/\/[^/]+\//)[0];
-        exigir(meu && meu.includes(`dat=${host}`), `${rotulo}: sem START pedido pelo app (uid ${uid}) para ${host}: ${JSON.stringify(novos)}`);
-        const frente = naFrente();
-        foto(`aberto-${rotulo === 'cartão' ? 'cartao' : 'link'}`);
-        exigir(!frente.includes(PACOTE), `${rotulo}: o app continuou na frente: ${frente}`);
-        const recebido = sh(`dumpsys activity activities | grep -F 'dat=https://' || true`).trim();
-        exigir(recebido.includes(`dat=${url} `) || recebido.includes(`dat=${url}}`), `${rotulo}: a atividade aberta não mostra ${url}: ${recebido.slice(0, 900)}`);
-        dizer(`${rotulo}: ${meu.trim()}`);
-        dizer(`${rotulo}: na frente ${frente}`);
-        dizer(`${rotulo}: ${recebido}`);
-        let voltas = 0;
-        while (!naFrente().includes(PACOTE) && voltas < 4) {
-          tecla(VOLTAR);
-          voltas++;
-          await dorme(2000);
+      try {
+        for (const [rotulo, seletor, url] of [
+          ['cartão', '.leitura .cartao-link', 'https://docs.google.com/spreadsheets/d/exemplo'],
+          ['link comum', '.leitura .link-web', 'https://exemplo.com'],
+        ]) {
+          sh('am force-stop com.android.chrome');
+          await abrirBlocos();
+          const pid = sh(`pidof ${PACOTE}`).trim();
+          const antes = inicios().length;
+          const alvo = new RegExp(`dat=${url.replace(/[.\/]/g, '\\$&')}/?[ }]`);
+          await tocar(q(seletor), 500);
+          const recebido = await ate(`outra atividade com ${url}`, () => sh(`dumpsys activity activities | grep -F 'dat=https://' || true`)
+            .split('\n').map((l) => l.trim()).find((l) => alvo.test(l + ' ')), 20000).catch((e) => e.message);
+          await dorme(5000);
+          const meu = inicios().slice(antes).find((l) => l.includes(`from uid ${uid} `));
+          exigir(meu && meu.includes(`dat=${url}`), `${rotulo}: sem START pedido pelo app (uid ${uid}) para ${url}: ${JSON.stringify(inicios().slice(antes))}`);
+          const frente = naFrente();
+          foto(`aberto-${rotulo === 'cartão' ? 'cartao' : 'link'}`);
+          dizer(`${rotulo}: ${meu.trim()}`);
+          dizer(`${rotulo}: na frente ${frente}`);
+          dizer(`${rotulo}: ${recebido}`);
+          exigir(alvo.test(recebido + ' '), `${rotulo}: ${recebido}`);
+          exigir(!frente.includes(PACOTE), `${rotulo}: o app continuou na frente: ${frente}`);
+          let voltas = 0;
+          while (!naFrente().includes(PACOTE) && voltas < 4) {
+            tecla(VOLTAR);
+            voltas++;
+            await dorme(2000);
+          }
+          exigir(naFrente().includes(PACOTE), `${rotulo}: ${voltas} toques em Voltar não trouxeram o app: ${naFrente()}`);
+          exigir(sh(`pidof ${PACOTE}`).trim() === pid, `${rotulo}: o app reiniciou`);
+          await ate('a mesma nota na Leitura', () => js(`!!${q('.leitura .cartao-link')}`));
+          exigir(ler('Blocos.md') === linkado, `${rotulo}: a nota mudou`);
+          exigir(!(await js(`${q('.aviso')}?.textContent ?? ''`)).includes('navegador'), `${rotulo}: a tela avisou que não abriu`);
+          foto(`de-volta-${rotulo === 'cartão' ? 'cartao' : 'link'}`);
+          obs.push(`${rotulo}: ${url} em ${frente.match(/u0 ([^ }]+)/)?.[1]}, ${voltas} Voltar`);
         }
-        exigir(naFrente().includes(PACOTE), `${rotulo}: ${voltas} toques em Voltar não trouxeram o app: ${naFrente()}`);
-        exigir(sh(`pidof ${PACOTE}`).trim() === pid, `${rotulo}: o app reiniciou`);
-        await ate('a mesma nota na Leitura', () => js(`!!${q('.leitura .cartao-link')}`));
-        exigir(ler('Blocos.md') === linkado, `${rotulo}: a nota mudou`);
-        exigir(!(await js(`${q('.aviso')}?.textContent ?? ''`)).includes('navegador'), `${rotulo}: a tela avisou que não abriu`);
-        foto(`de-volta-${rotulo === 'cartão' ? 'cartao' : 'link'}`);
-        obs.push(`${rotulo}: ${url} em ${frente.match(/u0 ([^ }]+)/)?.[1]}, ${voltas} Voltar`);
+      } finally {
+        sh('pm enable com.google.android.apps.docs || true');
       }
       return obs.join('; ');
     });
@@ -738,13 +748,13 @@ const grupos = {
       const pid = sh(`pidof ${PACOTE}`).trim();
       sh('pm disable-user --user 0 com.android.chrome');
       try {
-        await tocar(q('.leitura .cartao-link'), 4000);
+        await tocar(q('.leitura .link-web'), 4000);
         exigir(sh(`pidof ${PACOTE} || true`).trim() === pid, 'o app morreu');
         const frente = naFrente();
         if (!frente.includes(PACOTE)) return `outro app atende http sem o Chrome: ${frente}`;
         const aviso = await js(`${q('.aviso span')}?.textContent ?? ''`);
         foto('sem-navegador');
-        exigir(aviso.includes('Não consegui abrir o navegador') && aviso.includes('docs.google.com'), `aviso: ${JSON.stringify(aviso)}`);
+        exigir(aviso.includes('Não consegui abrir o navegador') && aviso.includes('exemplo.com'), `aviso: ${JSON.stringify(aviso)}`);
         return aviso;
       } finally {
         sh('pm enable com.android.chrome');
