@@ -406,6 +406,10 @@ const grupos = {
       await noite('no');
       await reiniciar();
       const obs = [await conferirTema(false, 'claro-lista')];
+      // A pasta externa ainda não existe: isso não pode contar como erro de leitura.
+      const inicial = await avisos();
+      exigir(!inicial.includes('Não consegui ler'), `aviso indevido com a externa ausente: ${inicial}`);
+      obs.push(`aviso: ${inicial}`);
       await abrirNota('Semana');
       obs.push(await conferirTema(false, 'claro-edicao'));
       await tocar(q('.topo button.alterna'), 1500);
