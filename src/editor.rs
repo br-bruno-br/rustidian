@@ -5709,6 +5709,74 @@ mod edicao_completa_tests {
         assert!(spent < std::time::Duration::from_secs(2), "{spent:?}");
     }
 
+    #[test]
+    fn sublinhar_pula_codigo_dentro_de_citacao_callout_e_lista() {
+        let all = |note: &str| {
+            let mut text = note.to_owned();
+            toggle_underline(&mut text, 0..note.chars().count()).expect("sublinha");
+            text
+        };
+        assert_eq!(
+            all("> [!note] T\n> ```\n> código\n> ```"),
+            "> [!note] <u>T</u>\n> ```\n> código\n> ```"
+        );
+        assert_eq!(
+            all("> a\n>\n>     recuado\n\nb\n\n    código\n\nc"),
+            "> <u>a</u>\n>\n>     recuado\n\n<u>b</u>\n\n    código\n\n<u>c</u>"
+        );
+        assert_eq!(
+            all("- a\n\n  > ~~~\n  > x\n  > ~~~\n\n- b\n\n          y"),
+            "- <u>a</u>\n\n  > ~~~\n  > x\n  > ~~~\n\n- <u>b</u>\n\n          y"
+        );
+        // Depois de uma cerca aberta na linha do marcador, o texto de fora continua sendo texto.
+        assert_eq!(
+            all_after("- ```js\n  x\n  ```\n\n¦fim¦"),
+            "- ```js\n  x\n  ```\n\n<u>fim</u>"
+        );
+        // Só o cursor, dentro do código de uma citação: nada.
+        let (mut text, cursor) = marked("> ```\n> co¦de\n> ```");
+        assert_eq!(toggle_underline(&mut text, cursor), None);
+    }
+
+    /// Sublinha a seleção marcada e devolve o texto.
+    fn all_after(source: &str) -> String {
+        let (mut text, selection) = marked(source);
+        toggle_underline(&mut text, selection).expect("sublinha");
+        text
+    }
+
+    #[test]
+    fn cerca_fechada_na_linha_do_marcador_nao_e_cerca_aberta() {
+        for (source, wanted) in [
+            (
+                "- ```js\n  x\n  ```\n\nfim¦",
+                "- ```js\n  x\n  ```\n\nfim\n\n---\n¦",
+            ),
+            (
+                "1. ```bash\n   x\n   ```\n\nfim¦",
+                "1. ```bash\n   x\n   ```\n\nfim\n\n---\n¦",
+            ),
+            // A cerca aberta de um item de lista acaba com o item.
+            ("- ```\n  x\n\nfim¦", "- ```\n  x\n\nfim\n\n---\n¦"),
+        ] {
+            assert_eq!(insert(source, SlashItem::Rule), wanted, "{source:?}");
+        }
+        // Na linha recuada que ainda é da cerca, o bloco sai da lista.
+        let (mut text, cursor) = marked("- ```\n  x\n  ¦");
+        insert_block(&mut text, cursor, SlashItem::Rule).expect("insere");
+        assert!(text.starts_with("- ```\n  x\n\n---"), "{text:?}");
+        // O "/" segue a mesma regra.
+        for source in [
+            "- ```js\n  x\n  ```\n\n/¦",
+            "1. ```bash\n   x\n   ```\n\n/¦",
+        ] {
+            let (text, cursor) = marked(source);
+            assert!(slash_query(&text, cursor.end).is_some(), "{source:?}");
+        }
+        let (text, cursor) = marked("- ```js\n  x\n  ```\n\n```\n/¦");
+        assert_eq!(slash_query(&text, cursor.end), None);
+    }
+
     /// Família da régua com `<u>`, separada das 14 de `mod regua` para não mudar os valores delas.
     #[test]
     fn a_analise_do_sublinhado_nao_muda() {
