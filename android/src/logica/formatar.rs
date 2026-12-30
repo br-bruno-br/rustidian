@@ -972,7 +972,8 @@ fn bloco_na_linha(texto: &str, inicio: usize, fim: usize, bloco: Bloco) -> Optio
         }
         Bloco::Colunas(colunas) => {
             // O formato de docs/bruno/PLANO-BLOCOS.md: a linha `>` vazia separa as colunas.
-            let antes = if anterior_e_citacao { nl } else { "" };
+            // Como no computador, um parágrafo acima fica separado por uma linha em branco.
+            let antes = if anterior_tem_texto { nl } else { "" };
             let mut pronto = format!("{antes}{recuo}> [!multi-column]{nl}{recuo}>{nl}");
             let mut cursor = 0;
             for i in 1..=colunas {
@@ -1772,7 +1773,15 @@ mod testes {
         );
         assert_eq!(
             faz("texto¦", n(Bloco::Colunas(2))),
-            format!("texto\n{duas}")
+            format!("texto\n\n{duas}")
+        );
+        assert_eq!(
+            faz("antes¦\n\nfim", n(Bloco::Colunas(2))),
+            format!("antes\n\n{duas}\n\nfim")
+        );
+        assert_eq!(
+            faz("texto\n¦", n(Bloco::Colunas(2))),
+            format!("texto\n\n{duas}")
         );
         assert_eq!(
             faz("> x\n¦", n(Bloco::Colunas(2))),
@@ -1780,7 +1789,7 @@ mod testes {
         );
         assert_eq!(
             faz("um¦\r\ndois", n(Bloco::Colunas(2))),
-            format!("um\r\n{}\r\n\r\ndois", duas.replace('\n', "\r\n"))
+            format!("um\r\n\r\n{}\r\n\r\ndois", duas.replace('\n', "\r\n"))
         );
         assert_eq!(faz("```\n¦\n```", n(Bloco::Colunas(2))), "nada");
         assert_eq!(faz("---\nk: v¦\n---\n", n(Bloco::Colunas(2))), "nada");
