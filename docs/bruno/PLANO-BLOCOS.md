@@ -42,23 +42,23 @@ legível no Obsidian sem plugin. Só o conceito; nada copiado de outro programa.
   - Fórmula em linha segue a regra do computador (`src/math.rs`): `$` que fecha seguido de dígito não é
     fórmula. `De R$10 %%nota%% ou R$20` esconde a nota.
   - `%%` dentro de HTML (bloco, etiqueta ou `<!-- -->`) é texto e não abre nem fecha comentário.
-  - `%%` dentro de um endereço `http(s)://` é parte do endereço, também no destino de um link.
-  - **Onde o endereço solto termina** (só para decidir o `%%`): em espaço, `<`, `>`, `"`, crase, `*`, `~~`,
-    `|` dentro de tabela, `)` ou `]` sem par, e em `==%%` quando há um `==` abrindo antes na linha. Dentro
-    dele, um `%%` só é do endereço se o caractere seguinte for letra, número ou um de `/ ? # & = _ - + %`;
-    seguido de outra coisa ou do fim da linha, abre ou fecha comentário. Tabela que os dois testam:
+  - **Endereço solto não protege `%%`** (muda a regra anterior, que adivinhava onde o endereço termina e
+    fazia sumir texto visível). `%%` num endereço escrito solto abre e fecha comentário como em qualquer
+    texto. Só é parte do endereço onde o Markdown delimita: destino `[texto](https://…)`, `<https://…>` e
+    definição `[r]: https://…`. Tabela que os dois testam:
 
     | Entrada | Leitura |
     |---|---|
-    | `https://a.com/?q=1%%2%%3` | igual, inteiro |
+    | `https://a.com%%nota%% b` | `https://a.com b` |
+    | `veja https://a.com.%%nota%% Pagar. %%outra%%` | `veja https://a.com. Pagar. ` |
     | `**https://a.com**%%nota%% Pagar até sexta. %%outra%%` | `**https://a.com** Pagar até sexta. ` |
     | `veja "https://a.com"%%nota%% fim` | `veja "https://a.com" fim` |
-    | `%%ver https://a.com%%. b` | `. b` |
+    | `%%ver https://a.com%%fim` | `fim` |
     | `https://a.com%% nota %% b` | `https://a.com b` |
-    | `==https://a.com==%%2026-12-30: x%% b` | trecho marcado com comentário, depois ` b` |
-    | `https://a.com/?t=ab==%%20 %%x%% b` | `https://a.com/?t=ab==%%20  b` |
-    | `(https://a.com)%%x%% b` | `(https://a.com) b` |
+    | `==https://a.com== e ==https://b.com==%%2026-12-30: x%% Pagar. %%y%%` | só `b.com` tem comentário; depois ` Pagar. ` |
+    | `a == b ==https://a.com==%%2026-12-30: x%% c` | comentário some, ` c` fica |
     | `[t](https://a.com/1%%2)%%x%% b` | link inteiro, depois ` b` |
+    | `<https://a.com/1%%2%%3>%%x%% b` | endereço inteiro, depois ` b` |
 
   - `%%…%%` sozinho na linha some com a linha inteira: não parte parágrafo nem tabela.
   - Comentar nunca muda a formatação em volta; se mudaria, recusa e mantém o que a pessoa digitou.
