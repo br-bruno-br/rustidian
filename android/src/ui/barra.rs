@@ -359,6 +359,11 @@ pub fn Barra(caminho: String, on_aviso: EventHandler<String>) -> Element {
                     trecho,
                     autor,
                     aviso: recusa.read().clone().unwrap_or_default(),
+                    on_digitar: move |_| {
+                        if recusa.peek().is_some() {
+                            recusa.set(None);
+                        }
+                    },
                     on_cancelar: move |_| {
                         comentando.set(None);
                         if let Some(canal) = desistir.get() {

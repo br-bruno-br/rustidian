@@ -65,6 +65,8 @@ pub fn DialogoComentario(
     /// Por que o último toque em "Comentar" não entrou (o que foi escrito continua aqui).
     #[props(default)]
     aviso: String,
+    /// O que está escrito mudou: o aviso acima já não vale.
+    on_digitar: EventHandler<()>,
     on_ok: EventHandler<(String, String)>,
     on_cancelar: EventHandler<()>,
 ) -> Element {
@@ -91,7 +93,10 @@ pub fn DialogoComentario(
                     autofocus: true,
                     autocapitalize: "sentences",
                     enterkeyhint: "done",
-                    oninput: move |e| comentario.set(e.value()),
+                    oninput: move |e| {
+                        comentario.set(e.value());
+                        on_digitar.call(());
+                    },
                     onkeydown: move |e| {
                         if e.key() == Key::Enter {
                             confirmar();
@@ -105,7 +110,10 @@ pub fn DialogoComentario(
                     aria_label: "Seu nome nos comentários",
                     value: "{autor}",
                     autocomplete: "off",
-                    oninput: move |e| nome.set(e.value()),
+                    oninput: move |e| {
+                        nome.set(e.value());
+                        on_digitar.call(());
+                    },
                 }
                 if !aviso.is_empty() {
                     p { class: "recusa-dialogo", role: "alert", "{aviso}" }

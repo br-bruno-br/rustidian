@@ -127,12 +127,30 @@
     }, 0);
   }
 
+  // O indicador diz "Salvando…" na própria tecla, sem esperar o redesenho; "Salvo" só o Rust
+  // volta a dizer. Mexe no texto que o Dioxus já criou (`nodeValue`), sem trocar o nó, para o
+  // próximo redesenho dele continuar valendo; um erro na tela não é coberto.
+  function salvando(ta) {
+    const aviso = ta.parentNode && ta.parentNode.querySelector('.estado.salvo');
+    if (!aviso || !aviso.firstChild) return;
+    aviso.firstChild.nodeValue = 'Salvando…';
+    aviso.className = 'estado salvando';
+  }
+
+  // Envia e, se foi texto novo (o Rust acabou de marcar a nota como não gravada), avisa.
+  function digitou(ta) {
+    const antes = bases.get(ta);
+    const foi = enviar(ta);
+    if (foi && bases.get(ta) !== antes) salvando(ta);
+    return foi;
+  }
+
   const eOCampo = (t) => !!(t && t.matches && t.matches('textarea.editor'));
 
   document.addEventListener('input', (e) => {
     if (!eOCampo(e.target)) return;
     // Sem entrega confirmada o evento segue para o Dioxus (vale em nota pequena).
-    if (segurando || enviar(e.target)) e.stopPropagation();
+    if (segurando || digitou(e.target)) e.stopPropagation();
   }, true);
   // Clique e `change` no campo também fariam o Dioxus serializar o texto inteiro.
   ['click', 'change'].forEach((nome) => document.addEventListener(nome, (e) => {
@@ -181,7 +199,7 @@
     segurar() { segurando++; },
     soltar(ta) {
       segurando = Math.max(0, segurando - 1);
-      if (!segurando) enviar(ta);
+      if (!segurando) digitou(ta);
     },
     tentar,
     diferenca,

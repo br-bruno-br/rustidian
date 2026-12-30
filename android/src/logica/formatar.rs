@@ -294,11 +294,17 @@ fn comeco_do_conteudo(linha: &str) -> usize {
 fn toca_endereco(linha: &str, a: usize, b: usize) -> bool {
     let minuscula = linha.to_ascii_lowercase();
     ["http://", "https://"].iter().any(|esquema| {
+        // Até onde o último endereço foi: o que começa dentro dele termina no mesmo lugar, e não
+        // se procura o fim de novo.
+        let mut visto = 0;
         minuscula.match_indices(esquema).any(|(inicio, _)| {
-            let fim = linha[inicio..]
+            if inicio < visto {
+                return false;
+            }
+            visto = linha[inicio..]
                 .find(|c: char| c.is_whitespace() || c == '<' || c == '>')
                 .map_or(linha.len(), |f| inicio + f);
-            inicio < b && a < fim
+            inicio < b && a < visto
         })
     })
 }
@@ -1883,6 +1889,30 @@ mod testes {
             comenta("de R$10 por ¦hoje¦ R$20"),
             Ok("de R$10 por ==hoje==%%2026-12-30: ver%%¦ R$20".to_string())
         );
+    }
+
+    #[test]
+    fn comentar_com_endereco_no_fim_do_texto() {
+        // O formato não muda por causa do endereço.
+        assert_eq!(
+            comenta_com("¦x¦ fim", "ver https://a.com", ""),
+            Ok("==x==%%2026-12-30: ver https://a.com%%¦ fim".to_string())
+        );
+        // Colado numa letra, o `%%` seria do endereço e o comentário não fecharia: recusa.
+        assert_eq!(
+            comenta_com("¦x¦fim", "ver https://a.com", ""),
+            Err(Recusa::Lugar)
+        );
+    }
+
+    /// Endereços colados numa linha só: o fim é procurado uma vez para todos.
+    #[test]
+    fn comentar_numa_linha_cheia_de_enderecos() {
+        let linha = "http://".repeat(100_000) + " x";
+        assert!(!toca_endereco(&linha, linha.len() - 1, linha.len()));
+        assert!(toca_endereco(&linha, 700, 701));
+        assert!(toca_endereco("a https://b.com c", 2, 3));
+        assert!(!toca_endereco("a https://b.com c", 16, 17));
     }
 
     #[test]

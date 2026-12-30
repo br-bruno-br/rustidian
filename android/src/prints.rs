@@ -178,6 +178,7 @@ fn DemoComentario() -> Element {
             DialogoComentario {
                 trecho: "duas semanas",
                 autor: "",
+                on_digitar: |_| {},
                 on_ok: |_| {},
                 on_cancelar: |_| {},
             }
@@ -193,6 +194,7 @@ fn DemoRecusa() -> Element {
                 trecho: "duas semanas",
                 autor: "Ana",
                 aviso: crate::logica::formatar::Recusa::Lugar.aviso().to_string(),
+                on_digitar: |_| {},
                 on_ok: |_| {},
                 on_cancelar: |_| {},
             }

@@ -133,9 +133,9 @@ fn dentro(zonas: &[Range<usize>], posicao: usize) -> bool {
 }
 
 /// Os endereços `http(s)://` escritos soltos no texto (os de destino de link já são literais).
-/// Vão até o espaço, `<` ou `>`; dentro de um link, até o fim dele; numa tabela, até o `|`. Um
-/// `)` sem par, o `==%%` de um trecho marcado antes na linha e um `%%` no fim (seguido só de
-/// pontuação) ficam de fora. Uma passada pelos bytes.
+/// Onde cada um termina segue o plano dos blocos, igual nos dois aplicativos: espaço, `<`, `>`,
+/// `"`, crase, `*`, `~~`, `|` numa tabela, `)` ou `]` sem par, o `==%%` de um trecho aberto por
+/// `==` antes na linha, e um `%%` que não é seguido de letra, número ou `/?#&=_-+%`. Uma passada.
 fn enderecos(texto: &str, z: &Zonas) -> Vec<Range<usize>> {
     let mut achados = Vec::new();
     if !texto.contains("://") {
@@ -143,38 +143,25 @@ fn enderecos(texto: &str, z: &Zonas) -> Vec<Range<usize>> {
     }
     let minusculo = texto.to_ascii_lowercase();
     let b = minusculo.as_bytes();
-    let mut links = z.links.clone();
-    juntar(&mut links);
     let mut tabelas = z.tabelas.clone();
     juntar(&mut tabelas);
-    let ate = |faixas: &[Range<usize>], s: usize| {
-        let i = faixas.partition_point(|f| f.end <= s);
-        faixas.get(i).filter(|f| f.start <= s).map(|f| f.end)
-    };
-    let fechar = |achados: &mut Vec<Range<usize>>, s: usize, mut fim: usize| {
-        while let Some(p) = texto[s..fim].rfind("%%") {
-            let depois = &texto[s + p + 2..fim];
-            if !depois.chars().all(|c| ".,;:!?*_~\"'”’".contains(c)) {
-                break;
-            }
-            fim = s + p;
-        }
-        achados.push(s..fim);
-    };
-    // O endereço aberto: onde começou, onde o link o limita e se está numa tabela.
-    let mut aberto: Option<(usize, usize, bool)> = None;
-    let mut parenteses = 0usize;
-    // Há um `==` antes, nesta linha?
-    let mut marcada = false;
+    // O endereço aberto: onde começou e se está numa tabela.
+    let mut aberto: Option<(usize, bool)> = None;
+    let (mut parenteses, mut colchetes) = (0usize, 0usize);
+    // Há um `==` abrindo antes, nesta linha? E até onde o último `==` foi lido.
+    let (mut marcada, mut lido) = (false, 0);
     for (i, &c) in b.iter().enumerate() {
-        if let Some((s, limite, na_tabela)) = aberto {
-            let corta = i >= limite
-                || c.is_ascii_whitespace()
-                || matches!(c, b'<' | b'>')
+        if let Some((s, na_tabela)) = aberto {
+            let resto = &b[i..];
+            let corta = c.is_ascii_whitespace()
+                || matches!(c, b'<' | b'>' | b'"' | b'`' | b'*')
                 || (c == b')' && parenteses == 0)
+                || (c == b']' && colchetes == 0)
                 || (c == b'|' && na_tabela)
+                || resto.starts_with(b"~~")
                 // `==veja https://a.com==%%…%%`: o `==` fecha o trecho, não é do endereço.
-                || (marcada && b[i..].starts_with(b"==%%"))
+                || (marcada && resto.starts_with(b"==%%"))
+                || (resto.starts_with(b"%%") && !segue_no_endereco(&texto[i + 2..]))
                 || (c >= 0x80
                     && texto.is_char_boundary(i)
                     && texto[i..].chars().next().is_some_and(char::is_whitespace));
@@ -182,29 +169,44 @@ fn enderecos(texto: &str, z: &Zonas) -> Vec<Range<usize>> {
                 match c {
                     b'(' => parenteses += 1,
                     b')' => parenteses -= 1,
+                    b'[' => colchetes += 1,
+                    b']' => colchetes -= 1,
                     _ => {}
                 }
                 continue;
             }
-            fechar(&mut achados, s, i);
+            achados.push(s..i);
             aberto = None;
         }
         if c == b'\n' {
             marcada = false;
-        } else if b[i..].starts_with(b"==") {
-            marcada = true;
+        } else if i >= lido && b[i..].starts_with(b"==") && !dentro(&z.literais, i) {
+            // Abre se o que vem depois não é espaço; o seguinte fecha.
+            marcada = !marcada
+                && texto[i + 2..]
+                    .chars()
+                    .next()
+                    .is_some_and(|c| !c.is_whitespace());
+            lido = i + 2;
         } else if (b[i..].starts_with(b"http://") || b[i..].starts_with(b"https://"))
             && !dentro(&z.literais, i)
         {
-            let limite = ate(&links, i).unwrap_or(usize::MAX);
-            aberto = Some((i, limite, ate(&tabelas, i).is_some()));
-            parenteses = 0;
+            aberto = Some((i, dentro(&tabelas, i)));
+            (parenteses, colchetes) = (0, 0);
         }
     }
-    if let Some((s, ..)) = aberto {
-        fechar(&mut achados, s, texto.len());
+    if let Some((s, _)) = aberto {
+        achados.push(s..texto.len());
     }
     achados
+}
+
+/// Depois de um `%%` dentro de um endereço: o que vem faz o `%%` ser parte dele?
+fn segue_no_endereco(depois: &str) -> bool {
+    depois
+        .chars()
+        .next()
+        .is_some_and(|c| c.is_alphanumeric() || "/?#&=_-+%".contains(c))
 }
 
 /// O primeiro `%%` a partir de `desde` fora das zonas. Um `\%%` é texto: não abre nem fecha
@@ -439,13 +441,8 @@ pub fn montar(autor: &str, data: NaiveDate, texto: &str) -> Option<String> {
     } else {
         format!("{autor} ")
     };
-    // Um `%` colado no fecho viraria o fecho, uma `\` o anularia e um endereço o levaria junto:
-    // entra um espaço.
-    let endereco = texto.rsplit(char::is_whitespace).next().is_some_and(|p| {
-        let p = p.to_ascii_lowercase();
-        p.contains("http://") || p.contains("https://")
-    });
-    let folga = if texto.ends_with(['%', '\\']) || endereco {
+    // Um `%` colado no fecho viraria o fecho e uma `\\` o anularia: entra um espaço.
+    let folga = if texto.ends_with(['%', '\\']) {
         " "
     } else {
         ""
@@ -624,10 +621,67 @@ mod testes {
         ] {
             assert_eq!(some(texto), sobra, "{texto:?}");
         }
+        // Endereço no fim do comentário: o formato é o mesmo, sem espaço antes do fecho. Colado
+        // numa letra, o `%%` passa a ser do endereço e nada some.
         let dia = NaiveDate::from_ymd_opt(2026, 12, 30).unwrap();
         let feito = montar("", dia, "ver https://a.com/x").unwrap();
-        assert_eq!(feito, "%%2026-12-30: ver https://a.com/x %%");
-        assert_eq!(some(&format!("==a=={feito}b")), "==a==b");
+        assert_eq!(feito, "%%2026-12-30: ver https://a.com/x%%");
+        assert_eq!(some(&format!("==a=={feito} b")), "==a== b");
+        let colado = format!("==a=={feito}b");
+        assert_eq!(some(&colado), colado);
+    }
+
+    /// A tabela de "Onde o endereço solto termina" do plano, que o computador também testa.
+    #[test]
+    fn onde_o_endereco_solto_termina() {
+        for (entrada, leitura) in [
+            ("https://a.com/?q=1%%2%%3", "https://a.com/?q=1%%2%%3"),
+            (
+                "**https://a.com**%%nota%% Pagar até sexta. %%outra%%",
+                "**https://a.com** Pagar até sexta. ",
+            ),
+            (
+                "veja \"https://a.com\"%%nota%% fim",
+                "veja \"https://a.com\" fim",
+            ),
+            ("%%ver https://a.com%%. b", ". b"),
+            ("https://a.com%% nota %% b", "https://a.com b"),
+            (
+                "==https://a.com==%%2026-12-30: x%% b",
+                "==https://a.com== b",
+            ),
+            (
+                "https://a.com/?t=ab==%%20 %%x%% b",
+                "https://a.com/?t=ab==%%20  b",
+            ),
+            ("(https://a.com)%%x%% b", "(https://a.com) b"),
+            (
+                "[t](https://a.com/1%%2)%%x%% b",
+                "[t](https://a.com/1%%2) b",
+            ),
+        ] {
+            assert_eq!(some(entrada), leitura, "{entrada:?}");
+        }
+        // Cada corte da regra, com um comentário colado no que vem depois.
+        for fim in ["<", ">", "\"", "`", "*", "~~", ")", "]"] {
+            let texto = format!("https://a.com{fim}%%x%%a");
+            assert_eq!(some(&texto), format!("https://a.com{fim}a"), "{texto:?}");
+        }
+        // O que tem par, um `~` só e um `|` fora de tabela são do endereço.
+        for texto in [
+            "https://a.com/(x)%%2",
+            "http://[::1]/%%2",
+            "https://a.com/~a%%2",
+            "https://a.com/a|b%%2",
+            "https://a.com/%%é",
+        ] {
+            assert_eq!(some(&format!("{texto} %%x%%.")), format!("{texto} ."));
+        }
+        // O `==` que abriu já fechou: o do endereço continua dele.
+        assert_eq!(
+            some("==a== https://a.com/?t==%%20 %%x%%."),
+            "==a== https://a.com/?t==%%20 ."
+        );
     }
 
     #[test]
