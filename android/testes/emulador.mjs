@@ -154,11 +154,21 @@ function colocar(local, destino) {
 }
 
 // ---------- app ----------
+let saidas = 0; // vezes em que o app terminou sozinho logo ao abrir
 async function abrirApp() {
-  sh(`am start -W -n ${PACOTE}/dev.dioxus.main.MainActivity`);
-  await dorme(1500);
-  await ligar();
-  await ate('a tela do app', () => js(`!!${q('.tela')}`), 60000);
+  for (let vez = 1; ; vez++) {
+    sh(`am start -W -n ${PACOTE}/dev.dioxus.main.MainActivity`);
+    await dorme(1500);
+    try {
+      await ligar();
+      await ate('a tela do app', () => js(`!!${q('.tela')}`), 60000);
+      break;
+    } catch (e) {
+      if (vez >= 3 || sh(`pidof ${PACOTE} || true`).trim()) throw e;
+      saidas++;
+      dizer('o app terminou sozinho na abertura; abrindo de novo');
+    }
+  }
   await dorme(800);
   webview = medirWebview();
 }
@@ -306,6 +316,14 @@ async function tocarTeclas(s) {
   for (const c of s) await toque(...teclas[c], 350);
 }
 
+// Anota o que o teclado faz no campo (só leitura), para explicar o Enter.
+const ouvirTeclado = () => js(`(() => { window.__ev = [];
+  if (window.__ouve) return 1; window.__ouve = true;
+  for (const n of ['keydown', 'beforeinput', 'input', 'compositionstart', 'compositionend']) document.addEventListener(n, (e) => {
+    if (e.target.matches?.('textarea.editor')) window.__ev.push([n, e.inputType || e.key || '', JSON.stringify(e.data ?? '').slice(0, 24), e.isComposing ? 'compondo' : '', e.cancelable ? 'cancelável' : ''].join(' ').trim());
+  }, true);
+  return 1; })()`);
+
 // ---------- casos ----------
 const resultados = [];
 async function caso(nome, f) {
@@ -399,17 +417,39 @@ const grupos = {
       await dorme(500);
       digitar('dois');
       await dorme(800);
+      await ouvirTeclado();
       await tocarTeclas('\n');
       await dorme(800);
       foto('lista-enter');
       const meio = await campo();
+      const eventos = await js('window.__ev.join(" | ")');
+      dizer('eventos do Enter do teclado:', eventos);
       await tocarTeclas('\n');
       await dorme(800);
       digitar('fim');
       await dorme(1500);
       const v = await campo();
       await arquivoFica(nota, v);
-      exigir(v === '- um\n- dois\nfim', `no meio ${JSON.stringify(meio)}, no fim ${JSON.stringify(v)}`);
+      exigir(v === '- um\n- dois\nfim', `no meio ${JSON.stringify(meio)}, no fim ${JSON.stringify(v)}; eventos: ${eventos}`);
+      return JSON.stringify(v);
+    });
+    await caso('lista: palavra escrita no teclado da tela e Enter com ela sublinhada', async () => {
+      await calibrar();
+      nota = await novaNota();
+      await focarCampo();
+      digitar('- ');
+      await dorme(500);
+      await tocarTeclas('casa');
+      await dorme(1000);
+      await ouvirTeclado();
+      await tocarTeclas('\n');
+      await dorme(1500);
+      foto('lista-sublinhada');
+      const v = await campo();
+      const eventos = await js('window.__ev.join(" | ")');
+      dizer('eventos do Enter do teclado:', eventos);
+      await arquivoFica(nota, v);
+      exigir(v.toLowerCase() === '- casa\n- ', `no campo ${JSON.stringify(v)}; eventos: ${eventos}`);
       return JSON.stringify(v);
     });
     await caso('+ e um bloco (Tarefa)', async () => {
@@ -456,6 +496,22 @@ const grupos = {
       }
       exigir(await js(`!${q('textarea.editor')}`), 'o Voltar seguinte não saiu da nota');
       exigir(ler(nota) === 'abc\n# x', 'o arquivo mudou ao voltar');
+    });
+    // Por último: troca a pasta do cofre. Não muda o app, só confirma por que ele usa a interna.
+    await caso('diagnóstico da pasta do cofre (só confirma a causa)', async () => {
+      const pasta = `/data/media/0/Android/data/${PACOTE}`;
+      const antes = sh(`ls -d ${pasta} 2>/dev/null || echo ausente`).trim();
+      await voltarParaLista();
+      const quantas = () => js(`document.querySelectorAll('.linha .nome').length`);
+      const notasAntes = await quantas();
+      sh(`am force-stop ${PACOTE}`);
+      // A pasta do pacote como o sistema criaria (getExternalFilesDir).
+      const dono = sh(`stat -c %u /data/data/${PACOTE}`).trim();
+      sh(`mkdir -p ${pasta}/files && chown -R ${dono}:ext_data_rw ${pasta} && chmod -R 2770 ${pasta}`);
+      await abrirApp();
+      const rodape = await js(`${q('.rodape-cofre')}?.textContent ?? 'sem rodapé'`);
+      foto('pasta-do-cofre');
+      return `pasta do pacote antes: ${antes}; criada por fora, o rodapé passou a "${rodape}" e a lista foi de ${notasAntes} para ${await quantas()} nota(s)`;
     });
   },
 
@@ -563,6 +619,30 @@ const grupos = {
     for (const [rotulo, arquivo, ext] of [['PNG pouco abaixo de 3 MB', 'a.png', 'png'], ['JPEG acima de 3 MB', 'b.jpg', 'jpg']]) {
       await caso(`imagem da galeria: ${rotulo}`, () => imagem(arquivo, ext));
     }
+    await caso('tema escuro e fonte maior com a nota aberta: o app não fecha', async () => {
+      const nota = await novaNota();
+      await focarCampo();
+      digitar('tema');
+      await arquivoFica(nota, 'tema');
+      const pid = sh(`pidof ${PACOTE}`).trim();
+      try {
+        sh('cmd uimode night yes');
+        await dorme(3000);
+        sh('settings put system font_scale 1.3');
+        await dorme(3000);
+        foto('tema-e-fonte');
+        const depois = sh(`pidof ${PACOTE} || true`).trim();
+        exigir(depois === pid, `o processo era ${pid} e passou a ${depois || 'nenhum'}`);
+        exigir((await campo()) === 'tema', 'o campo perdeu o texto');
+        await focarCampo();
+        digitar('mais');
+        await arquivoFica(nota, 'temamais');
+        return `mesmo processo (${pid}) e a escrita continuou`;
+      } finally {
+        sh('cmd uimode night no');
+        sh('settings put system font_scale 1.0');
+      }
+    });
   },
 };
 
@@ -647,7 +727,9 @@ try {
   foto('preparo');
 }
 ws?.close();
-const resumo = resultados.map((r) => r.join(' | ')).join('\n') + '\nerros de JavaScript vistos: ' + (erros.join(' || ') || 'nenhum') + '\n';
+const resumo = resultados.map((r) => r.join(' | ')).join('\n')
+  + `\nvezes em que o app terminou sozinho ao abrir: ${saidas}`
+  + '\nerros de JavaScript vistos: ' + (erros.join(' || ') || 'nenhum') + '\n';
 writeFileSync(`${SAIDA}/resultados-${grupo}.txt`, resumo);
 console.log('\n' + resumo);
 process.exit(resultados.some((r) => r[0] !== 'passou') ? 1 : 0);
