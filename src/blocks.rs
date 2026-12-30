@@ -42,6 +42,7 @@ struct Regions {
     links: Vec<(Range<usize>, Range<usize>)>,
     html: Vec<Range<usize>>,
     wiki: Vec<Range<usize>>,
+    tables: Vec<Range<usize>>,
 }
 
 fn regions(text: &str) -> Regions {
@@ -69,6 +70,7 @@ fn regions(text: &str) -> Regions {
                 found.links.push((shifted, destination));
             }
             Event::Html(_) | Event::InlineHtml(_) => found.html.push(shifted),
+            Event::Start(Tag::Table(_)) => found.tables.push(shifted),
             _ => {}
         }
     }
@@ -105,9 +107,14 @@ fn touches(ranges: &[Range<usize>], range: &Range<usize>) -> bool {
         .is_some_and(|other| other.start < range.end)
 }
 
-/// Os endereços `http(s)://` escritos no texto, cada um do esquema até onde ele acaba.
-fn web_addresses(text: &str) -> Vec<Range<usize>> {
+/// Os endereços `http(s)://` soltos no texto, cada um do esquema até onde ele acaba, para decidir
+/// o que fazer com um `%%` (PLANO-BLOCOS.md, "Onde o endereço solto termina"; o celular segue a
+/// mesma regra).
+fn web_addresses(text: &str, tables: &[Range<usize>]) -> Vec<Range<usize>> {
     let mut found: Vec<Range<usize>> = Vec::new();
+    // Se há um `==` aberto na linha até `counted`, fora dos endereços. Contado de um endereço ao
+    // seguinte: voltar ao começo da linha a cada vez custaria caro numa linha comprida.
+    let (mut counted, mut marking) = (0, false);
     for (at, _) in text.match_indices("://") {
         let before = &text.as_bytes()[..at];
         let scheme = [&b"https"[..], b"http"].into_iter().find(|scheme| {
@@ -121,12 +128,18 @@ fn web_addresses(text: &str) -> Vec<Range<usize>> {
         if found.last().is_some_and(|last| last.end > start) {
             continue;
         }
+        let mut between = &text[counted..start];
+        if let Some(line) = between.rfind('\n') {
+            between = &between[line + 1..];
+            marking = false;
+        }
+        marking ^= between.matches("==").count() % 2 == 1;
         let (mut round, mut square) = (0usize, 0usize);
         let mut end = text.len();
         for (offset, c) in text[at + 3..].char_indices() {
             let here = at + 3 + offset;
             let stop = match c {
-                '<' | '>' | '"' | '`' | '|' => true,
+                '<' | '>' | '"' | '`' | '*' => true,
                 '(' => {
                     round += 1;
                     false
@@ -135,13 +148,13 @@ fn web_addresses(text: &str) -> Vec<Range<usize>> {
                     square += 1;
                     false
                 }
-                // O parêntese ou colchete que o endereço não abriu é do Markdown em volta.
+                // O parêntese ou colchete sem par é do Markdown em volta.
                 ')' => round.checked_sub(1).map(|left| round = left).is_none(),
                 ']' => square.checked_sub(1).map(|left| square = left).is_none(),
-                '*' => text[here + 1..].starts_with('*'),
                 '~' => text[here + 1..].starts_with('~'),
+                '|' => covers(tables, here),
                 // O fim de um trecho comentado.
-                '=' => text[here..].starts_with("==%%"),
+                '=' => marking && text[here..].starts_with("==%%"),
                 c => c.is_whitespace(),
             };
             if stop {
@@ -149,9 +162,18 @@ fn web_addresses(text: &str) -> Vec<Range<usize>> {
                 break;
             }
         }
+        counted = end;
         found.push(start..end);
     }
     found
+}
+
+/// Se o `%%` que começa em `at`, dentro de um endereço, é parte dele: só quando o endereço segue.
+fn goes_on(text: &str, at: usize) -> bool {
+    text[at + 2..]
+        .chars()
+        .next()
+        .is_some_and(|next| next.is_alphanumeric() || "/?#&=_-+%".contains(next))
 }
 
 /// Os `%%…%%` da nota, na ordem, com as duas marcas. Um `%%` sem par não entra: continua texto.
@@ -162,6 +184,7 @@ pub fn comment_ranges(text: &str) -> Vec<Range<usize>> {
         return Vec::new();
     }
     let found = regions(text);
+    let addresses = web_addresses(text, &found.tables);
     let mut protected: Vec<Range<usize>> = found
         .code_blocks
         .into_iter()
@@ -180,7 +203,6 @@ pub fn comment_ranges(text: &str) -> Vec<Range<usize>> {
         }
     }
     let inside = |at: usize| covers(&merged, at);
-    let addresses = web_addresses(text);
     let body = body_start(text);
     let mut ranges = Vec::new();
     let mut open = None;
@@ -191,14 +213,9 @@ pub fn comment_ranges(text: &str) -> Vec<Range<usize>> {
             from = at + 1;
             continue;
         }
-        let next = addresses.partition_point(|address| address.end <= at);
-        if let Some(address) = addresses.get(next).filter(|address| address.start <= at) {
-            // Faz parte do endereço; só fecha um comentário aberto antes dele, e no fim dele.
-            let closes = open.is_some_and(|start| start < address.start) && at + 2 == address.end;
-            if !closes {
-                from = at + 1;
-                continue;
-            }
+        if covers(&addresses, at) && goes_on(text, at) {
+            from = at + 1;
+            continue;
         }
         match open.take() {
             None => open = Some(at),
@@ -1240,6 +1257,53 @@ mod tests {
         );
     }
 
+    /// A tabela de PLANO-BLOCOS.md, "Onde o endereço solto termina"; o celular testa a mesma.
+    #[test]
+    fn onde_o_endereco_solto_termina() {
+        for (text, seen) in [
+            ("https://a.com/?q=1%%2%%3", "https://a.com/?q=1%%2%%3"),
+            (
+                "**https://a.com**%%nota%% Pagar até sexta. %%outra%%",
+                "**https://a.com** Pagar até sexta. ",
+            ),
+            (
+                "veja \"https://a.com\"%%nota%% fim",
+                "veja \"https://a.com\" fim",
+            ),
+            ("%%ver https://a.com%%. b", ". b"),
+            ("https://a.com%% nota %% b", "https://a.com b"),
+            (
+                "==https://a.com==%%2026-12-30: x%% b",
+                "==https://a.com== b",
+            ),
+            (
+                "https://a.com/?t=ab==%%20 %%x%% b",
+                "https://a.com/?t=ab==%%20  b",
+            ),
+            ("(https://a.com)%%x%% b", "(https://a.com) b"),
+            (
+                "[t](https://a.com/1%%2)%%x%% b",
+                "[t](https://a.com/1%%2) b",
+            ),
+        ] {
+            assert_eq!(shown(text), seen, "{text:?}");
+        }
+        let commented = notes("==https://a.com==%%2026-12-30: x%% b");
+        assert_eq!(commented.len(), 1);
+        assert_eq!(commented[0].text, "x");
+        // A barra vertical só acaba o endereço dentro de uma tabela.
+        let outside = "https://a.com|%%2 x%% b";
+        assert_eq!(shown(outside), outside);
+        assert_eq!(
+            shown("https://a.com/x|%%2 %%n%% b"),
+            "https://a.com/x|%%2  b"
+        );
+        assert_eq!(
+            shown("| a |\n| - |\n| https://a.com|%%2 x%% |\n"),
+            "| a |\n| - |\n| https://a.com| |\n"
+        );
+    }
+
     #[test]
     fn comentario_sozinho_na_linha_nao_parte_paragrafo_nem_tabela() {
         for (text, seen) in [
@@ -1308,6 +1372,7 @@ mod tests {
             "%%\n%%\n".repeat(317_000),
             "==a==%%2026-01-01: x%% ".repeat(80_000),
             "%%a%%".repeat(380_000),
+            "%%https://a ".repeat(160_000),
         ] {
             let found = comment_ranges(&text);
             assert!(found.len() >= 80_000);
