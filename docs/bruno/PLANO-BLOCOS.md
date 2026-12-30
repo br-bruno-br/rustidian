@@ -43,6 +43,23 @@ legível no Obsidian sem plugin. Só o conceito; nada copiado de outro programa.
     fórmula. `De R$10 %%nota%% ou R$20` esconde a nota.
   - `%%` dentro de HTML (bloco, etiqueta ou `<!-- -->`) é texto e não abre nem fecha comentário.
   - `%%` dentro de um endereço `http(s)://` é parte do endereço, também no destino de um link.
+  - **Onde o endereço solto termina** (só para decidir o `%%`): em espaço, `<`, `>`, `"`, crase, `*`, `~~`,
+    `|` dentro de tabela, `)` ou `]` sem par, e em `==%%` quando há um `==` abrindo antes na linha. Dentro
+    dele, um `%%` só é do endereço se o caractere seguinte for letra, número ou um de `/ ? # & = _ - + %`;
+    seguido de outra coisa ou do fim da linha, abre ou fecha comentário. Tabela que os dois testam:
+
+    | Entrada | Leitura |
+    |---|---|
+    | `https://a.com/?q=1%%2%%3` | igual, inteiro |
+    | `**https://a.com**%%nota%% Pagar até sexta. %%outra%%` | `**https://a.com** Pagar até sexta. ` |
+    | `veja "https://a.com"%%nota%% fim` | `veja "https://a.com" fim` |
+    | `%%ver https://a.com%%. b` | `. b` |
+    | `https://a.com%% nota %% b` | `https://a.com b` |
+    | `==https://a.com==%%2026-12-30: x%% b` | trecho marcado com comentário, depois ` b` |
+    | `https://a.com/?t=ab==%%20 %%x%% b` | `https://a.com/?t=ab==%%20  b` |
+    | `(https://a.com)%%x%% b` | `(https://a.com) b` |
+    | `[t](https://a.com/1%%2)%%x%% b` | link inteiro, depois ` b` |
+
   - `%%…%%` sozinho na linha some com a linha inteira: não parte parágrafo nem tabela.
   - Comentar nunca muda a formatação em volta; se mudaria, recusa e mantém o que a pessoa digitou.
   - O custo cresce em linha reta com o tamanho da nota, também em entrada maldosa.
