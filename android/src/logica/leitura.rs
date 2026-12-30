@@ -257,6 +257,24 @@ pub fn alternar_tarefa(
     trocar_no_disco(cofre, caminho, base, |t| markdown::alternar_tarefa(t, byte))
 }
 
+/// O toque em "Resolver" no comentário `n` de uma página da versão `versao`. `None`: o toque veio
+/// de uma página que já não é a de `base` (o segundo de dois toques seguidos, por exemplo), e aí
+/// nada é feito nem dito: o número dele já pode ser de outro comentário.
+pub fn tocar_resolver(
+    cofre: &Cofre,
+    caminho: &str,
+    base: &str,
+    pagina: &markdown::Pagina,
+    n: usize,
+    versao: u64,
+) -> Option<Result<String, ErroTarefa>> {
+    if pagina.versao != versao || markdown::versao(base) != versao {
+        return None;
+    }
+    let comentario = pagina.comentarios.get(n)?;
+    Some(resolver_comentario(cofre, caminho, base, comentario))
+}
+
 /// "Resolver": apaga o `%%…%%` e tira o `==` do trecho, pelo mesmo caminho seguro da caixa.
 pub fn resolver_comentario(
     cofre: &Cofre,
@@ -291,9 +309,9 @@ fn trocar_no_disco(
     Ok(novo)
 }
 
-/// Abre um endereço `http(s)` no navegador do sistema, sem JNI: no Android pede ao `am start`
-/// (o utilitário do sistema) uma `VIEW` para o endereço. O endereço vai como argumento, nunca
-/// por shell. Fora do Android devolve `Unsupported` (a tela mostra o endereço).
+/// Abre um endereço `http(s)` no navegador do sistema, com uma `ACTION_VIEW` feita pelo próprio
+/// processo do app (o `am start` é recusado pelo Android: ele se declara do pacote do terminal).
+/// O erro volta para a tela mostrar o endereço. Fora do Android devolve `Unsupported`.
 pub fn abrir_no_navegador(url: &str) -> io::Result<()> {
     let Some(url) = markdown::url_web(url) else {
         return Err(io::Error::new(
@@ -304,20 +322,11 @@ pub fn abrir_no_navegador(url: &str) -> io::Result<()> {
     abrir_url_do_sistema(&url)
 }
 
+/// JNI pela `webbrowser`, com o contexto que o `tao` registra antes de o app rodar: ela anexa a
+/// thread de quem chama à JVM, e exceção do Java (sem navegador, por exemplo) volta como erro.
 #[cfg(target_os = "android")]
 fn abrir_url_do_sistema(url: &str) -> io::Result<()> {
-    use std::process::{Command, Stdio};
-    let mut filho = Command::new("am")
-        .args(["start", "-a", "android.intent.action.VIEW", "-d", url])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()?;
-    // Recolhe o processo para não deixar zumbi; não bloqueia a tela.
-    std::thread::spawn(move || {
-        let _ = filho.wait();
-    });
-    Ok(())
+    webbrowser::open(url)
 }
 
 #[cfg(not(target_os = "android"))]
@@ -610,6 +619,32 @@ mod testes {
         let p2 = markdown::renderizar(&novo, "c.md", &m);
         let marcado = alternar_tarefa(&c, "c.md", &novo, p2.tarefas[0].byte).unwrap();
         assert_eq!(marcado, novo.replace("- [ ] um", "- [x] um"));
+    }
+
+    #[test]
+    fn dois_toques_em_resolver_nao_apagam_o_comentario_seguinte() {
+        let (_t, c) = cofre();
+        let texto = "`==a==%%2026-01-01: x%%` e ==a==%%2026-01-01: x%% e ==b==%%2026-01-02: y%%\n";
+        c.salvar_nota("c.md", texto).unwrap();
+        let m = MundoDoCofre::novo(&c);
+        let velha = markdown::renderizar(texto, "c.md", &m);
+        assert_eq!(velha.comentarios.len(), 2);
+        let toque = velha.versao;
+        let novo = tocar_resolver(&c, "c.md", texto, &velha, 0, toque)
+            .unwrap()
+            .unwrap();
+        assert!(novo.ends_with(" e a e ==b==%%2026-01-02: y%%\n"), "{novo}");
+        // O segundo toque saiu da página de antes: com a tela já refeita (ou não), nada muda.
+        let refeita = markdown::renderizar(&novo, "c.md", &m);
+        for (base, pagina) in [(&novo, &refeita), (&novo, &velha)] {
+            assert!(tocar_resolver(&c, "c.md", base, pagina, 0, toque).is_none());
+        }
+        assert_eq!(c.ler_nota("c.md").unwrap(), novo);
+        // Um toque na página refeita vale.
+        let fim = tocar_resolver(&c, "c.md", &novo, &refeita, 0, refeita.versao)
+            .unwrap()
+            .unwrap();
+        assert!(fim.ends_with(" e a e b\n"), "{fim}");
     }
 
     #[test]

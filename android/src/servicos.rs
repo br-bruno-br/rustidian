@@ -8,13 +8,18 @@ use std::path::PathBuf;
 use crate::logica::agenda::Tempos;
 use crate::logica::ajustes::Arquivos;
 use crate::logica::cofre::Cofre;
-use crate::logica::local::{Local, local_do_cofre, pasta_de_estado};
+use crate::logica::local::{Local, amarrar_estado, local_do_cofre, pasta_de_estado};
 use crate::logica::sincronia::Sincronia;
+
+const AVISO_RECOMECOU: &str = "O controle da sincronização foi recomeçado, porque a pasta das notas \
+     mudou, está sem notas ou ele é de uma versão anterior do app. O próximo ciclo junta o que há \
+     aqui com o que há no servidor, sem apagar nada lá; nota apagada aqui e ainda não enviada pode \
+     voltar.";
 
 #[derive(Clone, PartialEq, Eq)]
 pub struct Servicos {
     pub cofre: Cofre,
-    /// Aviso (se o cofre caiu na pasta de reserva) para a lista mostrar.
+    /// Aviso sobre a pasta do cofre (reserva, notas nas duas, pasta trocada) para a lista mostrar.
     pub aviso: Option<String>,
     /// A sincronização deste cofre.
     pub sync: Sincronia,
@@ -43,11 +48,37 @@ impl Servicos {
                 crate::logica::cofre::explicar(&e)
             )
         })?;
-        let arquivos = Arquivos::em(estado);
-        let sync = Sincronia::nova(cofre.clone(), arquivos.clone(), Tempos::default());
+        // Antes de a sincronização existir: controle de outra pasta, ou de uma esvaziada, apagaria
+        // notas no servidor. Se não der para descartá-lo, o app abre com a sincronização impedida.
+        let arquivos = Arquivos::em(estado.clone());
+        let (sync, da_sync) = match amarrar_estado(&estado, &local.raiz) {
+            Ok(descartou) => (
+                Sincronia::nova(cofre.clone(), arquivos.clone(), Tempos::default()),
+                descartou.then(|| AVISO_RECOMECOU.to_string()),
+            ),
+            Err(e) => {
+                let motivo = format!(
+                    "Sincronização desligada nesta abertura: não consegui descartar o controle \
+                     antigo dela ({}). Suas notas continuam aqui e nada foi apagado. Feche e abra \
+                     o app para tentar de novo.",
+                    crate::logica::cofre::explicar(&e)
+                );
+                (
+                    Sincronia::impedida(
+                        cofre.clone(),
+                        arquivos.clone(),
+                        Tempos::default(),
+                        motivo.clone(),
+                    ),
+                    Some(motivo),
+                )
+            }
+        };
+        let avisos: Vec<String> = local.aviso.into_iter().chain(da_sync).collect();
+        let aviso = (!avisos.is_empty()).then(|| avisos.join(" "));
         Ok(Self {
             cofre,
-            aviso: local.aviso,
+            aviso,
             sync,
             arquivos,
         })

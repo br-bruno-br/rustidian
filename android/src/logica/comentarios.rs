@@ -2,8 +2,11 @@
 //! trecho (`==trecho==%%[Autor ]AAAA-MM-DD: texto%%`) e como resolver um deles.
 //!
 //! Regras (docs/bruno/PLANO-BLOCOS.md):
-//! - dentro de código, fórmula, propriedades, HTML e endereço de link, `%%` é texto;
+//! - dentro de código, fórmula, propriedades, HTML e endereço `http(s)`, `%%` é texto;
 //! - `%%` sem par continua sendo texto: nunca se esconde o resto da nota;
+//! - `$` que fecha seguido de dígito não é fórmula (`src/math.rs`): é preço;
+//! - linha que só tinha comentário sai inteira: não parte parágrafo nem tabela;
+//! - a nota é analisada um número fixo de vezes: o custo cresce em linha reta;
 //! - nota do Excalidraw usa `%%` na própria estrutura: nada muda nela;
 //! - resolver só apaga o que ainda está exatamente onde a tela viu.
 
@@ -16,11 +19,36 @@ use pulldown_cmark::{Event, LinkType, Options, Parser, Tag, TagEnd};
 /// Os trechos da nota que interessam a quem procura ou cria um comentário.
 #[derive(Debug, Default)]
 pub struct Zonas {
-    /// Onde `%%` é só texto: código, fórmula, propriedades, HTML e endereço de link.
+    /// Onde `%%` é só texto: código, fórmula, propriedades, HTML e endereço. Em ordem e sem
+    /// sobreposição (a procura é binária).
     pub literais: Vec<Range<usize>>,
     /// Links e imagens inteiros (não se comenta um pedaço deles).
     pub links: Vec<Range<usize>>,
     pub tabelas: Vec<Range<usize>>,
+}
+
+// Só nos testes: quantas vezes a nota foi analisada (o custo não pode crescer com o número de
+// comentários).
+#[cfg(test)]
+thread_local!(pub static ANALISES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) });
+
+fn analisar(texto: &str, opcoes: Options) -> Parser<'_> {
+    #[cfg(test)]
+    ANALISES.with(|n| n.set(n.get() + 1));
+    Parser::new_ext(texto, opcoes)
+}
+
+/// Ordena e junta as faixas que se tocam.
+fn juntar(faixas: &mut Vec<Range<usize>>) {
+    faixas.retain(|f| !f.is_empty());
+    faixas.sort_unstable_by_key(|f| f.start);
+    faixas.dedup_by(|b, a| {
+        let junta = b.start <= a.end;
+        if junta {
+            a.end = a.end.max(b.end);
+        }
+        junta
+    });
 }
 
 pub fn zonas(texto: &str) -> Zonas {
@@ -29,10 +57,9 @@ pub fn zonas(texto: &str) -> Zonas {
         | Options::ENABLE_STRIKETHROUGH
         | Options::ENABLE_TASKLISTS
         | Options::ENABLE_WIKILINKS
-        | Options::ENABLE_YAML_STYLE_METADATA_BLOCKS
-        | Options::ENABLE_MATH;
+        | Options::ENABLE_YAML_STYLE_METADATA_BLOCKS;
     let mut z = Zonas::default();
-    let leitor = Parser::new_ext(texto, opcoes).into_offset_iter();
+    let leitor = analisar(texto, opcoes).into_offset_iter();
     for (_, definicao) in leitor.reference_definitions().iter() {
         z.literais.push(definicao.span.clone());
     }
@@ -46,8 +73,6 @@ pub fn zonas(texto: &str) -> Zonas {
         }
         match evento {
             Event::Code(_)
-            | Event::InlineMath(_)
-            | Event::DisplayMath(_)
             | Event::Html(_)
             | Event::InlineHtml(_)
             | Event::Start(Tag::CodeBlock(_) | Tag::HtmlBlock | Tag::MetadataBlock(_)) => {
@@ -80,11 +105,106 @@ pub fn zonas(texto: &str) -> Zonas {
             _ => {}
         }
     }
+    // As fórmulas saem de uma segunda análise: a primeira não as vê, então o código de dentro de
+    // um `$…$` recusado (preço) continua sendo código.
+    if texto.contains('$') {
+        for (evento, faixa) in analisar(texto, opcoes | Options::ENABLE_MATH).into_offset_iter() {
+            let preco = texto
+                .as_bytes()
+                .get(faixa.end)
+                .is_some_and(u8::is_ascii_digit);
+            if matches!(evento, Event::DisplayMath(_))
+                || (matches!(evento, Event::InlineMath(_)) && !preco)
+            {
+                z.literais.push(faixa);
+            }
+        }
+    }
+    juntar(&mut z.literais);
+    let soltos = enderecos(texto, &z);
+    z.literais.extend(soltos);
+    juntar(&mut z.literais);
     z
 }
 
 fn dentro(zonas: &[Range<usize>], posicao: usize) -> bool {
-    zonas.iter().any(|z| z.contains(&posicao))
+    let i = zonas.partition_point(|z| z.end <= posicao);
+    zonas.get(i).is_some_and(|z| z.start <= posicao)
+}
+
+/// Os endereços `http(s)://` escritos soltos no texto (os de destino de link já são literais).
+/// Vão até o espaço, `<` ou `>`; dentro de um link, até o fim dele; numa tabela, até o `|`. Um
+/// `)` sem par, o `==%%` de um trecho marcado antes na linha e um `%%` no fim (seguido só de
+/// pontuação) ficam de fora. Uma passada pelos bytes.
+fn enderecos(texto: &str, z: &Zonas) -> Vec<Range<usize>> {
+    let mut achados = Vec::new();
+    if !texto.contains("://") {
+        return achados;
+    }
+    let minusculo = texto.to_ascii_lowercase();
+    let b = minusculo.as_bytes();
+    let mut links = z.links.clone();
+    juntar(&mut links);
+    let mut tabelas = z.tabelas.clone();
+    juntar(&mut tabelas);
+    let ate = |faixas: &[Range<usize>], s: usize| {
+        let i = faixas.partition_point(|f| f.end <= s);
+        faixas.get(i).filter(|f| f.start <= s).map(|f| f.end)
+    };
+    let fechar = |achados: &mut Vec<Range<usize>>, s: usize, mut fim: usize| {
+        while let Some(p) = texto[s..fim].rfind("%%") {
+            let depois = &texto[s + p + 2..fim];
+            if !depois.chars().all(|c| ".,;:!?*_~\"'”’".contains(c)) {
+                break;
+            }
+            fim = s + p;
+        }
+        achados.push(s..fim);
+    };
+    // O endereço aberto: onde começou, onde o link o limita e se está numa tabela.
+    let mut aberto: Option<(usize, usize, bool)> = None;
+    let mut parenteses = 0usize;
+    // Há um `==` antes, nesta linha?
+    let mut marcada = false;
+    for (i, &c) in b.iter().enumerate() {
+        if let Some((s, limite, na_tabela)) = aberto {
+            let corta = i >= limite
+                || c.is_ascii_whitespace()
+                || matches!(c, b'<' | b'>')
+                || (c == b')' && parenteses == 0)
+                || (c == b'|' && na_tabela)
+                // `==veja https://a.com==%%…%%`: o `==` fecha o trecho, não é do endereço.
+                || (marcada && b[i..].starts_with(b"==%%"))
+                || (c >= 0x80
+                    && texto.is_char_boundary(i)
+                    && texto[i..].chars().next().is_some_and(char::is_whitespace));
+            if !corta {
+                match c {
+                    b'(' => parenteses += 1,
+                    b')' => parenteses -= 1,
+                    _ => {}
+                }
+                continue;
+            }
+            fechar(&mut achados, s, i);
+            aberto = None;
+        }
+        if c == b'\n' {
+            marcada = false;
+        } else if b[i..].starts_with(b"==") {
+            marcada = true;
+        } else if (b[i..].starts_with(b"http://") || b[i..].starts_with(b"https://"))
+            && !dentro(&z.literais, i)
+        {
+            let limite = ate(&links, i).unwrap_or(usize::MAX);
+            aberto = Some((i, limite, ate(&tabelas, i).is_some()));
+            parenteses = 0;
+        }
+    }
+    if let Some((s, ..)) = aberto {
+        fechar(&mut achados, s, texto.len());
+    }
+    achados
 }
 
 /// O primeiro `%%` a partir de `desde` fora das zonas. Um `\%%` é texto: não abre nem fecha
@@ -94,7 +214,7 @@ fn proximo(texto: &str, desde: usize, zonas: &[Range<usize>]) -> Option<usize> {
     while let Some(p) = texto.get(i..)?.find("%%") {
         let p = i + p;
         let barras = texto[..p].bytes().rev().take_while(|c| *c == b'\\').count();
-        if !(dentro(zonas, p) || barras % 2 == 1) {
+        if !(dentro(zonas, p) || dentro(zonas, p + 1) || barras % 2 == 1) {
             return Some(p);
         }
         i = p + 1;
@@ -128,46 +248,54 @@ pub fn e_desenho(caminho: &str, texto: &str) -> bool {
     false
 }
 
-/// As faixas (com os `%%`) dos comentários da nota, em ordem.
+/// As faixas (com os `%%`) dos comentários da nota, em ordem. Uma análise da nota para todos
+/// (como no computador): o que há dentro de um comentário pode deixar um `%%` à vista, nunca
+/// esconder o que a análise marcou como texto.
 pub fn achar(texto: &str, caminho: &str) -> Vec<Range<usize>> {
     let mut achados = Vec::new();
     if !texto.contains("%%") || e_desenho(caminho, texto) {
         return achados;
     }
-    // Os comentários já achados viram `x` (mesmo tamanho, mesmas linhas): a crase ou a cerca
-    // escrita dentro de um não muda o que vem depois dele.
-    let mut mascara = texto.to_string();
-    let mut literais = zonas(&mascara).literais;
+    let literais = zonas(texto).literais;
     let mut posicao = 0;
-    while let Some(abre) = proximo(&mascara, posicao, &literais) {
-        let Some(fecha) = proximo(&mascara, abre + 2, &literais) else {
+    while let Some(abre) = proximo(texto, posicao, &literais) {
+        let Some(fecha) = proximo(texto, abre + 2, &literais) else {
             break;
         };
-        let faixa = abre..fecha + 2;
-        let refazer = mascara[faixa.clone()].contains(['`', '$', '~', '<', '\n']);
-        let coberto: String = mascara[faixa.clone()]
-            .bytes()
-            .map(|b| match b {
-                b'\n' => '\n',
-                b'\r' => '\r',
-                _ => 'x',
-            })
-            .collect();
-        mascara.replace_range(faixa.clone(), &coberto);
-        posicao = faixa.end;
-        achados.push(faixa);
-        if refazer {
-            literais = zonas(&mascara).literais;
-        }
+        posicao = fecha + 2;
+        achados.push(abre..posicao);
     }
     achados
 }
 
-/// A nota sem os comentários, com o caminho de volta para as posições do arquivo.
+/// Só recuo, marcas de citação e fim de linha.
+fn em_branco(s: &str) -> bool {
+    s.chars().all(|c| c.is_whitespace() || c == '>')
+}
+
+/// A nota sem os comentários, com o caminho de volta para as posições do arquivo. A linha que só
+/// tinha comentário sai inteira.
 pub struct Filtrado<'a> {
     pub texto: Cow<'a, str>,
     /// (posição no texto filtrado, total de bytes tirados até ali).
     saltos: Vec<(usize, usize)>,
+    lugares: Vec<usize>,
+}
+
+/// Copia os pedaços de uma linha do original para o texto filtrado.
+fn copiar(
+    original: &str,
+    pedacos: &mut Vec<Range<usize>>,
+    texto: &mut String,
+    saltos: &mut Vec<(usize, usize)>,
+) {
+    for p in pedacos.drain(..) {
+        let tirado = p.start - texto.len();
+        if saltos.last().map_or(0, |s| s.1) != tirado {
+            saltos.push((texto.len(), tirado));
+        }
+        texto.push_str(&original[p]);
+    }
 }
 
 impl<'a> Filtrado<'a> {
@@ -176,21 +304,47 @@ impl<'a> Filtrado<'a> {
             return Self {
                 texto: Cow::Borrowed(original),
                 saltos: Vec::new(),
+                lugares: Vec::new(),
             };
         }
         let mut texto = String::with_capacity(original.len());
-        let mut saltos = Vec::with_capacity(comentarios.len());
-        let (mut copiado, mut tirado) = (0, 0);
-        for c in comentarios {
-            texto.push_str(&original[copiado..c.start]);
-            tirado += c.len();
-            saltos.push((texto.len(), tirado));
+        let mut saltos = Vec::new();
+        let mut lugares = Vec::with_capacity(comentarios.len());
+        // A linha do resultado que está sendo montada: os pedaços dela no original, quantos
+        // bytes são, se só há branco e se um comentário saiu dela.
+        let mut linha: Vec<Range<usize>> = Vec::new();
+        let (mut bytes, mut vazia, mut tocada) = (0, true, false);
+        let mut copiado = 0;
+        let fim = original.len();
+        for c in comentarios.iter().cloned().chain(std::iter::once(fim..fim)) {
+            let mut inicio = copiado;
+            for parte in original[copiado..c.start].split_inclusive('\n') {
+                linha.push(inicio..inicio + parte.len());
+                inicio += parte.len();
+                bytes += parte.len();
+                vazia &= em_branco(parte);
+                if parte.ends_with('\n') {
+                    if tocada && vazia {
+                        linha.clear();
+                    } else {
+                        copiar(original, &mut linha, &mut texto, &mut saltos);
+                    }
+                    (bytes, vazia, tocada) = (0, true, false);
+                }
+            }
+            if !c.is_empty() {
+                lugares.push(texto.len() + bytes);
+                tocada = true;
+            }
             copiado = c.end;
         }
-        texto.push_str(&original[copiado..]);
+        if !(tocada && vazia) {
+            copiar(original, &mut linha, &mut texto, &mut saltos);
+        }
         Self {
             texto: Cow::Owned(texto),
             saltos,
+            lugares,
         }
     }
 
@@ -200,9 +354,10 @@ impl<'a> Filtrado<'a> {
         p + if i == 0 { 0 } else { self.saltos[i - 1].1 }
     }
 
-    /// Onde, no texto filtrado, ficava o comentário de número `i` (o mesmo de `comentarios`).
+    /// Onde, no texto filtrado, ficava o comentário de número `i` (o mesmo de `comentarios`). De
+    /// um comentário cuja linha saiu o número não serve para nada (não está preso a trecho).
     pub fn lugar(&self, i: usize) -> usize {
-        self.saltos[i].0
+        self.lugares[i]
     }
 }
 
@@ -284,8 +439,13 @@ pub fn montar(autor: &str, data: NaiveDate, texto: &str) -> Option<String> {
     } else {
         format!("{autor} ")
     };
-    // Um `%` colado no fecho viraria o fecho, e uma `\` o anularia: entra um espaço.
-    let folga = if texto.ends_with(['%', '\\']) {
+    // Um `%` colado no fecho viraria o fecho, uma `\` o anularia e um endereço o levaria junto:
+    // entra um espaço.
+    let endereco = texto.rsplit(char::is_whitespace).next().is_some_and(|p| {
+        let p = p.to_ascii_lowercase();
+        p.contains("http://") || p.contains("https://")
+    });
+    let folga = if texto.ends_with(['%', '\\']) || endereco {
         " "
     } else {
         ""
@@ -341,11 +501,11 @@ mod testes {
     fn some_na_linha_e_em_varias_linhas() {
         assert_eq!(some("a %%b%% c"), "a  c");
         assert_eq!(some("%%x%%"), "");
-        assert_eq!(some("a\n%%\nb\n\nc\n%%\nd"), "a\n\nd");
+        assert_eq!(some("a\n%%\nb\n\nc\n%%\nd"), "a\nd");
         assert_eq!(some("ação 🦀 %%café 🎉%% fim"), "ação 🦀  fim");
         assert_eq!(some("a %%b\r\nc%% d\r\n"), "a  d\r\n");
         assert_eq!(some("%%a%%%%b%% z"), " z");
-        assert_eq!(some("> a\n> %%\n> escondido\n> %%\n> b"), "> a\n> \n> b");
+        assert_eq!(some("> a\n> %%\n> escondido\n> %%\n> b"), "> a\n> b");
     }
 
     #[test]
@@ -390,7 +550,103 @@ mod testes {
         // Crase solta no comentário que fecha com outra depois: na dúvida, nada some.
         let duvida = "a %%crase ` solta%% b `c` d";
         assert_eq!(some(duvida), duvida);
-        assert_eq!(some("%%\n```\ncódigo\n```\n%%\nfim"), "\nfim");
+        assert_eq!(some("%%\n```\ncódigo\n```\n%%\nfim"), "fim");
+    }
+
+    #[test]
+    fn linha_so_de_comentario_sai_inteira() {
+        assert_eq!(some("a\n%%x%%\nb"), "a\nb");
+        assert_eq!(some("a\r\n  %%x%% %%y%%  \r\nb"), "a\r\nb");
+        assert_eq!(
+            some("| a |\n|---|\n%%x%%\n| 1 |\n"),
+            "| a |\n|---|\n| 1 |\n"
+        );
+        assert_eq!(some("> a\n> %%x%%\n> b"), "> a\n> b");
+        assert_eq!(some("a\n%%x%%"), "a\n");
+        assert_eq!(some("a\n\n\nb %%x%%\n"), "a\n\n\nb \n");
+        // Marcador de lista não é linha vazia; sem comentário, a linha em branco fica.
+        assert_eq!(some("- %%x%%\nfim"), "- \nfim");
+        let texto = "%%a%%\n%%b%%\num ==dois== %%c%%\n> %%d%%\ntrês";
+        let c = achar(texto, "n.md");
+        let f = Filtrado::novo(texto, &c);
+        assert_eq!(f.texto, "um ==dois== \ntrês");
+        for palavra in ["um", "dois", "três"] {
+            let p = f.texto.find(palavra).unwrap();
+            assert_eq!(&texto[f.original(p)..][..palavra.len()], palavra);
+        }
+    }
+
+    #[test]
+    fn preco_com_cifrao_nao_e_formula() {
+        assert_eq!(
+            some("==R$10==%%2026-12-30: era R$12%% hoje"),
+            "==R$10== hoje"
+        );
+        assert_eq!(some("De R$10 %%nota%% ou R$20"), "De R$10  ou R$20");
+        assert_eq!(some("de R$10 por %%x%% R$20"), "de R$10 por  R$20");
+        // Fórmula de verdade continua protegendo, e o código dentro de um preço também.
+        assert_eq!(some("$a %%b%% c$ x"), "$a %%b%% c$ x");
+        assert_eq!(some("R$10 `%%y%%` R$20"), "R$10 `%%y%%` R$20");
+    }
+
+    #[test]
+    fn por_cento_dentro_de_endereco_e_de_html_e_texto() {
+        for texto in [
+            "https://a.com/?q=1%%2%%3",
+            "veja HTTP://a.com/%%x%%y aqui",
+            "[t](https://a.com/?q=1%%2%%3)",
+            "a <!-- %%x%% --> b",
+            "<span title=\"%%\">a</span> e <b data=\"%%\">",
+            "<!--\n%%\nx\n%%\n-->\n",
+        ] {
+            assert_eq!(some(texto), texto, "{texto:?}");
+        }
+        // Comentário que encosta num endereço sem ser dele.
+        for (texto, sobra) in [
+            ("%%ver https://a.com%% fim", " fim"),
+            ("%%https://a.com%% fim", " fim"),
+            ("a %%ver https://a.com%%. b", "a . b"),
+            ("https://a.com%% nota %%", "https://a.com"),
+            (
+                "[https://a.com](https://a.com)%%x%% fim",
+                "[https://a.com](https://a.com) fim",
+            ),
+            ("(veja https://a.com)%%x%% fim", "(veja https://a.com) fim"),
+            (
+                "| https://a.com|%%x%% |\n|---|---|\n",
+                "| https://a.com| |\n|---|---|\n",
+            ),
+            ("==https://a.com==%%2026-12-30: x%%", "==https://a.com=="),
+            (
+                "https://a.com/?t=ab==%%20 %%x%%",
+                "https://a.com/?t=ab==%%20 ",
+            ),
+        ] {
+            assert_eq!(some(texto), sobra, "{texto:?}");
+        }
+        let dia = NaiveDate::from_ymd_opt(2026, 12, 30).unwrap();
+        let feito = montar("", dia, "ver https://a.com/x").unwrap();
+        assert_eq!(feito, "%%2026-12-30: ver https://a.com/x %%");
+        assert_eq!(some(&format!("==a=={feito}b")), "==a==b");
+    }
+
+    #[test]
+    fn a_nota_e_analisada_um_numero_fixo_de_vezes() {
+        let analises = |texto: &str| {
+            let antes = ANALISES.with(|n| n.get());
+            let achados = achar(texto, "n.md").len();
+            (achados, ANALISES.with(|n| n.get()) - antes)
+        };
+        let maldoso = "%%\n%%\n".repeat(1_900_000 / 6);
+        assert_eq!(analises(&maldoso), (maldoso.len() / 6, 1));
+        let legitimo = "a %%x `y`\n~z~ <b>\n%% b\n\n".repeat(500);
+        assert_eq!(analises(&legitimo), (500, 1));
+        assert_eq!(analises(&format!("{legitimo}R$ 1")), (500, 2));
+        // Uma corrida enorme de endereços colados é olhada uma vez só.
+        let colados = format!("==a {}%%x%%", "http://==%%".repeat(20_000));
+        assert_eq!(analises(&colados).1, 1);
+        let juntos = "http://".repeat(100_000) + " %%x%%";
+        assert_eq!(analises(&juntos), (1, 1));
     }
 
     #[test]

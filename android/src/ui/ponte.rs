@@ -83,9 +83,10 @@ const aoTocar = (e) => {
   const ancora = alvo.closest('a');
   if (achado || ancora) e.preventDefault();
   if (!achado) return;
-  const { t, r, a, c } = achado.dataset;
+  const { t, r, a, c, v } = achado.dataset;
   if (t !== undefined) dioxus.send('t' + t);
-  else if (r !== undefined) dioxus.send('r' + r);
+  // Com a versão da página: um toque de página já trocada não vale.
+  else if (r !== undefined) dioxus.send('r' + r + '.' + v);
   else if (a !== undefined) dioxus.send('a' + a);
   else alternarComentario(c);
 };
@@ -104,11 +105,11 @@ pub const DESLIGAR_LEITURA: &str = "if (window.__leituraOff) window.__leituraOff
 pub enum Toque {
     Alvo(usize),
     Tarefa(usize),
-    /// "Resolver" no cartão de um comentário.
-    Resolver(usize),
+    /// "Resolver" no cartão de um comentário: o número dele e a versão da página tocada.
+    Resolver(usize, u64),
 }
 
-/// Lê a mensagem do `SCRIPT_LEITURA` (`a3`, `t0`, `r1`). Qualquer outra coisa é ignorada.
+/// Lê a mensagem do `SCRIPT_LEITURA` (`a3`, `t0`, `r1.9`). Qualquer outra coisa é ignorada.
 pub fn interpretar_toque(mensagem: &str) -> Option<Toque> {
     let numero = |resto: &str| {
         (!resto.is_empty() && resto.bytes().all(|b| b.is_ascii_digit()))
@@ -118,7 +119,14 @@ pub fn interpretar_toque(mensagem: &str) -> Option<Toque> {
     match mensagem.split_at_checked(1)? {
         ("a", n) => numero(n).map(Toque::Alvo),
         ("t", n) => numero(n).map(Toque::Tarefa),
-        ("r", n) => numero(n).map(Toque::Resolver),
+        ("r", resto) => {
+            let (n, versao) = resto.split_once('.')?;
+            let versao = versao
+                .bytes()
+                .all(|b| b.is_ascii_digit())
+                .then(|| versao.parse::<u64>().ok());
+            Some(Toque::Resolver(numero(n)?, versao.flatten()?))
+        }
         _ => None,
     }
 }
@@ -180,7 +188,13 @@ mod testes {
         assert_eq!(interpretar_toque("a0"), Some(Toque::Alvo(0)));
         assert_eq!(interpretar_toque("a12"), Some(Toque::Alvo(12)));
         assert_eq!(interpretar_toque("t3"), Some(Toque::Tarefa(3)));
-        assert_eq!(interpretar_toque("r2"), Some(Toque::Resolver(2)));
+        assert_eq!(
+            interpretar_toque("r2.18446744073709551615"),
+            Some(Toque::Resolver(2, u64::MAX))
+        );
+        for sem_versao in ["r2", "r2.", "r.5", "r2.x", "r2.-1", "r2.+1"] {
+            assert_eq!(interpretar_toque(sem_versao), None, "{sem_versao:?}");
+        }
         for ruim in [
             "",
             "a",

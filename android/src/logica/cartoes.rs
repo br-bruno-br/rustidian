@@ -117,6 +117,16 @@ pub fn servidor_e_caminho(url: &str) -> (String, String) {
     )
 }
 
+/// Um servidor comprido demais mostra o **fim**, que é o que diz de quem é o site.
+pub fn encurtar_servidor(servidor: &str) -> String {
+    let n = servidor.chars().count();
+    if n <= 60 {
+        return servidor.to_string();
+    }
+    let fim: String = servidor.chars().skip(n - 59).collect();
+    format!("…{fim}")
+}
+
 /// O servidor é `dominio` ou um subdomínio de verdade dele.
 fn e_de(servidor: &str, dominio: &str) -> bool {
     servidor
@@ -283,7 +293,7 @@ fn cartao(url: String, titulo: Option<String>) -> Cartao {
                 .find(|c| c.is_alphanumeric())
                 .and_then(|c| c.to_uppercase().next())
                 .unwrap_or('#');
-            (servidor.chars().take(60).collect(), letra, "cor-cinza")
+            (encurtar_servidor(&servidor), letra, "cor-cinza")
         }
     };
     Cartao {
@@ -384,6 +394,16 @@ mod testes {
         ] {
             assert_eq!(um(url).sub, sub, "{url}");
         }
+    }
+
+    #[test]
+    fn servidor_comprido_mostra_o_fim() {
+        let longo = format!("https://docs.google.com.{}.golpe.com/x", "a".repeat(100));
+        let sub = um(&longo).sub;
+        assert!(sub.starts_with('…') && sub.ends_with(".golpe.com"), "{sub}");
+        assert_eq!(sub.chars().count(), 60);
+        let justo = "é".repeat(60);
+        assert_eq!(encurtar_servidor(&justo), justo);
     }
 
     #[test]

@@ -408,7 +408,7 @@ pub fn comentar(
             }
         };
         let depois = markdown::estrutura(&t, caminho);
-        if depois.blocos == antes.blocos
+        if depois.forma == antes.forma
             && depois.marcas.len() == antes.marcas.len() + marcas_novas
             && depois.comentarios.len() == antes.comentarios.len() + 1
             && depois
@@ -972,7 +972,8 @@ fn bloco_na_linha(texto: &str, inicio: usize, fim: usize, bloco: Bloco) -> Optio
         }
         Bloco::Colunas(colunas) => {
             // O formato de docs/bruno/PLANO-BLOCOS.md: a linha `>` vazia separa as colunas.
-            let antes = if anterior_e_citacao { nl } else { "" };
+            // Como no computador, um parágrafo acima fica separado por uma linha em branco.
+            let antes = if anterior_tem_texto { nl } else { "" };
             let mut pronto = format!("{antes}{recuo}> [!multi-column]{nl}{recuo}>{nl}");
             let mut cursor = 0;
             for i in 1..=colunas {
@@ -1772,7 +1773,15 @@ mod testes {
         );
         assert_eq!(
             faz("texto¦", n(Bloco::Colunas(2))),
-            format!("texto\n{duas}")
+            format!("texto\n\n{duas}")
+        );
+        assert_eq!(
+            faz("antes¦\n\nfim", n(Bloco::Colunas(2))),
+            format!("antes\n\n{duas}\n\nfim")
+        );
+        assert_eq!(
+            faz("texto\n¦", n(Bloco::Colunas(2))),
+            format!("texto\n\n{duas}")
         );
         assert_eq!(
             faz("> x\n¦", n(Bloco::Colunas(2))),
@@ -1780,7 +1789,7 @@ mod testes {
         );
         assert_eq!(
             faz("um¦\r\ndois", n(Bloco::Colunas(2))),
-            format!("um\r\n{}\r\n\r\ndois", duas.replace('\n', "\r\n"))
+            format!("um\r\n\r\n{}\r\n\r\ndois", duas.replace('\n', "\r\n"))
         );
         assert_eq!(faz("```\n¦\n```", n(Bloco::Colunas(2))), "nada");
         assert_eq!(faz("---\nk: v¦\n---\n", n(Bloco::Colunas(2))), "nada");
@@ -1846,6 +1855,34 @@ mod testes {
         );
         let tabela = comenta_com("| ¦a¦ |\n|---|\n", "x|y", "").unwrap();
         assert!(tabela.contains("%%2026-12-30: x/y%%"), "{tabela}");
+    }
+
+    #[test]
+    fn comentar_nunca_muda_a_formatacao_em_volta() {
+        for marcado in [
+            "**¦Im¦**portante",
+            "*¦ab¦*cd",
+            "~~¦ab¦~~cd",
+            "um **¦dois¦**três",
+        ] {
+            assert_eq!(comenta(marcado), Err(Recusa::Lugar), "{marcado:?}");
+        }
+        const C: &str = "%%2026-12-30: ver%%";
+        assert_eq!(comenta("**¦Im¦**"), Ok(format!("**==Im=={C}¦**")));
+        assert_eq!(comenta("¦**Im**¦"), Ok(format!("==**Im**=={C}¦")));
+        assert_eq!(comenta("**a ¦b¦ c**"), Ok(format!("**a ==b=={C}¦ c**")));
+    }
+
+    #[test]
+    fn comentar_ao_lado_de_precos() {
+        assert_eq!(
+            comenta_com("de ¦R$10¦", "era R$12", ""),
+            Ok("de ==R$10==%%2026-12-30: era R$12%%¦".to_string())
+        );
+        assert_eq!(
+            comenta("de R$10 por ¦hoje¦ R$20"),
+            Ok("de R$10 por ==hoje==%%2026-12-30: ver%%¦ R$20".to_string())
+        );
     }
 
     #[test]

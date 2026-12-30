@@ -62,6 +62,9 @@ pub fn DialogoTexto(
 pub fn DialogoComentario(
     trecho: String,
     autor: String,
+    /// Por que o último toque em "Comentar" não entrou (o que foi escrito continua aqui).
+    #[props(default)]
+    aviso: String,
     on_ok: EventHandler<(String, String)>,
     on_cancelar: EventHandler<()>,
 ) -> Element {
@@ -103,6 +106,9 @@ pub fn DialogoComentario(
                     value: "{autor}",
                     autocomplete: "off",
                     oninput: move |e| nome.set(e.value()),
+                }
+                if !aviso.is_empty() {
+                    p { class: "recusa-dialogo", role: "alert", "{aviso}" }
                 }
                 div { class: "botoes",
                     button { class: "botao", onclick: move |_| on_cancelar.call(()), "Cancelar" }

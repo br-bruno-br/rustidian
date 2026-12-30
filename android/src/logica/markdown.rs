@@ -70,6 +70,17 @@ pub struct Pagina {
     pub tarefas: Vec<Tarefa>,
     /// Os comentários presos a um trecho, em ordem (os `data-c` e `data-r`).
     pub comentarios: Vec<Ancorado>,
+    /// A marca do texto de que a página saiu (vai no `data-v` de cada "Resolver").
+    pub versao: u64,
+}
+
+/// A marca de um texto: um "Resolver" tocado numa página velha não vale no texto novo, em que o
+/// mesmo número já é de outro comentário.
+pub fn versao(texto: &str) -> u64 {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut h = DefaultHasher::new();
+    texto.hash(&mut h);
+    h.finish()
 }
 
 /// Escapa texto para HTML (também serve dentro de atributo entre aspas).
@@ -141,7 +152,7 @@ fn host_de(url: &str) -> String {
         .next()
         .unwrap_or(sem_esquema);
     let host = autoridade.rsplit('@').next().unwrap_or(autoridade);
-    host.chars().take(60).collect()
+    cartoes::encurtar_servidor(host)
 }
 
 fn valor_hex(b: u8) -> Option<u8> {
@@ -983,6 +994,7 @@ impl<'a> Renderizador<'a> {
             alvos: self.alvos,
             tarefas: self.tarefas,
             comentarios: Vec::new(),
+            versao: 0,
         }
     }
 }
@@ -1113,14 +1125,14 @@ fn prender(
 }
 
 /// O cartão (escondido) de um comentário.
-fn cartao_do_comentario(n: usize, meta: &Meta, ano: i32) -> String {
+fn cartao_do_comentario(n: usize, meta: &Meta, ano: i32, versao: u64) -> String {
     let data = comentarios::data_curta(meta.data, ano);
     let quem = match &meta.autor {
         Some(a) => format!("{a} · {data}"),
         None => data,
     };
     format!(
-        "<div class=\"cartao-comentario\" data-k=\"{n}\" hidden=\"\"><span class=\"com-autor\">{}</span><span class=\"com-texto\">{}</span><span class=\"com-resolver\" role=\"button\" tabindex=\"0\" data-r=\"{n}\">Resolver</span></div>\n",
+        "<div class=\"cartao-comentario\" data-k=\"{n}\" hidden=\"\"><span class=\"com-autor\">{}</span><span class=\"com-texto\">{}</span><span class=\"com-resolver\" role=\"button\" tabindex=\"0\" data-r=\"{n}\" data-v=\"{versao}\">Resolver</span></div>\n",
         escapar(&quem),
         escapar(meta.texto.trim())
     )
@@ -1142,19 +1154,27 @@ pub fn renderizar_no_ano(original: &str, de: &str, mundo: &dyn Mundo, ano: i32) 
     r.marcas = achar_marcas(texto, &eventos);
     r.molduras = molduras(texto, &eventos);
     let presos = prender(original, &faixas, &filtrado, &r.marcas);
+    let versao = versao(original);
     for (n, p) in presos.iter().enumerate() {
         r.comentado_abre.insert(p.abre, n);
         r.comentado_fecha.insert(p.fecha, n);
         r.cartoes_comentario
-            .push(cartao_do_comentario(n, &p.meta, ano));
+            .push(cartao_do_comentario(n, &p.meta, ano, versao));
     }
+    // Em ordem, para saber por busca binária se um parágrafo tem um trecho comentado.
+    let mut comentados: Vec<usize> = presos.iter().map(|p| p.abre).collect();
+    comentados.sort_unstable();
+    let tem_comentado = |faixa: &Range<usize>| {
+        let i = comentados.partition_point(|&a| a < faixa.start);
+        comentados.get(i).is_some_and(|&a| a < faixa.end)
+    };
     // Quantos blocos estão abertos: só o parágrafo no nível da nota vira cartão de link.
     let mut nivel = 0usize;
     let mut eventos = eventos.into_iter();
     while let Some((evento, faixa)) = eventos.next() {
         if nivel == 0
             && matches!(evento, Event::Start(Tag::Paragraph))
-            && !presos.iter().any(|p| faixa.contains(&p.abre))
+            && !tem_comentado(&faixa)
             && let Some(lista) = cartoes::do_paragrafo(&texto[faixa.clone()])
         {
             r.soltar_comentarios();
@@ -1181,14 +1201,16 @@ pub fn renderizar_no_ano(original: &str, de: &str, mundo: &dyn Mundo, ano: i32) 
         t.byte = filtrado.original(t.byte);
     }
     pagina.comentarios = presos.into_iter().map(|p| p.ancorado).collect();
+    pagina.versao = versao;
     pagina
 }
 
 /// O que a barra precisa saber para comentar sem estragar a nota (posições no arquivo).
 #[derive(Debug, Default)]
 pub struct Estrutura {
-    /// Os blocos, na ordem (um comentário não pode mudá-los).
-    pub blocos: Vec<String>,
+    /// Os blocos, o negrito, o itálico, o riscado, os links e o texto corrido (sem os `==`), na
+    /// ordem: um comentário não pode mudar nada disso.
+    pub forma: Vec<String>,
     /// (`==` que abre, `==` que fecha) de cada marca-texto.
     pub marcas: Vec<(usize, usize)>,
     pub comentarios: Vec<Ancorado>,
@@ -1201,22 +1223,26 @@ pub fn estrutura(original: &str, de: &str) -> Estrutura {
     let eventos: Vec<_> = Parser::new_ext(texto, OPCOES).into_offset_iter().collect();
     let marcas = achar_marcas(texto, &eventos);
     let presos = prender(original, &faixas, &filtrado, &marcas);
-    let blocos = eventos
-        .iter()
-        .filter_map(|(e, _)| match e {
-            Event::Start(
-                Tag::Emphasis
-                | Tag::Strong
-                | Tag::Strikethrough
-                | Tag::Link { .. }
-                | Tag::Image { .. },
-            ) => None,
-            Event::Start(t) => Some(format!("{t:?}")),
-            Event::Rule => Some("regua".to_string()),
-            Event::TaskListMarker(_) => Some("caixa".to_string()),
-            _ => None,
-        })
-        .collect();
+    // O texto chega em pedaços que mudam com os `==`: junta-se antes de comparar.
+    let mut forma = Vec::new();
+    let mut corrido = String::new();
+    let soltar = |corrido: &mut String, forma: &mut Vec<String>| {
+        let texto = corrido.replace("==", "");
+        corrido.clear();
+        if !texto.is_empty() {
+            forma.push(texto);
+        }
+    };
+    for (evento, _) in &eventos {
+        match evento {
+            Event::Text(t) => corrido.push_str(t),
+            outro => {
+                soltar(&mut corrido, &mut forma);
+                forma.push(format!("{outro:?}"));
+            }
+        }
+    }
+    soltar(&mut corrido, &mut forma);
     let mut pares: Vec<_> = marcas
         .iter()
         .filter(|(_, (abre, _))| *abre)
@@ -1224,7 +1250,7 @@ pub fn estrutura(original: &str, de: &str) -> Estrutura {
         .collect();
     pares.sort_unstable();
     Estrutura {
-        blocos,
+        forma,
         marcas: pares,
         comentarios: presos.into_iter().map(|p| p.ancorado).collect(),
     }
@@ -1347,6 +1373,7 @@ mod testes {
             "data-c",
             "data-k",
             "data-r",
+            "data-v",
         ];
         let mut resto = html;
         while let Some(i) = resto.find('<') {
@@ -2086,7 +2113,10 @@ mod testes {
         );
         assert!(p.html.contains("data-k=\"0\" hidden=\"\""), "{}", p.html);
         assert!(
-            p.html.contains("data-r=\"1\">Resolver</span>"),
+            p.html.contains(&format!(
+                "data-r=\"1\" data-v=\"{}\">Resolver</span>",
+                versao(nota)
+            )),
             "{}",
             p.html
         );
