@@ -491,7 +491,8 @@ const SECOES: [&str; 9] = [
     "## Passo 1",
     "## Passo: 1",
     "## Ver [apelido](http://x.y)",
-    "## A <span style=\"color:red\">B</span>",
+    // Cor por número: a Leitura não lê nome de cor e, com HTML que não lê, não salta.
+    "## A <span style=\"color:#ff0000\">B</span>",
     "## Ver [[Alpha|outro]]",
     "## ==marca==",
     "## Último",
@@ -612,10 +613,15 @@ fn imagem_nao_entra_depois_de_trocar_ou_fechar_a_aba() {
             let active = session.app().active;
             session.app_mut().close_tab(active);
         } else {
-            let other = session.path("Home.md");
-            session.app_mut().open_note_at(&other, true);
+            session
+                .app_mut()
+                .open_note_at(std::path::Path::new("Home.md"), true);
         }
         session.settle();
+        if !fechar {
+            let app = session.app();
+            assert!(app.tabs[app.active].document.path.ends_with("Home.md"));
+        }
         session.app_mut().finish_image_pick(Ok(Some(foto.clone())));
         session.settle();
         assert!(
