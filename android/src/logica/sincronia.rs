@@ -305,6 +305,8 @@ struct Interno {
     gravacoes_vistas: AtomicU64,
     /// O app está na tela: fora dela o ciclo periódico para.
     visivel: Arc<AtomicBool>,
+    /// Motivo que impede ligar a sincronização nesta abertura do app.
+    impedida: Option<String>,
 }
 
 /// A ponta que a tela usa. Barata de clonar; igual a outra se for a mesma sincronização.
@@ -332,6 +334,16 @@ impl Sincronia {
     /// A sincronização de um cofre. Não toca a rede: só lê a configuração salva (conectado =
     /// espera a frase) e passa a usar o portão e o nome do aparelho dela.
     pub fn nova(cofre: Cofre, arquivos: Arquivos, tempos: Tempos) -> Self {
+        Self::montar(cofre, arquivos, tempos, None)
+    }
+
+    /// Uma sincronização que não liga: `entrar` e `conectar` devolvem `motivo` sem tocar no
+    /// servidor nem no controle, e sem eles não existe ciclo.
+    pub fn impedida(cofre: Cofre, arquivos: Arquivos, tempos: Tempos, motivo: String) -> Self {
+        Self::montar(cofre, arquivos, tempos, Some(motivo))
+    }
+
+    fn montar(cofre: Cofre, arquivos: Arquivos, tempos: Tempos, impedida: Option<String>) -> Self {
         let (fase, erro) = match arquivos.carregar() {
             Ok(a) => {
                 if !a.aparelho.trim().is_empty() {
@@ -349,7 +361,7 @@ impl Sincronia {
             Err(e) => (Fase::SemConfig, Some(e)),
         };
         let placar = Placar::novo(fase);
-        placar.trava().erro = erro;
+        placar.trava().erro = impedida.clone().or(erro);
         let vistas = cofre.portao().0.gravacoes();
         Self(Arc::new(Interno {
             cofre,
@@ -359,6 +371,7 @@ impl Sincronia {
             robo: Mutex::new(None),
             gravacoes_vistas: AtomicU64::new(vistas),
             visivel: Arc::new(AtomicBool::new(true)),
+            impedida,
         }))
     }
 
@@ -433,6 +446,11 @@ impl Sincronia {
     }
 
     fn abrir_sessao(&self, entrada: Entrada, nova: bool) -> Result<Resultado, ErroConexao> {
+        // Único caminho até `ligar`, e portanto até um ciclo.
+        if let Some(motivo) = &self.0.impedida {
+            self.0.placar.atualizar(|s| s.erro = Some(motivo.clone()));
+            return Err(ErroConexao::Local(motivo.clone()));
+        }
         let antes = self.0.placar.trava().fase;
         // Quando a tentativa falha, volta para onde estava (a frase errada não "desconecta").
         let rodando = self

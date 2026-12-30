@@ -38,6 +38,15 @@ legível no Obsidian sem plugin. Só o conceito; nada copiado de outro programa.
   conferir que o texto naquela posição ainda é o mesmo; se mudou, não fazer nada.
 - Notas do Excalidraw usam `%%` na própria estrutura: não mudar nada nelas.
 
+- **Regras fechadas na revisão (30/12), iguais nos dois aplicativos:**
+  - Fórmula em linha segue a regra do computador (`src/math.rs`): `$` que fecha seguido de dígito não é
+    fórmula. `De R$10 %%nota%% ou R$20` esconde a nota.
+  - `%%` dentro de HTML (bloco, etiqueta ou `<!-- -->`) é texto e não abre nem fecha comentário.
+  - `%%` dentro de um endereço `http(s)://` é parte do endereço, também no destino de um link.
+  - `%%…%%` sozinho na linha some com a linha inteira: não parte parágrafo nem tabela.
+  - Comentar nunca muda a formatação em volta; se mudaria, recusa e mantém o que a pessoa digitou.
+  - O custo cresce em linha reta com o tamanho da nota, também em entrada maldosa.
+
 ### Cartões de link
 - Linha de parágrafo no nível da nota (fora de lista, citação e tabela) que tem **só** um link `http`/`https`:
   `https://…`, `<https://…>` ou `[texto](https://…)`. Várias linhas seguidas assim: um cartão cada.
