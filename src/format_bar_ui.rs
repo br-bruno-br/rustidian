@@ -41,6 +41,8 @@ pub enum Action {
     Cut,
     SearchSelection,
     History,
+    Comment,
+    ResolveComment,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -78,6 +80,8 @@ struct Cache {
     key: (u64, u64, usize, Range<usize>),
     kind: BlockKind,
     wrapped: [bool; 8],
+    /// A seleção está num trecho comentado.
+    at_comment: bool,
 }
 
 /// Os pares de marcas, na ordem de `Cache::wrapped`.
@@ -152,11 +156,15 @@ impl FormatBar {
             for (flag, (opening, closing)) in wrapped.iter_mut().zip(PAIRS) {
                 *flag = is_wrapped(input.text, selection.clone(), opening, closing);
             }
-            self.cache = Some(Cache {
-                key,
-                kind: block_kind_at(input.text, selection.start),
-                wrapped,
-            });
+            self.cache =
+                Some(Cache {
+                    key,
+                    kind: block_kind_at(input.text, selection.start),
+                    wrapped,
+                    at_comment: input.text.char_indices().nth(selection.start).is_some_and(
+                        |(at, _)| rustidian::blocks::note_at(input.text, at).is_some(),
+                    ),
+                });
         }
         let cache = self.cache.as_ref().expect("guardado acima");
         (cache.kind, cache.wrapped)
@@ -221,6 +229,7 @@ impl FormatBar {
             self.popup = None;
         }
         let (kind, wrapped) = self.state(&input, &selection);
+        let at_comment = self.cache.as_ref().is_some_and(|cache| cache.at_comment);
         let size = self.size.unwrap_or(vec2(570.0, HEIGHT));
         let position = place(&visible, area, size);
 
@@ -280,7 +289,7 @@ impl FormatBar {
         if let Some(popup) = self.popup
             && let Some(&(_, anchor)) = anchors.iter().find(|(owner, _)| *owner == popup)
         {
-            if let Some(chosen) = self.popup_area(ctx, popup, anchor, kind) {
+            if let Some(chosen) = self.popup_area(ctx, popup, anchor, kind, at_comment) {
                 action = Some(chosen);
             }
         } else {
@@ -527,6 +536,28 @@ impl FormatBar {
         if highlight.clicked() {
             *action = Some(Action::Wrap("==", "=="));
         }
+        let comment = control(
+            ui,
+            "comment",
+            t("Comment"),
+            false,
+            BUTTON,
+            |ui, rect, color| {
+                // Um balão de fala.
+                let body = Rect::from_center_size(rect.center() - vec2(0.0, 1.5), vec2(15.0, 11.0));
+                let stroke = Stroke::new(1.3, color);
+                ui.painter()
+                    .rect_stroke(body, 3, stroke, StrokeKind::Middle);
+                let tail = pos2(body.left() + 4.0, body.bottom());
+                ui.painter().line(
+                    vec![tail, tail + vec2(0.0, 4.0), tail + vec2(4.5, 0.0)],
+                    stroke,
+                );
+            },
+        );
+        if comment.clicked() {
+            *action = Some(Action::Comment);
+        }
         divider(ui);
 
         let paint_color = control(
@@ -589,11 +620,12 @@ impl FormatBar {
         popup: Popup,
         anchor: Rect,
         current: BlockKind,
+        at_comment: bool,
     ) -> Option<Action> {
         let rows = match popup {
             Popup::TurnInto => BLOCKS.len(),
             Popup::Color => NativeColor::ALL.len(),
-            Popup::More => 4,
+            Popup::More => 4 + usize::from(at_comment),
         };
         let estimate = rows as f32 * BUTTON + 24.0;
         let screen = ctx.content_rect();
@@ -654,6 +686,19 @@ impl FormatBar {
                             }
                         }
                         Popup::More => {
+                            if at_comment
+                                && row(
+                                    ui,
+                                    "more:resolve-comment".into(),
+                                    t("Resolve comment"),
+                                    "",
+                                    false,
+                                    None,
+                                )
+                                .clicked()
+                            {
+                                chosen = Some(Action::ResolveComment);
+                            }
                             if row(ui, "more:copy".into(), t("Copy"), "Ctrl+C", false, None)
                                 .clicked()
                             {

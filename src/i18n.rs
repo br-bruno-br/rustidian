@@ -124,6 +124,9 @@ pub fn t(english: &str) -> &str {
         "Resolve comment" => "Resolver comentário",
         "Open" => "Abrir",
         "Your name in comments" => "Seu nome nos comentários",
+        "Goes with the comments you write. Empty: no name." => {
+            "Vai junto dos comentários que você escrever. Vazio: sem nome."
+        }
         "This note has no headings, so there is no table of contents to insert." => {
             "Esta nota não tem títulos, então não há sumário para inserir."
         }

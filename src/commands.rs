@@ -150,9 +150,13 @@ pub const INSERT_MERMAID: &str = "Insert: Mermaid diagram";
 pub const INSERT_IMAGE: &str = "Insert: Image";
 pub const INSERT_EMBED: &str = "Insert: Embedded note";
 pub const INSERT_CONTENTS: &str = "Insert: Table of contents";
+pub const INSERT_COLUMNS_2: &str = "Insert: 2 columns";
+pub const INSERT_COLUMNS_3: &str = "Insert: 3 columns";
+pub const COMMENT: &str = "Comment";
+pub const RESOLVE_COMMENT: &str = "Resolve comment";
 
 /// Os comandos de edição e o que cada um faz.
-pub const EDIT_COMMANDS: [(&str, EditTool); 27] = [
+pub const EDIT_COMMANDS: [(&str, EditTool); 31] = [
     (FORMAT_BOLD, EditTool::Wrap("**", "**")),
     (FORMAT_ITALIC, EditTool::Wrap("*", "*")),
     (FORMAT_UNDERLINE, EditTool::Underline),
@@ -180,6 +184,10 @@ pub const EDIT_COMMANDS: [(&str, EditTool); 27] = [
     (INSERT_IMAGE, EditTool::Insert(SlashItem::Image)),
     (INSERT_EMBED, EditTool::Insert(SlashItem::NoteEmbed)),
     (INSERT_CONTENTS, EditTool::Insert(SlashItem::Contents)),
+    (INSERT_COLUMNS_2, EditTool::Insert(SlashItem::Columns(2))),
+    (INSERT_COLUMNS_3, EditTool::Insert(SlashItem::Columns(3))),
+    (COMMENT, EditTool::Comment),
+    (RESOLVE_COMMENT, EditTool::ResolveComment),
 ];
 
 /// A ação do comando de edição `name`; `None` se não é um deles.
@@ -537,6 +545,26 @@ pub const ALL: &[Command] = &[
     },
     Command {
         name: TURN_CODE,
+        shortcut: "",
+        scope: Scope::Editor,
+    },
+    Command {
+        name: INSERT_COLUMNS_2,
+        shortcut: "",
+        scope: Scope::Editor,
+    },
+    Command {
+        name: INSERT_COLUMNS_3,
+        shortcut: "",
+        scope: Scope::Editor,
+    },
+    Command {
+        name: COMMENT,
+        shortcut: "",
+        scope: Scope::Editor,
+    },
+    Command {
+        name: RESOLVE_COMMENT,
         shortcut: "",
         scope: Scope::Editor,
     },
@@ -1028,6 +1056,10 @@ pub fn label(name: &str) -> &str {
         INSERT_IMAGE => "Inserir: Imagem",
         INSERT_EMBED => "Inserir: Nota incorporada",
         INSERT_CONTENTS => "Inserir: Sumário",
+        INSERT_COLUMNS_2 => "Inserir: 2 colunas",
+        INSERT_COLUMNS_3 => "Inserir: 3 colunas",
+        COMMENT => "Comentar",
+        RESOLVE_COMMENT => "Resolver comentário",
         PREVIOUS_HEADING | NEXT_HEADING => crate::i18n::t(name),
         other => other,
     }

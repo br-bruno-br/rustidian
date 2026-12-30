@@ -6201,6 +6201,9 @@ impl NotesApp {
         }
         crate::editor_ui::find_bar(ui, &mut self.find, tab, id);
         let mut follow = None;
+        self.editor
+            .comment_author
+            .clone_from(&self.editor_preferences.comment_author);
         let anchor = self.pending_anchor.take();
         let mut add_property = false;
         let mut renamed_title = None;

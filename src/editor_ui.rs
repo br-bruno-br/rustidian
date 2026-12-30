@@ -219,6 +219,11 @@ fn link_candidates(
 
 #[derive(Default)]
 pub struct Editor {
+    /// O nome que vai nos comentários novos (o ajuste "Seu nome nos comentários").
+    pub comment_author: String,
+    comment_prompt: Option<CommentPrompt>,
+    /// Onde foi o clique direito que abriu o menu da nota: aba e caractere.
+    menu_at: Option<(u64, usize)>,
     pub jump: Option<usize>,
     pub reveal: Option<(u64, Range<usize>)>,
     pub focus: bool,
@@ -613,6 +618,15 @@ enum Edit {
     Wrap(&'static str, &'static str),
     Heading(usize),
     Table(TableEdit),
+    /// Comentar o trecho `bytes`.
+    Comment {
+        bytes: Range<usize>,
+        message: String,
+    },
+    /// Resolver o comentário que está no byte `at`.
+    ResolveComment {
+        at: usize,
+    },
     /// A barra de formatação: o tipo de bloco das linhas tocadas pela seleção.
     Block(rustidian::editor::BlockKind),
     /// A barra de formatação: `[seleção]()` com o cursor entre os parênteses.
@@ -628,6 +642,23 @@ enum Edit {
         target: ImageTarget,
         link: String,
     },
+}
+
+/// A janelinha do "Comentar": o trecho pedido e o que já foi digitado.
+struct CommentPrompt {
+    tab: u64,
+    path: std::path::PathBuf,
+    source: String,
+    bytes: Range<usize>,
+    message: String,
+    focus: bool,
+}
+
+/// O byte do caractere `character` (o fim do texto se passar dele).
+fn byte_of(text: &str, character: usize) -> usize {
+    text.char_indices()
+        .nth(character)
+        .map_or(text.len(), |(at, _)| at)
 }
 
 /// O editor quer uma imagem: o app escolhe o arquivo e devolve o link por `place_image`. Guarda a
@@ -677,10 +708,12 @@ const TURN_MENU: [(&str, BlockKind); 10] = [
 ];
 
 /// O submenu "Inserir": os blocos do menu "/" que não são transformar uma linha.
-const INSERT_MENU: [SlashItem; 9] = [
+const INSERT_MENU: [SlashItem; 11] = [
     SlashItem::Table,
     SlashItem::Rule,
     SlashItem::Callout,
+    SlashItem::Columns(2),
+    SlashItem::Columns(3),
     SlashItem::CodeBlock,
     SlashItem::Equation,
     SlashItem::Mermaid,
@@ -1942,6 +1975,8 @@ impl Editor {
                 }
             }
             Action::History => self.history_request = Some(rustidian::commands::PASSAGE_HISTORY),
+            Action::Comment => self.run_tool(tab, EditTool::Comment),
+            Action::ResolveComment => self.run_tool(tab, EditTool::ResolveComment),
         }
     }
 
@@ -1961,7 +1996,110 @@ impl Editor {
                 self.request_image(tab, ImageTarget::Cursor(selection));
             }
             EditTool::Insert(item) => self.edit(tab, Edit::InsertBlock(item)),
+            EditTool::Comment => self.start_comment(tab),
+            EditTool::ResolveComment => {
+                let character = self
+                    .selection
+                    .filter(|(id, _)| *id == tab.id())
+                    .map_or(0, |(_, range)| range.primary.index.0);
+                let at = byte_of(&tab.document.text, character);
+                self.edit(tab, Edit::ResolveComment { at });
+            }
         }
+    }
+
+    /// Abre a janelinha do comentário para o trecho selecionado, ou diz por que ali não dá.
+    fn start_comment(&mut self, tab: &Tab) {
+        use rustidian::blocks::{Refusal, comment_target};
+        let text = &tab.document.text;
+        let bytes = self
+            .selection
+            .filter(|(id, _)| *id == tab.id())
+            .map_or(0..0, |(_, range)| {
+                let range = range.as_sorted_char_range();
+                byte_of(text, range.start.0)..byte_of(text, range.end.0)
+            });
+        let refusal = if rustidian::excalidraw::e_desenho(&tab.document.path, text) {
+            Some(Refusal::Forbidden)
+        } else {
+            comment_target(text, bytes.clone()).err()
+        };
+        if let Some(refusal) = refusal {
+            self.error = Some(refusal.message().into());
+            return;
+        }
+        self.comment_prompt = Some(CommentPrompt {
+            tab: tab.id(),
+            path: tab.document.path.clone(),
+            source: text.clone(),
+            bytes,
+            message: String::new(),
+            focus: true,
+        });
+    }
+
+    fn show_comment_prompt(&mut self, ui: &egui::Ui, tab: &Tab) {
+        let Some(prompt) = self
+            .comment_prompt
+            .as_mut()
+            .filter(|prompt| prompt.tab == tab.id() && !ui.is_sizing_pass())
+        else {
+            return;
+        };
+        let t = rustidian::i18n::t;
+        let (mut submit, mut cancel) = (false, false);
+        let modal = egui::Modal::new(egui::Id::unique("comment-prompt")).show(ui.ctx(), |ui| {
+            ui.set_width(360.0);
+            ui.strong(t("Comment"));
+            let quoted = prompt.source.get(prompt.bytes.clone()).unwrap_or("").trim();
+            ui.add(egui::Label::new(RichText::new(quoted).weak()).truncate());
+            ui.add_space(crate::theme::space::S);
+            let field = ui.add(
+                TextEdit::singleline(&mut prompt.message)
+                    .desired_width(f32::INFINITY)
+                    .hint_text("Escreva o comentário"),
+            );
+            crate::ui_probe::record(ui.ctx(), "comment-prompt:field", field.rect);
+            if std::mem::take(&mut prompt.focus) {
+                field.request_focus();
+            }
+            submit |= field.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter));
+            ui.add_space(crate::theme::space::S);
+            ui.horizontal(|ui| {
+                let confirm = ui.button(t("Comment"));
+                crate::ui_probe::record(ui.ctx(), "comment-prompt:confirm", confirm.rect);
+                submit |= confirm.clicked();
+                cancel |= ui.button(t("Cancel")).clicked();
+            });
+        });
+        cancel |= modal.should_close();
+        if cancel {
+            self.comment_prompt = None;
+            self.focus = true;
+        } else if submit && !prompt.message.trim().is_empty() {
+            let Some(prompt) = self.comment_prompt.take() else {
+                return;
+            };
+            self.focus = true;
+            if prompt.path != tab.document.path || prompt.source != tab.document.text {
+                self.error = Some("Esta nota mudou: selecione o trecho de novo.".into());
+                return;
+            }
+            let characters = |byte: usize| CCursor::new(prompt.source[..byte].chars().count());
+            let selection =
+                CCursorRange::two(characters(prompt.bytes.start), characters(prompt.bytes.end));
+            self.edit(
+                tab,
+                Edit::Comment {
+                    bytes: prompt.bytes.clone(),
+                    message: prompt.message.clone(),
+                },
+            );
+            if let Some(pending) = self.pending_edit.as_mut() {
+                pending.selection = Some(selection);
+            }
+        }
+        ui.ctx().request_repaint();
     }
 
     fn request_image(&mut self, tab: &Tab, target: ImageTarget) {
@@ -2366,6 +2504,31 @@ impl Editor {
         // Num arquivo de código, "Formatar" e "Inserir" não aparecem: não é Markdown.
         let mut done =
             !tab.document.is_plain_text() && self.note_menu_tools(ui, tab, selected.is_some());
+        if !tab.document.is_plain_text() {
+            if item(ui, "Comment", "", selected.is_some()) {
+                self.run_tool(tab, EditTool::Comment);
+                done = true;
+            }
+            // O comentário do clique direito (ou, pelo teclado, o do cursor).
+            let character = self
+                .menu_at
+                .filter(|(owner, _)| *owner == tab.id())
+                .map_or_else(
+                    || {
+                        self.selection
+                            .filter(|(owner, _)| *owner == tab.id())
+                            .map_or(0, |(_, range)| range.primary.index.0)
+                    },
+                    |(_, character)| character,
+                );
+            let at = byte_of(&tab.document.text, character);
+            if rustidian::blocks::note_at(&tab.document.text, at).is_some()
+                && item(ui, "Resolve comment", "", true)
+            {
+                self.edit(tab, Edit::ResolveComment { at });
+                done = true;
+            }
+        }
         for (label, shortcut, opening, closing) in FORMATS {
             if item(ui, label, shortcut, true) {
                 self.edit(tab, Edit::Wrap(opening, closing));
@@ -2610,6 +2773,7 @@ impl Editor {
             local.store(ui.ctx(), id);
         }
         cp.at(1375);
+        self.show_comment_prompt(ui, tab);
         if self.pending_edit.as_ref().is_some_and(|edit| {
             edit.tab != tab.id()
                 || edit.path != tab.document.path
@@ -3206,6 +3370,40 @@ impl Editor {
                                 characters
                             }
                         }
+                    } else if let Some(Edit::Comment { bytes, message }) = operation {
+                        let text = &mut tab.document.text;
+                        match rustidian::blocks::add_comment(
+                            text,
+                            bytes.clone(),
+                            &self.comment_author,
+                            message,
+                            chrono::Local::now().date_naive(),
+                        ) {
+                            Ok(trecho) => {
+                                let start = text[..trecho.start].chars().count();
+                                start..start + text[trecho].chars().count()
+                            }
+                            Err(refusal) => {
+                                self.error = Some(refusal.message().into());
+                                refused = true;
+                                characters
+                            }
+                        }
+                    } else if let Some(Edit::ResolveComment { at }) = operation {
+                        let text = &mut tab.document.text;
+                        match rustidian::blocks::note_at(text, *at)
+                            .filter(|note| rustidian::blocks::resolve(text, note))
+                        {
+                            Some(note) => {
+                                let start = text[..note.highlight.start].chars().count();
+                                start..start
+                            }
+                            None => {
+                                self.error = Some("Não há comentário aqui.".into());
+                                refused = true;
+                                characters
+                            }
+                        }
                     } else if let Some(Edit::ExternalLink) = operation {
                         rustidian::editor::external_link(&mut tab.document.text, characters)
                     } else if let Some(Edit::ClearFormatting) = operation {
@@ -3743,6 +3941,12 @@ impl Editor {
         });
         if let Some(pos) = right_click {
             self.spell_target = self.spell_target_at(tab, &output, pos);
+            let character = output
+                .galley
+                .cursor_from_pos(pos - output.galley_pos)
+                .index
+                .0;
+            self.menu_at = Some((tab.id(), character));
         }
         // Numa palavra errada o menu abre embaixo da linha dela (ou em cima, se embaixo não couber)
         // e nunca sobre a palavra; em qualquer outro lugar abre no ponteiro, como sempre.

@@ -36,6 +36,9 @@ pub(crate) struct EditorPreferences {
     /// U27B G1: a nota que fica na frente quando o cofre abre; sem ela, volta a última sessão.
     #[serde(default)]
     pub startup_note: Option<String>,
+    /// O nome que vai nos comentários. Vazio por padrão, e nunca tirado do sistema.
+    #[serde(default)]
+    pub comment_author: String,
     /// Editar os desenhos do Excalidraw na própria aba (ligado por padrão).
     #[serde(default = "ligado")]
     pub excalidraw_edit: bool,
@@ -67,6 +70,7 @@ impl Default for EditorPreferences {
             quick_capture_shortcut: rustidian::quick_capture::DEFAULT_SHORTCUT.into(),
             quick_capture_destination: Default::default(),
             startup_note: None,
+            comment_author: String::new(),
             excalidraw_edit: true,
             excalidraw_minimap: false,
             excalidraw_panel_collapsed: None,
@@ -296,6 +300,20 @@ impl NotesApp {
                             .speed(5.0),
                     );
                     crate::ui_probe::record(ui.ctx(), "settings-word-goal", response.rect);
+                    response.changed()
+                },
+            );
+            ui.separator();
+            changed |= row(
+                ui,
+                rustidian::i18n::t("Your name in comments"),
+                rustidian::i18n::t("Goes with the comments you write. Empty: no name."),
+                |ui| {
+                    let response = ui.add(
+                        egui::TextEdit::singleline(&mut self.editor_preferences.comment_author)
+                            .desired_width(160.0),
+                    );
+                    crate::ui_probe::record(ui.ctx(), "settings-comment-author", response.rect);
                     response.changed()
                 },
             );
