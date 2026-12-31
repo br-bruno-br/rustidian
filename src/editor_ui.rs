@@ -984,6 +984,8 @@ struct LiveImage {
     size: egui::Vec2,
     math: Option<usize>,
     note: Option<crate::note_embed_ui::Embed>,
+    /// O diagrama e a posição dele entre os da nota, que não muda quando outro está em edição.
+    diagram: Option<(usize, crate::diagram_view::Diagram)>,
 }
 
 // Keep the original allocation alive so its pointer identifies the font
@@ -1273,6 +1275,7 @@ fn embedded_images(
                 size: egui::vec2(width, height),
                 math: None,
                 note: None,
+                diagram: None,
             })
         })
         .collect()
@@ -1323,13 +1326,17 @@ fn live_images(
                     ),
                     target: image.target.clone(),
                 }),
+                diagram: None,
             });
         }
     }
-    for block in &parsed.code_blocks {
-        if !block.language.eq_ignore_ascii_case("mermaid")
-            || active_line
-                .is_some_and(|line| line.start < block.range.end && line.end >= block.range.start)
+    let diagrams = parsed
+        .code_blocks
+        .iter()
+        .filter(|block| block.language.eq_ignore_ascii_case("mermaid"));
+    for (ordinal, block) in diagrams.enumerate() {
+        if active_line
+            .is_some_and(|line| line.start < block.range.end && line.end >= block.range.start)
         {
             continue;
         }
@@ -1337,14 +1344,16 @@ fn live_images(
             continue;
         };
         let body = &text[(block.opening.end + 1).min(closing.start)..closing.start];
-        if let Ok(Some((uri, size))) = crate::diagrams::image(ui, body) {
+        if let Ok(Some(diagram)) = crate::diagrams::image(ui, body) {
+            let width = (ui.available_width() - 4.0).max(1.0);
             images.push(LiveImage {
                 range: block.opening.clone(),
                 block: Some(block.range.clone()),
-                uri,
-                size,
+                uri: diagram.uri.clone(),
+                size: crate::diagram_view::frame_size(&diagram, width),
                 math: None,
                 note: None,
+                diagram: Some((ordinal, diagram)),
             });
         }
     }
@@ -1406,6 +1415,7 @@ fn live_images(
                 size: formula.size * scale,
                 math: Some(ordinal),
                 note: None,
+                diagram: None,
             });
         }
     }
@@ -4559,7 +4569,9 @@ impl Editor {
             let widget = egui::Image::new(&image.uri)
                 .fit_to_exact_size(image.size)
                 .sense(egui::Sense::click());
-            let response = if let Some(math) = image.math {
+            let response = if let Some((ordinal, diagram)) = &image.diagram {
+                crate::diagram_view::show(ui, rect, id.with(("live-diagram", ordinal)), diagram)
+            } else if let Some(math) = image.math {
                 // Revealing one source removes its image. Keep the remaining
                 // formulas' interaction identities stable across that change.
                 ui.push_id((id, "live-math", math), |ui| ui.put(rect, widget))
@@ -6715,6 +6727,7 @@ mod tests {
             size: egui::vec2(80.0, 40.0),
             math: Some(0),
             note: None,
+            diagram: None,
         };
         let ctx = egui::Context::default();
         crate::theme::install_fonts(&ctx);
@@ -7410,6 +7423,7 @@ mod optimisation_tests {
             size: egui::Vec2::ZERO,
             math: None,
             note: None,
+            diagram: None,
         }
     }
 

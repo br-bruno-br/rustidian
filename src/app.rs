@@ -3188,6 +3188,15 @@ impl NotesApp {
         }
     }
 
+    fn quit_shortcut(&mut self, ctx: &egui::Context) {
+        if let Some(question) = crate::window::quit_question(ctx, || self.dirty()) {
+            self.pending = Some(match question {
+                crate::window::QuitQuestion::Quit => Pending::ConfirmQuit,
+                crate::window::QuitQuestion::UnsavedChanges => Pending::Quit,
+            });
+        }
+    }
+
     fn shortcuts(&mut self, ctx: &egui::Context) {
         if self.pending.is_some() || self.conflict_visible() {
             return;
@@ -3204,6 +3213,11 @@ impl NotesApp {
             || self.replace.active()
             || self.capture.is_open()
         {
+            return;
+        }
+        if crate::diagram_view::is_full(ctx) {
+            // Sair do app continua valendo; o resto agiria na nota escondida atrás do diagrama.
+            self.quit_shortcut(ctx);
             return;
         }
         // Atalhos configuráveis (item 21): a captura da página de Atalhos e os personalizados,
@@ -3286,12 +3300,7 @@ impl NotesApp {
                 self.step_tab(false);
             }
         }
-        if let Some(question) = crate::window::quit_question(ctx, || self.dirty()) {
-            self.pending = Some(match question {
-                crate::window::QuitQuestion::Quit => Pending::ConfirmQuit,
-                crate::window::QuitQuestion::UnsavedChanges => Pending::Quit,
-            });
-        }
+        self.quit_shortcut(ctx);
         // Com um diálogo aberto, abrir ou fechar abas faria o que ele confirmar cair em outra nota.
         if self.dialog.is_none() {
             if ctx.input_mut(|i| {
@@ -5340,6 +5349,7 @@ impl NotesApp {
     fn interaction_blocked(&self) -> bool {
         self.conflict_visible()
             || self.dialog.is_some()
+            || crate::diagram_view::is_full(&self.ctx)
             || self.open_picker.active()
             || self.image_request.is_some()
             || self.pending.is_some()
@@ -10520,6 +10530,7 @@ impl NotesApp {
         // O que já usava o Esc antes deste quadro (diálogo, menu, busca...) fica com ele; o modo
         // foco só sai com um Esc que ninguém usou.
         let escape_busy = self.dialog.is_some()
+            || crate::diagram_view::is_full(&ctx)
             || self.conflict_visible()
             || self.pending.is_some()
             || self.loading_root.is_some()
@@ -10534,6 +10545,9 @@ impl NotesApp {
             || self.replace.active()
             || self.find.open
             || egui::Popup::is_any_open(&ctx);
+        if !self.conflict_visible() && self.pending.is_none() {
+            crate::diagram_view::escape(&ctx);
+        }
         self.editor.typewriter = self.focus_mode;
         self.sync_panes();
         self.background(&ctx);
@@ -10876,6 +10890,7 @@ impl NotesApp {
             ));
         }
         self.show_page_preview(&ctx);
+        crate::diagram_view::show_full(&ctx);
         self.capture_frame(&ctx);
         self.dialogs(&ctx);
         self.pair_note_dialog(&ctx);

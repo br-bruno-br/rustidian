@@ -457,11 +457,17 @@ fn badge(uri: &str) -> bool {
         .any(|extension| path.ends_with(extension))
 }
 
+/// A diagram drawn by the app (`diagrams.rs`): big, and redrawn as the reader zooms.
+fn diagram(uri: &str) -> bool {
+    uri.starts_with("bytes://mermaid/")
+}
+
 /// A named SVG file or web address. The app's own embedded icons (`bytes://`) stay with egui's
 /// loader: they are small, hold no text and must be ready in the first frame.
 fn svg_named(uri: &str) -> bool {
-    (uri.starts_with("file://") || uri.starts_with("http://") || uri.starts_with("https://"))
-        && path_of(uri).ends_with(".svg")
+    diagram(uri)
+        || (uri.starts_with("file://") || uri.starts_with("http://") || uri.starts_with("https://"))
+            && path_of(uri).ends_with(".svg")
 }
 
 /// Sizes round up to 256 px steps, so a window being resized does not redraw the diagram at
@@ -527,10 +533,16 @@ impl ImageLoader for WebSvgLoader {
                 if !named && !is_svg(mime.as_deref(), &bytes) {
                     return Err(LoadError::NotSupported);
                 }
-                self.cache
-                    .lock()
-                    .unwrap()
-                    .insert(key.clone(), State::Drawing);
+                let mut entries = self.cache.lock().unwrap();
+                if diagram(uri) {
+                    // Each zoom step is a new size of up to 64 MiB; the texture on screen is
+                    // already uploaded, so the older drawings can go.
+                    entries.retain(|(other, _), state| {
+                        other != uri || matches!(state, State::Drawing)
+                    });
+                }
+                entries.insert(key.clone(), State::Drawing);
+                drop(entries);
                 let cache = Arc::clone(&self.cache);
                 let ctx = ctx.clone();
                 self.pool.submit(Box::new(move || {
@@ -596,6 +608,10 @@ mod tests {
         assert!(
             !svg_named("bytes://icons/folder.svg"),
             "app icons stay with egui"
+        );
+        assert!(
+            svg_named("bytes://mermaid/3.svg"),
+            "a diagram is drawn on a worker"
         );
         assert!(!badge("https://example.com/photo.PNG?x=1"));
         assert!(!badge("file:///vault/badge"));
