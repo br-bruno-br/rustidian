@@ -36,7 +36,7 @@ jobs:
           cache-on-failure: true
       - name: Compila o app para instalar (release)
         env:
-          RUSTIDIAN_COMMIT: 691ac78d8daecbd4b8c2d212946d0cb2b4878055
+          RUSTIDIAN_COMMIT: a25f02617d70e19e1fbe2b2aeaabcb58c6f9dfe6
         run: cargo +1.95.0 rustc --release --locked --bin rustidian -- -C link-arg=/SUBSYSTEM:WINDOWS -C link-arg=/ENTRY:mainCRTStartup
       - name: Junta os arquivos
         shell: bash
