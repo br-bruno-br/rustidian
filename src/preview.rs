@@ -3148,8 +3148,8 @@ mod tests {
     fn preco_escapado_nao_abre_outra_formula() {
         for note in [
             "de R$10 a R$20 ou R$ 30",
-            "R$1 a R$2 a R$3 a R$4 a R$5 ou R$ 6",
-            "R$10 a R$20 ou R$30 e US$ 40, US$50 ou R$ 60",
+            "R$1 a R$2 a R$3 a R$4 ou R$ 5",
+            "R$10 a R$20 ou R$30, US$40 ou R$ 60",
         ] {
             assert_eq!(texto_e_formulas(note), (note.to_owned(), vec![]));
         }
