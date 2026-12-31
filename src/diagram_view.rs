@@ -220,7 +220,7 @@ fn canvas(
             if !over && !full {
                 ui.set_opacity(0.45);
             }
-            ui.spacing_mut().item_spacing.x = 2.0;
+            ui.spacing_mut().item_spacing.x = theme::space::XS;
             if full {
                 close = theme::icon_button(ui, theme::Icon::Close, "Close full screen").clicked();
             } else {
