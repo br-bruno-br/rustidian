@@ -174,6 +174,47 @@ fn digitar_num_valor_e_um_passo_e_o_historico_do_corpo_continua() {
 }
 
 #[test]
+fn ctrl_z_nao_desfaz_o_que_veio_de_outro_aparelho() {
+    let mut session = propriedades(CONCEITO);
+    trocar_tipo(&mut session, 0, "Caixa de seleção");
+    session.key(CTRL, egui::Key::S);
+    let de_fora = session.active_text().replace("nota: 5", "nota: 6");
+    std::fs::write(session.path("Props.md"), &de_fora).unwrap();
+    super::historico::refresh(&mut session);
+    session.wait_for(|app| app.tabs[app.active].document.text.contains("nota: 6"));
+    session.key(CTRL, egui::Key::Z);
+    assert_eq!(session.active_text(), de_fora, "sem foco");
+    session.edit("Props", "Live preview");
+    session.key(CTRL, egui::Key::Z);
+    assert_eq!(session.active_text(), de_fora, "com o cursor no corpo");
+}
+
+#[test]
+fn com_o_painel_recolhido_nenhum_valor_segura_o_ctrl_z() {
+    let mut session = propriedades(CONCEITO);
+    session.click_value("conceito");
+    let ctx = session.app().ctx.clone();
+    assert!(session.app().properties.editing(&ctx));
+    session.click_label("Propriedades");
+    session.settle();
+    assert!(!session.app().properties.editing(&ctx));
+}
+
+#[test]
+fn ctrl_z_desfaz_adicionar_propriedade() {
+    let mut session = propriedades("Corpo.\n");
+    session.app_mut().ask(Dialog::AddProperty);
+    session.wait_for(|app| app.dialog == Some(Dialog::AddProperty) && !app.dialog_focus);
+    session.type_text("autor");
+    session.key(egui::Modifiers::NONE, egui::Key::Enter);
+    session.wait_for(|app| app.dialog.is_none());
+    session.settle();
+    assert!(session.active_text().contains("autor:"));
+    session.key(CTRL, egui::Key::Z);
+    assert_eq!(session.active_text(), "Corpo.\n");
+}
+
+#[test]
 fn com_o_cursor_no_corpo_ctrl_z_tambem_desfaz_a_propriedade() {
     let mut session = propriedades(CONCEITO);
     trocar_tipo(&mut session, 0, "Caixa de seleção");

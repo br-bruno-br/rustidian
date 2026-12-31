@@ -308,16 +308,21 @@ pub struct Properties {
     error: Option<String>,
     /// A propriedade cuja digitação ainda é um passo só do desfazer.
     typing: Option<String>,
+    /// O último quadro em que os campos foram desenhados.
+    drawn: u64,
     /// Link clicado neste quadro; o app o segue como um link do corpo da nota.
     pub follow: Option<String>,
 }
 
 impl Properties {
     /// O foco está num valor deste painel: o Ctrl+Z é da nota, não do campo.
-    pub fn editing(&self) -> bool {
-        self.fields
-            .iter()
-            .any(|field| field.editing.item.is_some() || field.editing.empty_entry)
+    /// Recolhido ou fora da tela, nenhum valor tem o foco.
+    pub fn editing(&self, ctx: &egui::Context) -> bool {
+        ctx.cumulative_frame_nr() <= self.drawn + 1
+            && self
+                .fields
+                .iter()
+                .any(|field| field.editing.item.is_some() || field.editing.empty_entry)
     }
 
     /// Returns true when the user requests another property. `root`: o cofre, dono do desfazer.
@@ -349,7 +354,7 @@ impl Properties {
             self.typing = None;
             self.fields = fields_of(&parsed.values);
         }
-        if !self.editing() {
+        if !self.editing(ui.ctx()) {
             self.typing = None;
         }
         let open_id = ui.scope_id().with(("properties-open", &tab.document.path));
@@ -373,6 +378,7 @@ impl Properties {
             return false;
         }
         ui.add_space(14.0);
+        self.drawn = ui.ctx().cumulative_frame_nr();
         let mut changed = None;
         let mut removed = None;
         let value_width = (ui.available_width() - 166.0).max(120.0);

@@ -83,7 +83,7 @@ fn sessao_com_original() -> Session {
     session
 }
 
-fn refresh(session: &mut Session) {
+pub(super) fn refresh(session: &mut Session) {
     session.command("Refresh vault");
     session.wait_for(|app| app.loading.is_none());
     session.settle();

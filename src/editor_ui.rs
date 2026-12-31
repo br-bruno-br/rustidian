@@ -537,8 +537,24 @@ pub fn record_document_edit(
     state.set_undoer(undoer);
 }
 
+/// Esquece o desfazer guardado de uma nota cujo texto não é o último que ele conhece.
+pub fn forget_stale_history(
+    ctx: &egui::Context,
+    root: &std::path::Path,
+    document: &rustidian::vault::Document,
+) {
+    let mut state = document_history(ctx, root, &document.path);
+    let cursor = state.cursor.char_range().unwrap_or_default();
+    // Alimentar uma cópia com o texto só a deixa "em mudança" se ele for diferente do último passo.
+    let mut probe = state.undoer();
+    probe.feed_state(0.0, &(cursor, document.text.clone()));
+    if probe.is_in_flux() {
+        state.clear_undoer();
+    }
+}
+
 /// Uma mudança feita no painel de propriedades entra no desfazer da nota. Digitar num campo
-/// (`typing`) é um passo só enquanto continua no mesmo (`goes_on`); o resto é um passo por ação.
+/// (`typing`) é um passo só enquanto não para (`goes_on`); o resto é um passo por ação.
 pub fn record_property_edit(
     ctx: &egui::Context,
     root: &std::path::Path,

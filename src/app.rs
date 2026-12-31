@@ -1261,6 +1261,11 @@ impl NotesApp {
                             if !tab.document.dirty() && !tab.document.is_blank() {
                                 match vault.open_document(&tab.document.path) {
                                     Ok(document) if document.text != tab.document.text => {
+                                        crate::editor_ui::clear_document_history(
+                                            &self.ctx,
+                                            &vault.root,
+                                            &document.path,
+                                        );
                                         tab.replace(document)
                                     }
                                     Err(error) => self.error = Some(error),
@@ -1453,7 +1458,16 @@ impl NotesApp {
                 && !tab.document.is_blank()
             {
                 match vault.open_document(&tab.document.path) {
-                    Ok(document) if document.text != tab.document.text => tab.replace(document),
+                    Ok(document) if document.text != tab.document.text => {
+                        // O que veio de fora (outro programa ou outro aparelho) não se desfaz com
+                        // Ctrl+Z: ele levaria embora a mudança e a sincronização a espalharia.
+                        crate::editor_ui::clear_document_history(
+                            &self.ctx,
+                            &vault.root,
+                            &document.path,
+                        );
+                        tab.replace(document)
+                    }
                     Err(error) => self.error = Some(error),
                     _ => {}
                 }
@@ -6194,6 +6208,12 @@ impl NotesApp {
             ui.data_mut(|data| data.insert_temp(caret_key, id));
         }
         if let Some(vault) = &self.vault {
+            // Aba nova de uma nota que mudou no disco enquanto estava fechada.
+            let opened = egui::Id::unique(("note-history-checked", tab.id(), &tab.document.path));
+            if ui.data(|data| data.get_temp::<bool>(opened)).is_none() {
+                ui.data_mut(|data| data.insert_temp(opened, true));
+                crate::editor_ui::forget_stale_history(ui.ctx(), &vault.root, &tab.document);
+            }
             let shared =
                 crate::editor_ui::document_history(ui.ctx(), &vault.root, &tab.document.path);
             let mut state =
@@ -6241,13 +6261,13 @@ impl NotesApp {
             if allowed
                 && !in_note
                 && matches!(view, View::Live | View::Read)
-                && (unfocused || self.properties.editing())
+                && (unfocused || self.properties.editing(ui.ctx()))
                 && self
                     .panes
                     .active_of(self.panes.focus())
                     .is_none_or(|id| id == tab.id())
             {
-                let in_field = self.properties.editing();
+                let in_field = self.properties.editing(ui.ctx());
                 crate::editor_ui::undo_property_edit(ui, tab, &mut state, in_field);
             }
             state.store(ui.ctx(), id);
@@ -8806,6 +8826,7 @@ impl NotesApp {
             let Some(tab) = self.tabs.get_mut(self.active) else {
                 return false;
             };
+            let before = tab.document.text.clone();
             let result =
                 rustidian::metadata::frontmatter(&tab.document.text).and_then(|existing| {
                     if existing.is_some_and(|properties| {
@@ -8825,6 +8846,16 @@ impl NotesApp {
             return match result {
                 Ok(()) => {
                     tab.edited();
+                    if let Some(vault) = &self.vault {
+                        crate::editor_ui::record_property_edit(
+                            &self.ctx,
+                            &vault.root,
+                            &tab.document,
+                            before,
+                            false,
+                            false,
+                        );
+                    }
                     tab.set_view(View::Live);
                     self.error = None;
                     true
