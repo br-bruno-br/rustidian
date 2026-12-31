@@ -537,6 +537,157 @@ pub fn record_document_edit(
     state.set_undoer(undoer);
 }
 
+/// Esquece o desfazer guardado de uma nota cujo texto não é o último que ele conhece.
+pub fn forget_stale_history(
+    ctx: &egui::Context,
+    root: &std::path::Path,
+    document: &rustidian::vault::Document,
+) {
+    let mut state = document_history(ctx, root, &document.path);
+    let cursor = state.cursor.char_range().unwrap_or_default();
+    let undoer = state.undoer();
+    if undoer.knows(&(cursor, document.text.clone())) == Some(false) {
+        state.clear_undoer();
+    }
+}
+
+/// Uma mudança feita no painel de propriedades entra no desfazer da nota. Digitar num campo
+/// (`typing`) é um passo só enquanto não para (`goes_on`); o resto é um passo por ação.
+pub fn record_property_edit(
+    ctx: &egui::Context,
+    root: &std::path::Path,
+    after: &rustidian::vault::Document,
+    before: String,
+    typing: bool,
+    goes_on: bool,
+) {
+    let mut state = document_history(ctx, root, &after.path);
+    let cursor = state.cursor.char_range().unwrap_or_default();
+    let mut undoer = state.undoer();
+    if !goes_on || !undoer.is_in_flux() {
+        undoer.add_undo(&(cursor, before));
+    }
+    let after = (cursor, after.text.clone());
+    undoer.feed_state(ctx.input(|input| input.time), &after);
+    if !typing {
+        undoer.add_undo(&after);
+    }
+    state.set_undoer(undoer);
+}
+
+/// Ctrl+Z e Ctrl+Y (ou Ctrl+Shift+Z) de um passo que mudou as propriedades. Com o cursor no corpo
+/// (`in_body`), vale todo passo que muda as propriedades: o editor não deixa nada do que ele faz
+/// mexer nelas, e desfaria sem efeito. Fora dele, só o que não toca no corpo, que se desfaz com o
+/// cursor nele. Com o foco num valor (`in_field`), a tecla nunca chega ao campo: o desfazer dele
+/// não sabe do que o da nota já desfez.
+pub fn undo_property_edit(
+    ui: &egui::Ui,
+    tab: &mut rustidian::tab::Tab,
+    state: &mut TextEditState,
+    in_field: bool,
+    in_body: bool,
+) {
+    let (undo, redo) = ui.input(|input| {
+        let command = input.modifiers.command && !input.modifiers.alt;
+        let z = command && input.key_pressed(Key::Z);
+        (
+            z && !input.modifiers.shift,
+            z && input.modifiers.shift || command && input.key_pressed(Key::Y),
+        )
+    });
+    if !undo && !redo {
+        return;
+    }
+    // Num quadro lento, o que se digitou antes da tecla chega junto com ela, e é isso que o
+    // editor tem de desfazer primeiro.
+    let typed_first = in_body
+        && ui.input(|input| {
+            input
+                .events
+                .iter()
+                .take_while(|event| {
+                    !matches!(
+                        event,
+                        egui::Event::Key {
+                            key: Key::Z | Key::Y,
+                            pressed: true,
+                            modifiers,
+                            ..
+                        } if modifiers.command
+                    )
+                })
+                .any(|event| {
+                    matches!(
+                        event,
+                        egui::Event::Text(_)
+                            | egui::Event::Paste(_)
+                            | egui::Event::Cut
+                            | egui::Event::Ime(_)
+                            | egui::Event::Key {
+                                key: Key::Backspace | Key::Delete | Key::Enter | Key::Tab,
+                                pressed: true,
+                                ..
+                            }
+                    )
+                })
+        });
+    if typed_first {
+        return;
+    }
+    let consume = || {
+        ui.input_mut(|input| {
+            input.consume_key(egui::Modifiers::COMMAND, Key::Z);
+            input.consume_key(egui::Modifiers::COMMAND, Key::Y);
+        });
+    };
+    if in_field {
+        consume();
+    }
+    let header = |text: &str| {
+        rustidian::metadata::frontmatter(text)
+            .ok()
+            .flatten()
+            .map_or(0, |properties| properties.range.end)
+    };
+    let current = (
+        state.cursor.char_range().unwrap_or_default(),
+        tab.document.text.clone(),
+    );
+    let mut undoer = state.undoer();
+    let step = if undo {
+        undoer.undo(&current)
+    } else {
+        undoer.redo(&current)
+    };
+    let Some((_, text)) = step.cloned() else {
+        return;
+    };
+    let now = &tab.document.text;
+    let (old, new) = (&now[..header(now)], &text[..header(&text)]);
+    let applies = if in_body {
+        old != new
+    } else {
+        text != *now && now[old.len()..].trim_start() == text[new.len()..].trim_start()
+    };
+    if !applies {
+        return;
+    }
+    consume();
+    state.set_undoer(undoer);
+    // O cursor fica no mesmo lugar do corpo.
+    if let Some(mut range) = state.cursor.char_range() {
+        let (old, new) = (old.chars().count(), new.chars().count());
+        let len = text.chars().count();
+        for cursor in [&mut range.primary, &mut range.secondary] {
+            cursor.index.0 = (cursor.index.0.saturating_sub(old) + new).min(len);
+        }
+        state.cursor.set_char_range(Some(range));
+    }
+    tab.document.text = text;
+    tab.edited();
+    ui.ctx().request_repaint();
+}
+
 /// H3: semeia o Ctrl+Z de uma nota que acabou de abrir com os textos que a árvore de desfazer
 /// guardou da sessão anterior (`ancestrais`, do mais antigo ao mais novo) mais o texto de agora.
 /// Só vale se o desfazer da nota ainda está vazio: se o usuário já digitou, o que ele fez
@@ -2893,22 +3044,6 @@ impl Editor {
         cp.at(1409);
         let body_start = tab.document.text[..header_end].chars().count();
         cp.at(1410);
-        if header_end > 0 {
-            let header = &tab.document.text[..header_end];
-            let changed = ui.ctx().data_mut(|data| {
-                let previous = data.get_temp_mut_or_default::<String>(id.with("properties"));
-                if previous == header {
-                    false
-                } else {
-                    header.clone_into(previous);
-                    true
-                }
-            });
-            if changed && let Some(mut state) = TextEditState::load(ui.ctx(), id) {
-                state.clear_undoer();
-                state.store(ui.ctx(), id);
-            }
-        }
         cp.at(1426);
         if body_start > 0 && ui.memory(|memory| memory.has_focus(id)) {
             let mut state = TextEditState::load(ui.ctx(), id).unwrap_or_default();

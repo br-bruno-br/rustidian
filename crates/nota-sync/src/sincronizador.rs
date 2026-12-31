@@ -100,6 +100,50 @@ pub struct Relatorio {
     pub alterados: Vec<String>,
 }
 
+/// Em que parte do ciclo ele está.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Etapa {
+    /// Perguntando ao servidor o que mudou.
+    #[default]
+    Consultando,
+    /// Lendo os arquivos do cofre.
+    Lendo,
+    /// Baixando e decifrando as notas novas do servidor.
+    Recebendo,
+    /// Enviando uma nota (ou o aviso de que ela foi apagada).
+    Enviando,
+    /// Gravando no cofre o que veio do servidor.
+    Gravando,
+}
+
+/// O andamento de um ciclo. Um passo é uma nota baixada ou uma ação do plano; enquanto o plano
+/// não existe, o total conta as notas a baixar, as gravações delas e as mudanças daqui.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Progresso {
+    pub etapa: Etapa,
+    /// Passos prontos e o total. Total 0: ainda não se sabe, ou não há nada a fazer. A retomada
+    /// de um ciclo interrompido é contada à parte, antes.
+    pub feitos: usize,
+    pub total: usize,
+    /// Notas (e exclusões) enviadas, de quantas.
+    pub enviados: usize,
+    pub a_enviar: usize,
+    /// Notas baixadas do servidor, de quantas.
+    pub recebidos: usize,
+    pub a_receber: usize,
+    /// Bytes cifrados que já subiram e desceram neste ciclo.
+    pub bytes_enviados: u64,
+    pub bytes_recebidos: u64,
+    /// Arquivos do cofre vistos pela varredura.
+    pub no_cofre: usize,
+    /// A nota em que o ciclo está (ao receber, a última baixada), quando se sabe o nome.
+    pub caminho: Option<String>,
+}
+
+/// Função chamada a cada passo do ciclo, na thread dele. Tem de ser rápida e não pode mexer no
+/// cofre.
+pub type AoProgredir = Box<dyn FnMut(&Progresso) + Send>;
+
 /// Função chamada logo antes de cada efeito (número da execução, intenção). Só para testes.
 pub type GanchoEfeito = Box<dyn FnMut(usize, &Intencao) + Send>;
 
@@ -122,6 +166,8 @@ pub struct Sincronizador<R: Remoto> {
     execucoes: usize,
     queda: Option<(usize, Momento)>,
     gancho_efeito: Option<GanchoEfeito>,
+    progresso: Progresso,
+    ao_progredir: Option<AoProgredir>,
     /// Blobs que este programa não sabe ler por serem de formato mais novo: id → (hash do
     /// blob, formato). Só na memória: evita baixar o mesmo blob a cada ciclo, e some quando
     /// o programa é atualizado e reiniciado.
@@ -168,6 +214,8 @@ impl<R: Remoto> Sincronizador<R> {
             execucoes: 0,
             queda: None,
             gancho_efeito: None,
+            progresso: Progresso::default(),
+            ao_progredir: None,
             mais_novas: HashMap::new(),
             recusas_permanentes: HashMap::new(),
             lembrados: cofre::Lembrados::default(),
@@ -234,6 +282,34 @@ impl<R: Remoto> Sincronizador<R> {
         self.gancho_efeito = gancho;
     }
 
+    /// Instala (ou tira) quem acompanha o andamento dos ciclos.
+    pub fn definir_ao_progredir(&mut self, ao_progredir: Option<AoProgredir>) {
+        self.ao_progredir = ao_progredir;
+    }
+
+    /// `true` se este blob já foi recusado num ciclo anterior e não será baixado de novo.
+    fn ja_recusado(&self, id: &str, hash_blob: &str) -> bool {
+        self.mais_novas.get(id).is_some_and(|(h, _)| h == hash_blob)
+            || self
+                .recusas_permanentes
+                .get(id)
+                .is_some_and(|(h, _)| h == hash_blob)
+    }
+
+    /// O que o último ciclo fez até parar, quando ele terminou em erro (o que terminou bem
+    /// devolveu o relatório dele).
+    pub fn relatorio_parcial(&self) -> &Relatorio {
+        &self.rel
+    }
+
+    /// Muda o andamento e avisa quem acompanha.
+    fn progredir(&mut self, muda: impl FnOnce(&mut Progresso)) {
+        muda(&mut self.progresso);
+        if let Some(avisar) = self.ao_progredir.as_mut() {
+            avisar(&self.progresso);
+        }
+    }
+
     fn carimbo(&self) -> String {
         self.agora.format("%Y-%m-%d %H%M").to_string()
     }
@@ -270,6 +346,7 @@ impl<R: Remoto> Sincronizador<R> {
     pub fn ciclo(&mut self) -> Result<Relatorio, ErroSync> {
         self.agora = (self.relogio)();
         self.rel = Relatorio::default();
+        self.progresso = Progresso::default();
         self.cache.clear();
         self.a_anotar.clear();
 
@@ -280,8 +357,16 @@ impl<R: Remoto> Sincronizador<R> {
 
     fn passos_do_ciclo(&mut self) -> Result<(), ErroSync> {
         self.executar_diario()?;
+        // O que ficou de um ciclo interrompido já foi; o trabalho deste começa a contar agora.
+        self.progredir(|p| {
+            p.feitos = 0;
+            p.total = 0;
+            p.etapa = Etapa::Consultando;
+            p.caminho = None;
+        });
         self.puxar()?;
 
+        self.progredir(|p| p.etapa = Etapa::Lendo);
         let varredura =
             cofre::varrer_com_memoria(&self.opcoes.cofre, &mut self.lembrados).map_err(io)?;
         for r in &varredura.recusados {
@@ -322,6 +407,52 @@ impl<R: Remoto> Sincronizador<R> {
         }
         let mut mudancas: Vec<MudancaRemota> = Vec::new();
         let mut blobs: BTreeMap<String, String> = BTreeMap::new();
+        // O tamanho do trabalho, antes de o plano existir: cada nota a baixar conta duas vezes
+        // (baixar e gravar); cada nota daqui que não é a da base, e cada exclusão, uma.
+        let a_receber = caixa
+            .values()
+            .filter(|i| {
+                i.versao > base.get(&i.id).map_or(0, |e| e.versao)
+                    && !i.apagado
+                    && !seguradas.contains(&i.id)
+                    && i.hash_blob
+                        .as_deref()
+                        .is_some_and(|hash| !self.ja_recusado(&i.id, hash))
+            })
+            .count();
+        let mudadas = locais
+            .iter()
+            .filter(|l| base.get(&l.id).and_then(|e| e.hash) != Some(l.hash))
+            .count();
+        let aqui: HashSet<&str> = locais.iter().map(|l| l.id.as_str()).collect();
+        let nova = |id: &str, versao: u64| versao > base.get(id).map_or(0, |e| e.versao);
+        let apagadas_la = caixa
+            .values()
+            .filter(|i| {
+                i.apagado
+                    && nova(&i.id, i.versao)
+                    && aqui.contains(i.id.as_str())
+                    && !seguradas.contains(&i.id)
+            })
+            .count();
+        let apagadas_aqui = base
+            .values()
+            .filter(|e| {
+                e.hash.is_some()
+                    && !aqui.contains(e.id.as_str())
+                    && !seguradas.contains(&e.id)
+                    && !caixa.get(&e.id).is_some_and(|i| nova(&i.id, i.versao))
+            })
+            .count();
+        let no_cofre = varredura.arquivos.len();
+        self.progredir(|p| {
+            p.no_cofre = no_cofre;
+            p.a_receber = a_receber;
+            p.total = 2 * a_receber + mudadas + apagadas_la + apagadas_aqui;
+            if a_receber > 0 {
+                p.etapa = Etapa::Recebendo;
+            }
+        });
         // Item em formato mais novo que este programa lê também é segurado: o motor não o vê
         // como mudança remota, então uma edição ou exclusão local sobre ele viraria publicação
         // por cima da versão nova.
@@ -362,6 +493,14 @@ impl<R: Remoto> Sincronizador<R> {
                 (None, Some(motivo)) => Err(Recusa::Outra(motivo)),
                 (None, None) => self.conteudo_remoto(&item.id, &hash_blob)?,
             };
+            if !self.ja_recusado(&item.id, &hash_blob) {
+                let nome = lido.as_ref().ok().map(|(caminho, _)| caminho.clone());
+                self.progredir(|p| {
+                    p.feitos += 1;
+                    p.recebidos += 1;
+                    p.caminho = nome;
+                });
+            }
             match lido {
                 // Dentro de uma pasta que não deu para ler: fica pendente.
                 Ok((caminho, _)) if varredura.retem(&caminho) => {
@@ -629,6 +768,7 @@ impl<R: Remoto> Sincronizador<R> {
             }
             Err(e) => return Err(e.into()),
         };
+        self.progresso.bytes_recebidos += blob.len() as u64;
         if sha256_hex(&blob) != hash_blob {
             return Err(ErroSync::Remoto(crate::remoto::ErroRemoto::Protocolo(
                 "o blob recebido não bate com o hash".into(),
@@ -692,7 +832,23 @@ impl<R: Remoto> Sincronizador<R> {
     fn executar_diario(&mut self) -> Result<(), ErroSync> {
         // Caminhos cuja cópia de conflito falhou: o arquivo não sai de lá.
         let mut sem_copia: BTreeSet<String> = BTreeSet::new();
-        for (chave, intencao) in self.estado.diario()? {
+        let diario = self.estado.diario()?;
+        let a_enviar = diario.iter().filter(|(_, i)| envia(i)).count();
+        let passos = diario.len();
+        self.progredir(|p| {
+            p.total = p.feitos + passos;
+            p.a_enviar = p.enviados + a_enviar;
+        });
+        for (chave, intencao) in diario {
+            let enviando = envia(&intencao);
+            self.progredir(|p| {
+                p.etapa = if enviando {
+                    Etapa::Enviando
+                } else {
+                    Etapa::Gravando
+                };
+                p.caminho = caminho_de(&intencao);
+            });
             let n = self.execucoes;
             self.execucoes += 1;
             if self.queda == Some((n, Momento::Antes)) {
@@ -726,6 +882,10 @@ impl<R: Remoto> Sincronizador<R> {
                 }
                 Err(e) => return Err(e),
             }
+            self.progredir(|p| {
+                p.feitos += 1;
+                p.enviados += usize::from(enviando);
+            });
             if self.queda == Some((n, Momento::Depois)) {
                 return Err(ErroSync::Interrompido);
             }
@@ -836,6 +996,7 @@ impl<R: Remoto> Sincronizador<R> {
                 };
                 let hash_blob = sha256_hex(&blob);
                 let devolvido = self.remoto.enviar_blob(&blob)?;
+                self.progresso.bytes_enviados += blob.len() as u64;
                 if devolvido != hash_blob {
                     return Err(ErroSync::Remoto(crate::remoto::ErroRemoto::Protocolo(
                         "hash do blob diferente do enviado".into(),
@@ -1091,6 +1252,26 @@ impl<R: Remoto> Sincronizador<R> {
             return Ok(());
         }
         self.gravar_conflito(caminho, &nome, bytes)
+    }
+}
+
+/// `true` se a ação fala com o servidor (as outras só mexem no cofre).
+fn envia(i: &Intencao) -> bool {
+    matches!(i, Intencao::Enviar { .. } | Intencao::EnviarLapide { .. })
+}
+
+/// A nota de que a ação trata, para mostrar o andamento.
+fn caminho_de(i: &Intencao) -> Option<String> {
+    match i {
+        Intencao::Enviar { caminho, .. }
+        | Intencao::Baixar { caminho, .. }
+        | Intencao::ApagarLocal { caminho, .. }
+        | Intencao::GravarConflito { caminho, .. }
+        | Intencao::BaixarComo {
+            caminho_remoto: caminho,
+            ..
+        } => Some(caminho.clone()),
+        Intencao::EnviarLapide { caminho, .. } => caminho.clone(),
     }
 }
 

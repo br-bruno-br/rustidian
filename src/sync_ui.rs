@@ -21,6 +21,28 @@ fn in_vault(root: &Path, path: &str) -> PathBuf {
     })
 }
 
+/// The running cycle: percentage, stage, bar, the note it is at and what is left. Nothing while
+/// there is no work to count (most cycles only check that all is in sync).
+fn progress_view(ui: &mut egui::Ui, status: &SyncStatus) {
+    let Some(percent) = status.percent() else {
+        return;
+    };
+    let shown = ui.vertical(|ui| {
+        ui.spacing_mut().item_spacing.y = theme::space::XS;
+        ui.horizontal(|ui| {
+            ui.strong(format!("{percent}%"));
+            ui.label(status.stage());
+        });
+        let colors = crate::word_goal::cores_barra(ui.visuals(), ui.visuals().window_fill, false);
+        let width = ui.available_width();
+        crate::word_goal::barrinha(ui, width, f32::from(percent) / 100.0, colors);
+        let note = status.progress.caminho.as_deref().unwrap_or(" ");
+        ui.add(egui::Label::new(RichText::new(note).size(12.0).weak()).truncate());
+        ui.label(RichText::new(status.stage_detail()).size(12.0).weak());
+    });
+    crate::ui_probe::record(ui.ctx(), "sync-progress", shown.response.rect);
+}
+
 #[derive(Default)]
 struct Form {
     server: String,
@@ -78,6 +100,24 @@ impl SyncPanel {
         if let Some(runner) = &self.runner {
             runner.notify_saved();
         }
+    }
+
+    /// Plugs in a runner over a server the test controls.
+    #[cfg(test)]
+    pub(crate) fn use_runner(&mut self, runner: SyncRunner) {
+        self.config.connected = true;
+        self.config.enabled = true;
+        self.runner = Some(runner);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn status(&self) -> &SyncStatus {
+        &self.status
+    }
+
+    #[cfg(test)]
+    pub(crate) fn show_details(&mut self) {
+        self.details_open = true;
     }
 
     fn stop(&mut self) {
@@ -383,7 +423,16 @@ impl NotesApp {
                     action = Some(Action::Toggle);
                 }
                 ui.separator();
-                row(ui, "Status", &panel.status.label().text, |ui| {
+                // As cópias de conflito vêm antes de "tudo conferido".
+                let mut state = panel
+                    .status
+                    .checked_text()
+                    .filter(|_| panel.status.conflicts.is_empty())
+                    .unwrap_or_else(|| panel.status.label().text);
+                if let Some(moved) = panel.status.transfer_text() {
+                    state = format!("{state}\n{moved}");
+                }
+                row(ui, "Status", &state, |ui| {
                     let response = ui.button("Detalhes");
                     crate::ui_probe::record(ui.ctx(), "sync-details", response.rect);
                     if response.clicked() {
@@ -397,6 +446,10 @@ impl NotesApp {
                     }
                     false
                 });
+                if panel.status.percent().is_some() {
+                    progress_view(ui, &panel.status);
+                    ui.add_space(theme::space::M);
+                }
                 ui.separator();
                 row(
                     ui,
@@ -543,11 +596,14 @@ impl NotesApp {
                             }
                         }
                         Phase::Synced => {
-                            if let Some(time) = status.last_sync {
-                                ui.weak(format!("Última sincronização {}", time.format("%Y-%m-%d %H:%M")));
+                            if let Some(text) = status.checked_text() {
+                                ui.weak(text);
                             }
                         }
-                        Phase::Starting | Phase::Syncing => {}
+                        Phase::Starting | Phase::Syncing => progress_view(ui, &status),
+                    }
+                    if let Some(text) = status.transfer_text() {
+                        ui.weak(text);
                     }
                     ui.horizontal(|ui| {
                         if ui.add_enabled(running, egui::Button::new("Sincronizar agora")).clicked() {

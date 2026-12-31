@@ -69,7 +69,7 @@ impl Session {
     }
 
     /// Abre o arquivo (com extensão) pelo Abrir rápido, como o usuário.
-    fn open_file(&mut self, name: &str) {
+    pub(super) fn open_file(&mut self, name: &str) {
         self.key(CTRL, egui::Key::O);
         self.type_text(name);
         self.key(NONE, egui::Key::Enter);

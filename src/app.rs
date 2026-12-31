@@ -1261,6 +1261,11 @@ impl NotesApp {
                             if !tab.document.dirty() && !tab.document.is_blank() {
                                 match vault.open_document(&tab.document.path) {
                                     Ok(document) if document.text != tab.document.text => {
+                                        crate::editor_ui::clear_document_history(
+                                            &self.ctx,
+                                            &vault.root,
+                                            &document.path,
+                                        );
                                         tab.replace(document)
                                     }
                                     Err(error) => self.error = Some(error),
@@ -1453,7 +1458,16 @@ impl NotesApp {
                 && !tab.document.is_blank()
             {
                 match vault.open_document(&tab.document.path) {
-                    Ok(document) if document.text != tab.document.text => tab.replace(document),
+                    Ok(document) if document.text != tab.document.text => {
+                        // O que veio de fora (outro programa ou outro aparelho) não se desfaz com
+                        // Ctrl+Z: ele levaria embora a mudança e a sincronização a espalharia.
+                        crate::editor_ui::clear_document_history(
+                            &self.ctx,
+                            &vault.root,
+                            &document.path,
+                        );
+                        tab.replace(document)
+                    }
                     Err(error) => self.error = Some(error),
                     _ => {}
                 }
@@ -6056,6 +6070,16 @@ impl NotesApp {
         if self.rename_locked(&self.tabs[self.active].document.path) {
             ui.disable();
         }
+        // O que acabou de entrar nesta aba (também um quadro ou uma imagem, para a volta deles
+        // contar) pode ter mudado no disco enquanto estava fechado.
+        if let Some(vault) = &self.vault {
+            let tab = &self.tabs[self.active];
+            let last = egui::Id::unique(("note-history-checked", tab.id()));
+            if ui.data(|data| data.get_temp::<PathBuf>(last)).as_ref() != Some(&tab.document.path) {
+                ui.data_mut(|data| data.insert_temp(last, tab.document.path.clone()));
+                crate::editor_ui::forget_stale_history(ui.ctx(), &vault.root, &tab.document);
+            }
+        }
         let (before, after) = self.tabs.split_at_mut(self.active);
         let (tab, after) = after.split_first_mut().expect("active tab was checked");
         if crate::canvas_ui::is_canvas_tab(tab) {
@@ -6209,7 +6233,7 @@ impl NotesApp {
             );
             let history_key =
                 ui.input(|input| input.key_pressed(Key::Z) || input.key_pressed(Key::Y));
-            let shortcuts = history_key
+            let allowed = history_key
                 && self.dialog.is_none()
                 && self.pending.is_none()
                 && !self.open_picker.active()
@@ -6221,10 +6245,11 @@ impl NotesApp {
                 && !self.file_move.active()
                 && !self.replace.active()
                 && ui.is_enabled()
-                && ui.memory(|memory| memory.allows_interaction(ui.layer_id()))
-                && (self.editor.has_focus(ui.ctx(), id)
-                    || crate::table_layout::has_focus(ui.ctx(), &tab.document.path)
-                    || view == View::Read && !ui.ctx().egui_wants_keyboard_input());
+                && ui.memory(|memory| memory.allows_interaction(ui.layer_id()));
+            let in_note = self.editor.has_focus(ui.ctx(), id)
+                || crate::table_layout::has_focus(ui.ctx(), &tab.document.path);
+            let unfocused = !ui.ctx().egui_wants_keyboard_input();
+            let shortcuts = allowed && (in_note || view == View::Read && unfocused);
             while crate::table_layout::history(
                 ui.ctx(),
                 &tab.document.path,
@@ -6234,6 +6259,19 @@ impl NotesApp {
             ) {}
             if shortcuts && view == View::Read {
                 undo_resolved_comment(ui, tab, &mut state);
+            }
+            // Com o cursor no corpo, num valor do painel de propriedades, ou em lugar nenhum.
+            // Dividido, só o painel com o foco responde.
+            if allowed
+                && matches!(view, View::Live | View::Read)
+                && (in_note || unfocused || self.properties.editing(ui.ctx()))
+                && self
+                    .panes
+                    .active_of(self.panes.focus())
+                    .is_none_or(|id| id == tab.id())
+            {
+                let in_field = self.properties.editing(ui.ctx());
+                crate::editor_ui::undo_property_edit(ui, tab, &mut state, in_field, in_note);
             }
             state.store(ui.ctx(), id);
         }
@@ -6328,7 +6366,11 @@ impl NotesApp {
                                 add_property = crate::editor_ui::slow(
                                     "properties",
                                     tab.document.text.len(),
-                                    || self.properties.show(ui, tab),
+                                    || {
+                                        let root =
+                                            self.vault.as_ref().map(|vault| vault.root.as_path());
+                                        self.properties.show(ui, tab, root)
+                                    },
                                 );
                             }
                             if view == View::Read {
@@ -8787,6 +8829,7 @@ impl NotesApp {
             let Some(tab) = self.tabs.get_mut(self.active) else {
                 return false;
             };
+            let before = tab.document.text.clone();
             let result =
                 rustidian::metadata::frontmatter(&tab.document.text).and_then(|existing| {
                     if existing.is_some_and(|properties| {
@@ -8806,6 +8849,16 @@ impl NotesApp {
             return match result {
                 Ok(()) => {
                     tab.edited();
+                    if let Some(vault) = &self.vault {
+                        crate::editor_ui::record_property_edit(
+                            &self.ctx,
+                            &vault.root,
+                            &tab.document,
+                            before,
+                            false,
+                            false,
+                        );
+                    }
                     tab.set_view(View::Live);
                     self.error = None;
                     true

@@ -600,6 +600,16 @@ pub fn t(english: &str) -> &str {
         "This card changed on disk; what you typed replaces it when you finish." => {
             "Este cartão mudou no disco; o que você digitou o substitui ao terminar."
         }
+        // Andamento da sincronização
+        "Asking the server what changed…" => "Perguntando ao servidor o que mudou…",
+        "Reading the vault…" => "Lendo o cofre…",
+        "Receiving notes" => "Recebendo notas",
+        "Sending notes" => "Enviando notas",
+        "Writing to the vault…" => "Gravando no cofre…",
+        "sent" => "enviados",
+        "received" => "recebidos",
+        "Last sync" => "Última sincronização",
+        "Last transfer" => "Última transferência",
         other => other,
     }
 }

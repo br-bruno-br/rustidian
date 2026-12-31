@@ -179,6 +179,17 @@ where
                 .is_some_and(|point| (self.equality())(&point.state, current_state))
     }
 
+    /// Whether `state` is the newest one fed to this undoer, checkpointed or still changing.
+    /// `None` while the history is empty.
+    pub fn knows(&self, state: &State) -> Option<bool> {
+        let equal = self.equality();
+        let latest = match &self.flux {
+            Some(flux) => &flux.latest_state,
+            None => &self.undos.back()?.state,
+        };
+        Some(equal(latest, state))
+    }
+
     /// Return true if the state is currently changing
     pub fn is_in_flux(&self) -> bool {
         self.flux.is_some()

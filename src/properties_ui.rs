@@ -1,7 +1,7 @@
 use eframe::egui::{self, FontId, RichText, TextEdit};
 use rustidian::{metadata, tab::Tab};
 use serde_yaml_ng::{Mapping, Value};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 #[derive(Clone, Copy, PartialEq)]
 enum Kind {
@@ -46,6 +46,16 @@ struct Field {
     new_item: String,
     checked: bool,
     editing: Editing,
+    /// O valor de antes de trocar o tipo: voltar ao tipo dele o devolve inteiro. Some quando o
+    /// usuário edita o valor.
+    original: Option<Original>,
+}
+
+struct Original {
+    kind: Kind,
+    text: String,
+    items: Vec<String>,
+    checked: bool,
 }
 
 /// O que está em edição na propriedade: enquanto isso, um link aparece como texto.
@@ -55,6 +65,8 @@ struct Editing {
     item: Option<usize>,
     /// O botão de editar pede o foco para o campo no quadro seguinte.
     focus: bool,
+    /// O campo de item novo da lista tem o foco e está vazio.
+    empty_entry: bool,
 }
 impl Field {
     fn new(name: String, value: &Value) -> Self {
@@ -103,8 +115,36 @@ impl Field {
             new_item: String::new(),
             checked: value.as_bool().unwrap_or(false),
             editing: Editing::default(),
+            original: None,
         }
     }
+
+    /// Troca o tipo, sempre a partir do valor original: passar por "Caixa de seleção" ou "Número"
+    /// e voltar não perde o texto nem a lista.
+    fn change_kind(&mut self, kind: Kind) {
+        let original = self.original.get_or_insert_with(|| Original {
+            kind: self.kind,
+            text: self.text.clone(),
+            items: self.items.clone(),
+            checked: self.checked,
+        });
+        self.kind = kind;
+        self.text = match original.kind {
+            Kind::Checkbox => original.checked.to_string(),
+            Kind::List if kind != Kind::List => original.items.join(", "),
+            _ => original.text.clone(),
+        };
+        self.items = if original.kind == Kind::List {
+            original.items.clone()
+        } else if self.text.is_empty() {
+            Vec::new()
+        } else {
+            vec![self.text.clone()]
+        };
+        self.checked = original.checked;
+        self.editing = Editing::default();
+    }
+
     fn value(&self) -> Result<Value, String> {
         match self.kind {
             Kind::Text => Ok(Value::String(self.text.clone())),
@@ -266,21 +306,35 @@ pub struct Properties {
     header: String,
     fields: Vec<Field>,
     error: Option<String>,
+    /// A propriedade cuja digitação ainda é um passo só do desfazer.
+    typing: Option<String>,
+    /// O último quadro em que os campos foram desenhados.
+    drawn: u64,
     /// Link clicado neste quadro; o app o segue como um link do corpo da nota.
     pub follow: Option<String>,
 }
 
 impl Properties {
-    /// Returns true when the user requests another property.
-    pub fn show(&mut self, ui: &mut egui::Ui, tab: &mut Tab) -> bool {
+    /// O foco está num valor deste painel: o Ctrl+Z é da nota, não do campo.
+    /// Recolhido ou fora da tela, nenhum valor tem o foco.
+    pub fn editing(&self, ctx: &egui::Context) -> bool {
+        ctx.cumulative_frame_nr() <= self.drawn + 1
+            && self
+                .fields
+                .iter()
+                .any(|field| field.editing.item.is_some() || field.editing.empty_entry)
+    }
+
+    /// Returns true when the user requests another property. `root`: o cofre, dono do desfazer.
+    pub fn show(&mut self, ui: &mut egui::Ui, tab: &mut Tab, root: Option<&Path>) -> bool {
         ui.scope(|ui| {
             crate::theme::interface_style(ui);
-            self.show_contents(ui, tab)
+            self.show_contents(ui, tab, root)
         })
         .inner
     }
 
-    fn show_contents(&mut self, ui: &mut egui::Ui, tab: &mut Tab) -> bool {
+    fn show_contents(&mut self, ui: &mut egui::Ui, tab: &mut Tab, root: Option<&Path>) -> bool {
         let parsed = match metadata::frontmatter(&tab.document.text) {
             Ok(Some(parsed)) => parsed,
             Ok(None) => return false,
@@ -297,7 +351,11 @@ impl Properties {
             self.path = tab.document.path.clone();
             self.header = header.into();
             self.error = None;
+            self.typing = None;
             self.fields = fields_of(&parsed.values);
+        }
+        if !self.editing(ui.ctx()) {
+            self.typing = None;
         }
         let open_id = ui.scope_id().with(("properties-open", &tab.document.path));
         let mut open = ui
@@ -320,6 +378,7 @@ impl Properties {
             return false;
         }
         ui.add_space(14.0);
+        self.drawn = ui.ctx().cumulative_frame_nr();
         let mut changed = None;
         let mut removed = None;
         let value_width = (ui.available_width() - 166.0).max(120.0);
@@ -390,22 +449,12 @@ impl Properties {
                     );
                     let mut edited = false;
                     if kind != field.kind {
-                        if kind == Kind::List && field.kind != Kind::List {
-                            field.items = if field.text.is_empty() {
-                                Vec::new()
-                            } else {
-                                vec![field.text.clone()]
-                            };
-                        }
-                        if kind == Kind::Text && field.kind == Kind::List {
-                            field.text = field.items.join(", ");
-                        }
-                        if kind == Kind::Text && field.kind == Kind::Checkbox {
-                            field.text = field.checked.to_string();
-                        }
-                        field.kind = kind;
+                        field.change_kind(kind);
                         edited = true;
                     }
+                    let retyped = edited;
+                    // Letra a letra, um só passo do desfazer; o resto é um passo por ação.
+                    let mut typed = false;
                     match field.kind {
                         Kind::Text | Kind::Number => {
                             // The same fixed, centred cell as the name, so both share one line.
@@ -433,7 +482,8 @@ impl Properties {
                                 format!("property:{}:value", field.name),
                                 input.rect,
                             );
-                            edited |= input.changed();
+                            typed = input.changed();
+                            edited |= typed;
                         }
                         Kind::Checkbox => {
                             let input = crate::theme::checkbox(ui, &mut field.checked);
@@ -519,6 +569,7 @@ impl Properties {
                                                     if clicked.is_some() {
                                                         self.follow = clicked;
                                                     }
+                                                    typed |= text.changed();
                                                     edited |= text.changed();
                                                     ui.spacing_mut().button_padding =
                                                         egui::vec2(2.0, 0.0);
@@ -583,6 +634,8 @@ impl Properties {
                                     format!("property:{}:add", field.name),
                                     entry.rect,
                                 );
+                                field.editing.empty_entry =
+                                    field.new_item.is_empty() && entry.has_focus();
                                 if entry.lost_focus()
                                     && ui.input(|input| input.key_pressed(egui::Key::Enter))
                                     && !field.new_item.trim().is_empty()
@@ -613,9 +666,12 @@ impl Properties {
                         }
                     }
                     if edited {
+                        if !retyped {
+                            field.original = None;
+                        }
                         match field.value() {
                             Ok(value) => {
-                                changed = Some((field.name.clone(), value));
+                                changed = Some((field.name.clone(), value, typed && !retyped));
                                 self.error = None;
                             }
                             Err(error) => self.error = Some(error),
@@ -625,16 +681,32 @@ impl Properties {
                 }
             });
         let removed_name = removed.clone();
+        let typing = changed
+            .as_ref()
+            .and_then(|(name, _, typed)| typed.then(|| name.clone()));
+        let before = (removed.is_some() || changed.is_some()).then(|| tab.document.text.clone());
         let result = if let Some(name) = removed {
             Some(metadata::remove_property(&mut tab.document.text, &name))
         } else {
-            changed
-                .map(|(name, value)| metadata::set_property(&mut tab.document.text, &name, value))
+            changed.map(|(name, value, _)| {
+                metadata::set_property(&mut tab.document.text, &name, value)
+            })
         };
         if let Some(result) = result {
             match result {
                 Ok(()) => {
                     tab.edited();
+                    if let (Some(root), Some(before)) = (root, before) {
+                        crate::editor_ui::record_property_edit(
+                            ui.ctx(),
+                            root,
+                            &tab.document,
+                            before,
+                            typing.is_some(),
+                            typing.is_some() && typing == self.typing,
+                        );
+                    }
+                    self.typing = typing;
                     if let Some(name) = removed_name {
                         self.fields.retain(|field| field.name != name);
                     }
