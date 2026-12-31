@@ -1,4 +1,5 @@
 //! Native Mermaid rendering, once per source/theme, away from the UI thread.
+use crate::diagram_view::{self, Diagram};
 use eframe::egui;
 use std::{
     collections::VecDeque,
@@ -147,7 +148,7 @@ impl Renderer {
     }
 }
 
-pub fn image(ui: &egui::Ui, source: &str) -> Result<Option<(String, egui::Vec2)>, String> {
+pub fn image(ui: &egui::Ui, source: &str) -> Result<Option<Diagram>, String> {
     let renderer = ui.ctx().data_mut(|data| {
         Arc::clone(
             data.get_temp_mut_or_insert_with(egui::Id::unique("mermaid-renderer"), || {
@@ -170,26 +171,21 @@ pub fn image(ui: &egui::Ui, source: &str) -> Result<Option<(String, egui::Vec2)>
             natural,
         } => {
             crate::ui_probe::metric(ui.ctx(), "diagram-render-us", micros as f32);
-            let width = ui.available_width().min(natural.x).max(1.0);
-            match ui
-                .ctx()
-                .try_load_image(&uri, egui::load::SizeHint::Width(width.ceil() as u32))
-            {
-                Ok(egui::load::ImagePoll::Ready { .. }) => {
-                    let size = natural * (width / natural.x.max(1.0)).min(1.0);
-                    Ok(Some((uri, size)))
-                }
-                Ok(egui::load::ImagePoll::Pending { .. }) => Ok(None),
-                Err(error) => Err(error.to_string()),
-            }
+            Ok(Some(Diagram {
+                uri,
+                natural,
+                source: source.to_owned(),
+            }))
         }
     }
 }
 
 pub fn show(ui: &mut egui::Ui, source: &str, ordinal: usize) -> egui::Response {
     ui.vertical(|ui| match image(ui, source) {
-        Ok(Some((uri, size))) => {
-            let response = ui.add(egui::Image::new(uri).fit_to_exact_size(size));
+        Ok(Some(diagram)) => {
+            let size = diagram_view::frame_size(&diagram, ui.available_width());
+            let (id, rect) = ui.allocate_space(size);
+            let response = diagram_view::show(ui, rect, id.with(ordinal), &diagram);
             crate::ui_probe::record(ui.ctx(), "mermaid-diagram", response.rect);
         }
         Ok(None) => {

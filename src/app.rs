@@ -5340,6 +5340,7 @@ impl NotesApp {
     fn interaction_blocked(&self) -> bool {
         self.conflict_visible()
             || self.dialog.is_some()
+            || crate::diagram_view::is_full(&self.ctx)
             || self.open_picker.active()
             || self.image_request.is_some()
             || self.pending.is_some()
@@ -10876,6 +10877,7 @@ impl NotesApp {
             ));
         }
         self.show_page_preview(&ctx);
+        crate::diagram_view::show_full(&ctx);
         self.capture_frame(&ctx);
         self.dialogs(&ctx);
         self.pair_note_dialog(&ctx);

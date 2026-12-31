@@ -1,5 +1,8 @@
 //! Deterministic, bounded graph geometry; computed once per topology/settings change.
-use crate::graph::{Graph, View};
+use crate::{
+    graph::{Graph, View},
+    graph_clusters::{self, Tuning},
+};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
@@ -21,6 +24,16 @@ impl Default for Forces {
             distance: 250.0,
         }
     }
+}
+
+/// Como as notas se espalham na tela.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Arrangement {
+    /// Um grupo separado para cada conjunto de notas muito ligadas entre si.
+    #[default]
+    Communities,
+    /// Todas juntas, só com as forças.
+    Free,
 }
 
 fn bounded(value: f32, default: f32, minimum: f32, maximum: f32) -> f32 {
@@ -148,19 +161,92 @@ impl Geometry {
                 }
             }
         }
-        let mut bounds = [[f32::INFINITY; 2], [f32::NEG_INFINITY; 2]];
-        for &node in &view.nodes {
-            for axis in 0..2 {
-                bounds[0][axis] = bounds[0][axis].min(points[node][axis] - 20.0);
-                bounds[1][axis] = bounds[1][axis].max(points[node][axis] + 20.0);
-            }
-        }
         Self {
+            bounds: bounds(&points, &view.nodes),
             points,
-            bounds,
             iterations,
         }
     }
+
+    /// O arranjo por assunto; `groups` vem de [`communities`].
+    pub fn grouped(
+        graph: &Graph,
+        view: &View,
+        forces: Forces,
+        root: Option<usize>,
+        groups: &[Option<usize>],
+    ) -> Self {
+        let forces = forces.normalized();
+        let own: Vec<_> = view.nodes.iter().map(|&node| groups[node]).collect();
+        let placed = graph_clusters::arrange(
+            view.nodes.len(),
+            &pairs(graph, view),
+            &own,
+            Tuning {
+                // Os controles de força valem nos dois arranjos; estes são os valores iniciais
+                // deles (250 e 10) convertidos para uma distância boa dentro e entre os grupos.
+                spacing: (forces.distance * 0.25).max(14.0),
+                gap: 10.0 + forces.repel * 8.0,
+                link: forces.link,
+                center: forces.center,
+            },
+        );
+        let mut points = vec![[0.0; 2]; graph.nodes.len()];
+        for (&node, point) in view.nodes.iter().zip(placed) {
+            points[node] = point;
+        }
+        // No grafo de uma nota, ela fica no meio.
+        if let Some([x, y]) = root
+            .filter(|root| view.nodes.contains(root))
+            .map(|root| points[root])
+        {
+            for &node in &view.nodes {
+                points[node] = [points[node][0] - x, points[node][1] - y];
+            }
+        }
+        Self {
+            bounds: if view.nodes.is_empty() {
+                [[-1.0; 2], [1.0; 2]]
+            } else {
+                bounds(&points, &view.nodes)
+            },
+            points,
+            iterations: 0,
+        }
+    }
+}
+
+/// As ligações visíveis, com os nós numerados pela ordem de `view.nodes`.
+fn pairs(graph: &Graph, view: &View) -> Vec<(usize, usize)> {
+    let mut ordinal = vec![0; graph.nodes.len()];
+    for (position, &node) in view.nodes.iter().enumerate() {
+        ordinal[node] = position;
+    }
+    view.edges
+        .iter()
+        .map(|edge| (ordinal[edge.from], ordinal[edge.to]))
+        .collect()
+}
+
+/// O grupo de cada nó do grafo (pelo índice original); `None` para o escondido e o sem ligação.
+pub fn communities(graph: &Graph, view: &View) -> Vec<Option<usize>> {
+    let mut groups = vec![None; graph.nodes.len()];
+    let found = graph_clusters::communities(view.nodes.len(), &pairs(graph, view));
+    for (&node, group) in view.nodes.iter().zip(found) {
+        groups[node] = group;
+    }
+    groups
+}
+
+fn bounds(points: &[[f32; 2]], nodes: &[usize]) -> [[f32; 2]; 2] {
+    let mut bounds = [[f32::INFINITY; 2], [f32::NEG_INFINITY; 2]];
+    for &node in nodes {
+        for axis in 0..2 {
+            bounds[0][axis] = bounds[0][axis].min(points[node][axis] - 20.0);
+            bounds[1][axis] = bounds[1][axis].max(points[node][axis] + 20.0);
+        }
+    }
+    bounds
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]

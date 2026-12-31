@@ -7,8 +7,10 @@ use eframe::egui::{
 };
 use rustidian::{
     graph::{self, Graph, Group, Kind, Options, View},
+    graph_clusters,
     graph_filters::{self, Catalog, Facet},
-    graph_layout::{Camera, Forces, Geometry},
+    graph_follow::Follow,
+    graph_layout::{self, Arrangement, Camera, Forces, Geometry},
     query::Query,
     vault::{Note, Vault},
 };
@@ -36,6 +38,7 @@ struct Key {
     generation: u64,
     options: Options,
     forces: Forces,
+    arrangement: Arrangement,
     root: Option<PathBuf>,
 }
 
@@ -51,6 +54,11 @@ struct Scene {
     geometry: Geometry,
     degree: Vec<usize>,
     labels: Vec<usize>,
+    /// O assunto de cada nó, para as cores.
+    communities: Vec<Option<usize>>,
+    /// Quantos nomes do começo de `labels` são das notas centrais dos grupos: aparecem mesmo de
+    /// longe, para dizer o que é cada grupo.
+    central: usize,
     timeline: Timeline,
 }
 
@@ -62,13 +70,16 @@ struct Display {
     size: f32,
     thickness: f32,
     colors: ColorMode,
+    /// Os ligados ao nó arrastado vão junto.
+    follow: bool,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 enum ColorMode {
     Groups,
-    #[default]
     LinkDirection,
+    #[default]
+    Communities,
 }
 
 impl ColorMode {
@@ -76,6 +87,7 @@ impl ColorMode {
         match self {
             Self::Groups => "Groups",
             Self::LinkDirection => "Link direction",
+            Self::Communities => "Topics",
         }
     }
 }
@@ -88,6 +100,7 @@ impl Default for Display {
             size: 1.0,
             thickness: 1.0,
             colors: ColorMode::default(),
+            follow: true,
         }
     }
 }
@@ -97,6 +110,9 @@ impl Default for Display {
 struct Preferences {
     options: Options,
     forces: Forces,
+    arrangement: Arrangement,
+    /// O arranjo em que a câmera foi enquadrada; `None` numa sessão de antes dos arranjos.
+    fitted_as: Option<Arrangement>,
     display: Display,
     camera: Camera,
     camera_root: Option<PathBuf>,
@@ -110,6 +126,8 @@ impl Default for Preferences {
         Self {
             options: Default::default(),
             forces: Default::default(),
+            arrangement: Default::default(),
+            fitted_as: None,
             display: Default::default(),
             camera: Default::default(),
             camera_root: None,
@@ -122,6 +140,14 @@ impl Default for Preferences {
 
 impl Preferences {
     fn normalize(&mut self) {
+        // Sessão de antes dos arranjos: a câmera não serve para o desenho novo, e a cor que era a
+        // padrão dá lugar à dos assuntos. Quem escolheu grupos de cor continua com eles.
+        if self.fitted_as != Some(self.arrangement) {
+            self.fitted = false;
+            if self.fitted_as.is_none() && self.display.colors == ColorMode::LinkDirection {
+                self.display.colors = ColorMode::Communities;
+            }
+        }
         self.options.depth = self.options.depth.clamp(1, 5);
         self.forces = self.forces.normalized();
         for (value, fallback, min, max) in [
@@ -157,7 +183,8 @@ pub struct State {
 enum DragTarget {
     Node {
         path: PathBuf,
-        before: Option<[f32; 2]>,
+        /// Os lugares de todos antes do arrasto, para o Esc devolver.
+        before: HashMap<PathBuf, [f32; 2]>,
         offset: Vec2,
     },
     Canvas {
@@ -181,6 +208,8 @@ struct Pane {
     fit: bool,
     positions: HashMap<PathBuf, [f32; 2]>,
     drag: Option<Drag>,
+    /// As molas do arrasto, até pararem.
+    follow: Option<Follow>,
     playback: Option<Playback>,
     /// Houve gravação desde que a cena foi calculada: as datas da linha do tempo podem ser outras.
     dates_old: bool,
@@ -202,6 +231,7 @@ impl Default for Pane {
             fit: true,
             positions: HashMap::new(),
             drag: None,
+            follow: None,
             playback: None,
             dates_old: false,
             timeline: None,
@@ -228,6 +258,9 @@ pub struct Manager {
     stale: bool,
     /// A revisão do cofre que `source` e o grafo representam.
     seen: u64,
+    /// A área do grafo global na tela.
+    #[cfg(test)]
+    canvas: Option<Rect>,
     /// Quantos cálculos foram pedidos à thread.
     #[cfg(test)]
     pub computed: usize,
@@ -366,16 +399,21 @@ impl Manager {
                 {
                     pane.fit = true;
                 }
+                if pane.preferences.fitted_as != Some(ready.key.arrangement) {
+                    pane.fit = true;
+                }
                 // Recalcular porque o cofre mudou não desfaz os nós arrastados.
                 let same_view = pane.ready.as_ref().is_some_and(|old| {
                     old.key.root == ready.key.root
                         && old.key.options == ready.key.options
                         && old.key.forces == ready.key.forces
+                        && old.key.arrangement == ready.key.arrangement
                 });
                 if !same_view {
                     pane.positions.clear();
                 }
                 pane.drag = None;
+                pane.follow = None;
                 pane.playback = None;
                 pane.dates_old = false;
                 pane.timeline = None;
@@ -434,6 +472,7 @@ impl Manager {
             pane.fit = true;
             pane.positions.clear();
             pane.drag = None;
+            pane.follow = None;
             pane.playback = None;
         }
         let mut action = None;
@@ -481,6 +520,10 @@ impl Manager {
             Sense::click_and_drag(),
         );
         ui_probe::record(ui.ctx(), "canvas", rect);
+        #[cfg(test)]
+        if !local {
+            self.canvas = Some(rect);
+        }
         let panel_width = 240.0_f32.min((rect.width() - 20.0).max(100.0));
         let was_playing = pane.playback.is_some();
         if pane.preferences.settings && !blocked {
@@ -528,6 +571,7 @@ impl Manager {
             generation: self.generation,
             options: pane.preferences.options.clone(),
             forces: pane.preferences.forces,
+            arrangement: pane.preferences.arrangement,
             root,
         };
         if pane.requested.as_ref() != Some(&key) {
@@ -567,7 +611,19 @@ impl Manager {
                         .visible(&source, &request.options, request.root.as_deref())
                         .map(|view| {
                             let center = request.root.as_deref().and_then(|path| graph.node(path));
-                            let geometry = Geometry::compute(&graph, &view, request.forces, center);
+                            let communities = graph_layout::communities(&graph, &view);
+                            let geometry = match request.arrangement {
+                                Arrangement::Communities => Geometry::grouped(
+                                    &graph,
+                                    &view,
+                                    request.forces,
+                                    center,
+                                    &communities,
+                                ),
+                                Arrangement::Free => {
+                                    Geometry::compute(&graph, &view, request.forces, center)
+                                }
+                            };
                             let mut degree = vec![0; graph.nodes.len()];
                             for edge in &view.edges {
                                 degree[edge.from] += 1;
@@ -575,12 +631,20 @@ impl Manager {
                             }
                             let mut labels = view.nodes.clone();
                             labels.sort_by_key(|&index| std::cmp::Reverse(degree[index]));
+                            let central = match request.arrangement {
+                                Arrangement::Communities => {
+                                    central_first(&mut labels, &communities)
+                                }
+                                Arrangement::Free => 0,
+                            };
                             let timeline = chronology(&source, &graph, &view);
                             Scene {
                                 view,
                                 geometry,
                                 degree,
                                 labels,
+                                communities,
+                                central,
                                 timeline,
                             }
                         });
@@ -623,8 +687,10 @@ impl Manager {
                         );
                         pane.preferences.camera.pan[0] -= reserved * 0.5;
                         pane.preferences.fitted = true;
+                        pane.preferences.fitted_as = Some(ready.key.arrangement);
                         pane.positions.clear();
                         pane.drag = None;
+                        pane.follow = None;
                         pane.fit = false;
                     }
                     if !blocked && response.hovered() {
@@ -647,6 +713,7 @@ impl Manager {
                         &mut pane,
                         !pending && !blocked,
                     );
+                    follow(ui, &ready, &mut pane);
                     let open = paint(
                         ui,
                         &painter,
@@ -945,11 +1012,28 @@ fn settings(ui: &mut egui::Ui, pane: &mut Pane, local: bool, catalog: Option<&Ca
         ui.add_space(crate::theme::space::XS);
     }
     if section(ui, &mut pane.preferences.sections[2], "Display") {
+        ui.label(rustidian::i18n::t("Arrangement"));
+        let arrangement = egui::ComboBox::from_id_salt("graph-arrangement")
+            .selected_text(arrangement_label(pane.preferences.arrangement))
+            .show_ui(ui, |ui| {
+                for arrangement in [Arrangement::Communities, Arrangement::Free] {
+                    ui.selectable_value(
+                        &mut pane.preferences.arrangement,
+                        arrangement,
+                        arrangement_label(arrangement),
+                    );
+                }
+            });
+        ui_probe::record(ui.ctx(), "arrangement", arrangement.response.rect);
         ui.label("Colorir por");
         let color_mode = egui::ComboBox::from_id_salt("graph-color-mode")
             .selected_text(rustidian::i18n::t(pane.preferences.display.colors.label()))
             .show_ui(ui, |ui| {
-                for mode in [ColorMode::Groups, ColorMode::LinkDirection] {
+                for mode in [
+                    ColorMode::Communities,
+                    ColorMode::Groups,
+                    ColorMode::LinkDirection,
+                ] {
                     let response = ui.selectable_value(
                         &mut pane.preferences.display.colors,
                         mode,
@@ -973,7 +1057,18 @@ fn settings(ui: &mut egui::Ui, pane: &mut Pane, local: bool, catalog: Option<&Ca
                 "Nota atual; passe o mouse sobre outra para ver as conexões dela"
             });
         }
+        if pane.preferences.display.colors == ColorMode::Communities {
+            ui.small(rustidian::i18n::t(
+                "Each color is a set of notes with many links between them.",
+            ));
+        }
         toggle(ui, &mut pane.preferences.display.arrows, "Setas", "arrows");
+        toggle(
+            ui,
+            &mut pane.preferences.display.follow,
+            rustidian::i18n::t("Linked notes follow the drag"),
+            "follow",
+        );
         for (label, value, range, probe) in [
             (
                 "Limite de esmaecimento do texto",
@@ -1058,6 +1153,7 @@ fn settings(ui: &mut egui::Ui, pane: &mut Pane, local: bool, catalog: Option<&Ca
     if reset.clicked() {
         pane.preferences.options = Options::default();
         pane.preferences.forces = Forces::default();
+        pane.preferences.arrangement = Arrangement::default();
         pane.preferences.display = Display::default();
         pane.fit = true;
         pane.playback = None;
@@ -1166,6 +1262,29 @@ fn facet_filter(ui: &mut egui::Ui, pane: &mut Pane, facet: Facet, catalog: Optio
 
 #[cfg(test)]
 impl Manager {
+    /// Onde a nota está agora no grafo global, em pontos da tela.
+    pub fn test_node_at(&self, path: &str) -> Option<Pos2> {
+        let ready = self.global.ready.as_ref()?;
+        let scene = ready.result.as_ref().ok()?;
+        let node = ready.graph.node(std::path::Path::new(path))?;
+        Some(screen_position(
+            &self.global,
+            &ready.graph,
+            &scene.geometry,
+            node,
+            self.canvas?,
+        ))
+    }
+
+    /// As molas do arrasto ainda se mexem?
+    pub fn test_following(&self) -> bool {
+        self.global.follow.is_some()
+    }
+
+    pub fn test_set_follow(&mut self, on: bool) {
+        self.global.preferences.display.follow = on;
+    }
+
     /// Abre a seção Filtros do grafo global (as seções começam fechadas).
     pub fn test_open_filters(&mut self) {
         self.global.preferences.sections[0] = true;
@@ -1226,6 +1345,34 @@ impl Manager {
     }
 }
 
+fn arrangement_label(arrangement: Arrangement) -> &'static str {
+    rustidian::i18n::t(match arrangement {
+        Arrangement::Communities => "By topic",
+        Arrangement::Free => "Free",
+    })
+}
+
+/// Traz para o começo a nota mais ligada de cada grupo com 4 notas ou mais e diz quantas são.
+/// `labels` já vem da mais para a menos ligada.
+fn central_first(labels: &mut [usize], communities: &[Option<usize>]) -> usize {
+    let mut sizes = HashMap::<usize, usize>::new();
+    for community in communities.iter().flatten() {
+        *sizes.entry(*community).or_default() += 1;
+    }
+    let central: std::collections::HashSet<usize> = labels
+        .iter()
+        .copied()
+        .filter(|&node| {
+            // `remove`: só a primeira de cada grupo.
+            communities[node]
+                .and_then(|community| sizes.remove(&community))
+                .is_some_and(|size| size >= 4)
+        })
+        .collect();
+    labels.sort_by_key(|node| !central.contains(node));
+    central.len()
+}
+
 fn chronology(source: &Vault, graph: &Graph, view: &View) -> Timeline {
     let mut dates = vec![None; graph.nodes.len()];
     for &node in &view.nodes {
@@ -1271,6 +1418,21 @@ fn direction_color(ui: &egui::Ui, relation: u8) -> Color32 {
         (false, 2) => [32, 119, 77],
         (false, _) => [116, 67, 164],
     };
+    Color32::from_rgb(red, green, blue)
+}
+
+/// A cor de um assunto; do 11º em diante elas se repetem.
+fn community_color(ui: &egui::Ui, community: usize) -> Color32 {
+    const DARK: [u32; 10] = [
+        0x5aa9e6, 0xf2a65a, 0x6cc58f, 0xe0709a, 0xa58be0, 0xd8c14a, 0x4fc3c0, 0xe2705f, 0x9bbf4f,
+        0xc98bd0,
+    ];
+    const LIGHT: [u32; 10] = [
+        0x2a78b8, 0xc06a14, 0x2c8a55, 0xb83a6b, 0x6d4fbd, 0x927a00, 0x148885, 0xb9402f, 0x62861a,
+        0x94529d,
+    ];
+    let colors = if ui.visuals().dark_mode { DARK } else { LIGHT };
+    let [_, red, green, blue] = colors[community % colors.len()].to_be_bytes();
     Color32::from_rgb(red, green, blue)
 }
 
@@ -1343,6 +1505,12 @@ fn screen_position(
 }
 
 fn node_radius(pane: &Pane, scene: &Scene, node: usize) -> f32 {
+    if pane.preferences.arrangement == Arrangement::Communities {
+        return (graph_clusters::node_size(scene.degree[node])
+            * pane.preferences.camera.zoom.sqrt().clamp(0.35, 1.2)
+            * pane.preferences.display.size)
+            .max(2.0);
+    }
     (((6.0 + 0.5 * (scene.degree[node] as f32).sqrt()).min(9.0)
         * pane.preferences.camera.zoom.sqrt().clamp(0.35, 1.2))
     .min(10.0)
@@ -1396,7 +1564,7 @@ fn interact(
         let target = if let Some(node) = node {
             let path = ready.graph.nodes[node].path.clone();
             DragTarget::Node {
-                before: pane.positions.get(&path).copied(),
+                before: pane.positions.clone(),
                 path,
                 offset: screen_position(pane, &ready.graph, &scene.geometry, node, response.rect)
                     - origin,
@@ -1407,6 +1575,20 @@ fn interact(
                 before: pane.preferences.camera.pan,
             }
         };
+        if let Some(node) = node {
+            pane.follow = pane.preferences.display.follow.then(|| {
+                Follow::new(
+                    node,
+                    scene.view.edges.iter().map(|edge| (edge.from, edge.to)),
+                    |node| {
+                        pane.positions
+                            .get(&ready.graph.nodes[node].path)
+                            .copied()
+                            .unwrap_or(scene.geometry.points[node])
+                    },
+                )
+            });
+        }
         pane.drag = Some(Drag {
             target,
             button,
@@ -1420,12 +1602,9 @@ fn interact(
         && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
     {
         match &drag.target {
-            DragTarget::Node { path, before, .. } => {
-                if let Some(before) = before {
-                    pane.positions.insert(path.clone(), *before);
-                } else {
-                    pane.positions.remove(path);
-                }
+            DragTarget::Node { before, .. } => {
+                pane.positions.clone_from(before);
+                pane.follow = None;
             }
             DragTarget::Canvas { before, .. } => pane.preferences.camera.pan = *before,
         }
@@ -1457,13 +1636,14 @@ fn interact(
             DragTarget::Node { path, offset, .. } => {
                 let screen = pointer + *offset - response.rect.center();
                 let camera = pane.preferences.camera;
-                pane.positions.insert(
-                    path.clone(),
-                    [
-                        (screen.x - camera.pan[0]) / camera.zoom,
-                        (screen.y - camera.pan[1]) / camera.zoom,
-                    ],
-                );
+                let at = [
+                    (screen.x - camera.pan[0]) / camera.zoom,
+                    (screen.y - camera.pan[1]) / camera.zoom,
+                ];
+                pane.positions.insert(path.clone(), at);
+                if let Some(follow) = &mut pane.follow {
+                    follow.hold(at);
+                }
             }
             DragTarget::Canvas { origin, before } => {
                 let delta = pointer - *origin;
@@ -1474,6 +1654,57 @@ fn interact(
     if !down {
         pane.drag = None;
     }
+}
+
+/// Um quadro das molas: as notas ligadas à arrastada vão atrás dela, também depois de soltar, até
+/// pararem. Parado, não pede mais quadros.
+fn follow(ui: &egui::Ui, ready: &Ready, pane: &mut Pane) {
+    let Some(follow) = &mut pane.follow else {
+        return;
+    };
+    let moving = follow.advance(ui.input(|input| input.unstable_dt));
+    for (node, point) in follow.positions() {
+        let path = &ready.graph.nodes[node].path;
+        if let Some(position) = pane.positions.get_mut(path) {
+            *position = point;
+        } else {
+            pane.positions.insert(path.clone(), point);
+        }
+    }
+    if moving {
+        ui.ctx().request_repaint();
+    } else if pane.drag.is_none() {
+        pane.follow = None;
+    }
+}
+
+/// O destaque da nota sob o ponteiro: ela, as ligadas a ela e a força (0 a 1) com que o resto
+/// se apaga. A força entra e sai aos poucos, para o grafo não piscar enquanto o ponteiro passa.
+fn focus(
+    ui: &egui::Ui,
+    id: egui::Id,
+    view: &View,
+    hovered: Option<usize>,
+) -> (std::collections::HashSet<usize>, f32) {
+    let id = id.with("focus");
+    let strength = ui.ctx().animate_bool_with_time(id, hovered.is_some(), 0.18);
+    if let Some(node) = hovered {
+        ui.data_mut(|data| data.insert_temp(id, node));
+    }
+    let mut near = std::collections::HashSet::new();
+    if strength > 0.0
+        && let Some(node) = hovered.or_else(|| ui.data(|data| data.get_temp(id)))
+    {
+        near.insert(node);
+        for edge in &view.edges {
+            if edge.from == node {
+                near.insert(edge.to);
+            } else if edge.to == node {
+                near.insert(edge.from);
+            }
+        }
+    }
+    (near, strength)
 }
 
 fn paint(
@@ -1490,12 +1721,17 @@ fn paint(
         view,
         geometry,
         labels,
+        communities,
+        central,
         ..
     } = scene;
     let screen = |node| screen_position(pane, &ready.graph, geometry, node, rect);
     let radius = |node| node_radius(pane, scene, node);
     let pointer = response.hover_pos();
     let hovered = pointer.and_then(|pointer| node_at(pane, ready, scene, rect, pointer));
+    let (near, strength) = focus(ui, response.id, view, hovered);
+    let dim = |lit: bool| if lit { 1.0 } else { 1.0 - 0.78 * strength };
+    let by_topic = pane.preferences.display.colors == ColorMode::Communities;
     let graph = &ready.graph;
     let root = ready.key.root.as_deref().and_then(|path| graph.node(path));
     let current = pane
@@ -1538,12 +1774,19 @@ fn paint(
         let active = hovered == Some(edge.from) || hovered == Some(edge.to);
         let color = if active {
             theme::accent(ui)
+        } else if by_topic
+            && let Some(community) = communities[edge.from]
+            && communities[edge.to] == Some(community)
+        {
+            community_color(ui, community).gamma_multiply(0.38)
         } else {
-            ui.visuals().weak_text_color().gamma_multiply(0.42)
+            ui.visuals()
+                .weak_text_color()
+                .gamma_multiply(if by_topic { 0.26 } else { 0.42 })
         };
         let stroke = Stroke::new(
             pane.preferences.display.thickness.max(0.25),
-            color.gamma_multiply(opacity),
+            color.gamma_multiply(opacity * dim(active)),
         );
         if pane.preferences.display.arrows && (end - start).length() > radius * 2.0 {
             let direction = (end - start).normalized();
@@ -1574,6 +1817,12 @@ fn paint(
         {
             let rgba = ready.key.options.groups[group].color;
             Color32::from_rgba_unmultiplied(rgba[0], rgba[1], rgba[2], rgba[3])
+        } else if by_topic
+            && node.kind != Kind::Unresolved
+            && Some(index) != root
+            && let Some(community) = communities[index]
+        {
+            community_color(ui, community)
         } else if Some(index) == root || hovered == Some(index) {
             theme::accent(ui)
         } else {
@@ -1584,7 +1833,11 @@ fn paint(
                 Kind::Note => ui.visuals().weak_text_color(),
             }
         };
-        painter.circle_filled(point, size * opacity.sqrt(), color.gamma_multiply(opacity));
+        painter.circle_filled(
+            point,
+            size * opacity.sqrt(),
+            color.gamma_multiply(opacity * dim(near.contains(&index))),
+        );
         if ui_probe::enabled() {
             ui_probe::record(
                 ui.ctx(),
@@ -1599,13 +1852,16 @@ fn paint(
     let fade =
         ((pane.preferences.camera.zoom * 2.0_f32.powf(-pane.preferences.display.fade) - 0.3) / 0.7)
             .clamp(0.0, 1.0);
-    for index in hovered.into_iter().chain(
+    for (index, central) in hovered.map(|index| (index, false)).into_iter().chain(
         labels
             .iter()
-            .copied()
-            .filter(|index| Some(*index) != hovered),
+            .enumerate()
+            .map(|(position, &index)| (index, position < *central))
+            .filter(|(index, _)| Some(*index) != hovered),
     ) {
         let opacity = node_opacity(pane, scene, index);
+        // A nota central dá nome ao grupo: aparece mesmo com o grafo inteiro na tela.
+        let fade = if central { fade.max(0.95) } else { fade } * dim(near.contains(&index));
         if opacity <= 0.0 {
             continue;
         }
