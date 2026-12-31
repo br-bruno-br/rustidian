@@ -269,7 +269,7 @@ fn prints_readme_quadro_do_diagrama() {
 fn prints_readme_grafo_assuntos() {
     let mut session = grafo();
     gravar(&mut session, "grafo-assuntos.png");
-    let _ = arrastar(&mut session, "Jardim.md", egui::vec2(-110.0, 70.0));
+    let _ = arrastar(&mut session, "Jardim.md", egui::vec2(60.0, 90.0));
     let _ = session.harness.render();
     gravar(&mut session, "grafo-arrastando.png");
     super::prints_readme::vestir(&mut session, Palette::MidnightIce, false);

@@ -45,7 +45,21 @@ fn render(source: &str, dark: bool) -> Result<String, String> {
         options.theme = mermaid_rs_renderer::Theme::dark();
     }
     options.theme.font_family = "Inter".into();
-    mermaid_rs_renderer::render_with_options(source, options).map_err(|error| error.to_string())
+    mermaid_rs_renderer::render_with_options(source, options)
+        .map(without_background)
+        .map_err(|error| error.to_string())
+}
+
+/// Tira o retângulo de fundo, que vem logo depois da abertura do `<svg>`: o fundo é o do quadro,
+/// na cor da paleta em uso.
+fn without_background(mut svg: String) -> String {
+    let opening = svg.find('>').map_or(0, |end| end + 1);
+    if svg[opening..].starts_with("<rect ")
+        && let Some(end) = svg[opening..].find("/>")
+    {
+        svg.replace_range(opening..opening + end + 2, "");
+    }
+    svg
 }
 
 fn svg_paths(svg: &str) -> Result<(String, egui::Vec2), String> {
@@ -208,6 +222,8 @@ mod tests {
         for dark in [false, true] {
             let svg = super::render("flowchart LR\n A[Write] --> B[Read]", dark).unwrap();
             assert!(svg.contains("<svg") && svg.contains("Write") && svg.contains("Read"));
+            let opening = svg.find('>').unwrap() + 1;
+            assert!(!svg[opening..].starts_with("<rect "), "sem fundo próprio");
             let (paths, size) = super::svg_paths(&svg).unwrap();
             assert!(paths.contains("<path") && !paths.contains("<text"));
             assert!(size.x > 100.0 && size.y > 30.0);

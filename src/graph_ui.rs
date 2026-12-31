@@ -501,7 +501,7 @@ impl Manager {
                     if settings.clicked() {
                         pane.preferences.settings = !pane.preferences.settings;
                     }
-                    let fit = ui.button("Fit");
+                    let fit = ui.button(rustidian::i18n::t("Fit"));
                     ui_probe::record(ui.ctx(), "fit", fit.rect);
                     if fit.clicked() {
                         pane.fit = true;

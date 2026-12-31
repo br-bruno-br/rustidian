@@ -17,6 +17,10 @@ mod code_ui;
 mod dataview_ui;
 #[cfg(not(test))]
 #[allow(dead_code, unused_imports)]
+#[path = "../src/diagram_view.rs"]
+mod diagram_view;
+#[cfg(not(test))]
+#[allow(dead_code, unused_imports)]
 #[path = "../src/diagrams.rs"]
 mod diagrams;
 #[cfg(not(test))]

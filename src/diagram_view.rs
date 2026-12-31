@@ -210,8 +210,11 @@ fn canvas(
     ui.scope_builder(
         egui::UiBuilder::new()
             .id_salt((id, "diagram-tools"))
-            .max_rect(rect.shrink(6.0))
-            .layout(egui::Layout::right_to_left(egui::Align::Min)),
+            .max_rect(Rect::from_min_size(
+                rect.min + Vec2::splat(6.0),
+                egui::vec2(rect.width() - 12.0, theme::space::CONTROL),
+            ))
+            .layout(egui::Layout::right_to_left(egui::Align::Center)),
         |ui| {
             ui.set_clip_rect(rect.intersect(ui.clip_rect()));
             if !over && !full {
@@ -241,13 +244,22 @@ fn canvas(
         },
     );
     if full {
-        ui.painter().text(
-            rect.center_bottom() - egui::vec2(0.0, 14.0),
-            egui::Align2::CENTER_BOTTOM,
-            t("Drag to move · mouse wheel to zoom · Esc to close"),
+        let visuals = ui.visuals();
+        let hint = ui.painter().layout_no_wrap(
+            t("Drag to move · mouse wheel to zoom · Esc to close").to_owned(),
             egui::FontId::proportional(12.0),
-            ui.visuals().weak_text_color(),
+            visuals.weak_text_color(),
         );
+        let place = egui::Align2::CENTER_BOTTOM
+            .anchor_size(rect.center_bottom() - egui::vec2(0.0, 16.0), hint.size());
+        // Com fundo próprio: o desenho pode passar por baixo.
+        ui.painter().rect_filled(
+            place.expand2(egui::vec2(12.0, 6.0)),
+            8.0,
+            visuals.window_fill,
+        );
+        ui.painter()
+            .galley(place.min, hint, visuals.weak_text_color());
     }
     if fit_all {
         view = View::whole(diagram, rect.size());
