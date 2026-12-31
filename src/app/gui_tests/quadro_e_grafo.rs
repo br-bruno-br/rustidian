@@ -151,6 +151,21 @@ fn em_tela_cheia_os_atalhos_nao_agem_atras_e_o_esc_nao_fecha_a_busca() {
 }
 
 #[test]
+fn em_tela_cheia_ainda_da_para_sair_do_app() {
+    let text = fluxo();
+    let mut session = abrir(&[("Fluxo.md", &text)], Palette::MidnightIce, true);
+    leitura(&mut session, "Fluxo.md");
+    esperar_quadro(&mut session);
+    session.click_label("Tela cheia");
+    session.key(CTRL, egui::Key::Q);
+    assert!(session.app().pending.is_some());
+    // O Esc é da pergunta, que está por cima; a tela cheia continua.
+    session.key(NONE, egui::Key::Escape);
+    assert!(session.app().pending.is_none());
+    assert!(crate::diagram_view::is_full(&session.app().ctx));
+}
+
+#[test]
 fn o_zoom_de_um_diagrama_nao_muda_quando_outro_esta_em_edicao() {
     let bloco = "```mermaid\nflowchart LR\n    A[Um] --> B[Dois]\n```\n";
     let text = format!("Topo\n\n{bloco}\nMeio\n\n{bloco}");

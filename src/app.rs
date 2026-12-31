@@ -3188,6 +3188,15 @@ impl NotesApp {
         }
     }
 
+    fn quit_shortcut(&mut self, ctx: &egui::Context) {
+        if let Some(question) = crate::window::quit_question(ctx, || self.dirty()) {
+            self.pending = Some(match question {
+                crate::window::QuitQuestion::Quit => Pending::ConfirmQuit,
+                crate::window::QuitQuestion::UnsavedChanges => Pending::Quit,
+            });
+        }
+    }
+
     fn shortcuts(&mut self, ctx: &egui::Context) {
         if self.pending.is_some() || self.conflict_visible() {
             return;
@@ -3203,8 +3212,12 @@ impl NotesApp {
             || self.file_move.active()
             || self.replace.active()
             || self.capture.is_open()
-            || crate::diagram_view::is_full(ctx)
         {
+            return;
+        }
+        if crate::diagram_view::is_full(ctx) {
+            // Sair do app continua valendo; o resto agiria na nota escondida atrás do diagrama.
+            self.quit_shortcut(ctx);
             return;
         }
         // Atalhos configuráveis (item 21): a captura da página de Atalhos e os personalizados,
@@ -3287,12 +3300,7 @@ impl NotesApp {
                 self.step_tab(false);
             }
         }
-        if let Some(question) = crate::window::quit_question(ctx, || self.dirty()) {
-            self.pending = Some(match question {
-                crate::window::QuitQuestion::Quit => Pending::ConfirmQuit,
-                crate::window::QuitQuestion::UnsavedChanges => Pending::Quit,
-            });
-        }
+        self.quit_shortcut(ctx);
         // Com um diálogo aberto, abrir ou fechar abas faria o que ele confirmar cair em outra nota.
         if self.dialog.is_none() {
             if ctx.input_mut(|i| {

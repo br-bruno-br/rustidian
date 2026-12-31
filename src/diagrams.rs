@@ -45,19 +45,26 @@ fn render(source: &str, dark: bool) -> Result<String, String> {
         options.theme = mermaid_rs_renderer::Theme::dark();
     }
     options.theme.font_family = "Inter".into();
+    let background = options.theme.background.clone();
     mermaid_rs_renderer::render_with_options(source, options)
-        .map(without_background)
+        .map(|svg| without_background(svg, &background))
         .map_err(|error| error.to_string())
 }
 
 /// Tira o retângulo de fundo, que vem logo depois da abertura do `<svg>`: o fundo é o do quadro,
-/// na cor da paleta em uso.
-fn without_background(mut svg: String) -> String {
+/// na cor da paleta em uso. Gráfico XY e linha do tempo pintam um segundo, também na origem.
+fn without_background(mut svg: String, background: &str) -> String {
     let opening = svg.find('>').map_or(0, |end| end + 1);
     if svg[opening..].starts_with("<rect ")
         && let Some(end) = svg[opening..].find("/>")
     {
         svg.replace_range(opening..opening + end + 2, "");
+    }
+    if let Some(start) = svg.find("<rect x=\"0\" y=\"0\" ")
+        && let Some(end) = svg[start..].find("/>")
+        && svg[start..start + end].ends_with(&format!("fill=\"{background}\""))
+    {
+        svg.replace_range(start..start + end + 2, "");
     }
     svg
 }
@@ -217,6 +224,22 @@ pub fn show(ui: &mut egui::Ui, source: &str, ordinal: usize) -> egui::Response {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn nenhum_tipo_traz_fundo_proprio() {
+        for source in [
+            "flowchart TD\n A[Um] --> B[Dois]",
+            "xychart-beta\n title \"Vendas\"\n x-axis [jan, fev]\n y-axis \"Total\" 0 --> 10\n bar [3, 7]",
+            "timeline\n title Obra\n 2024 : Projeto\n 2025 : Entrega",
+        ] {
+            for dark in [false, true] {
+                let svg = super::render(source, dark).unwrap();
+                let opening = svg.find('>').unwrap() + 1;
+                assert!(!svg[opening..].starts_with("<rect "), "{source}");
+                assert!(!svg.contains("<rect x=\"0\" y=\"0\" "), "{source}");
+            }
+        }
+    }
+
     #[test]
     fn native_mermaid_renders_nodes_in_both_themes() {
         for dark in [false, true] {
