@@ -53,6 +53,7 @@ mod rev_f5c;
 mod rev_quadro;
 mod rolar_selecao;
 mod substituir;
+mod sync_progresso;
 mod tabela;
 mod tabela_formatar;
 mod tabela_quebra;

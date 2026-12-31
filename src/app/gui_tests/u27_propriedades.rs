@@ -90,3 +90,135 @@ fn edicao_que_mexeria_no_resto_e_recusada_com_aviso() {
     assert!(session.has_label("Edite esta propriedade no modo Fonte"));
     assert_eq!(session.active_text(), nota);
 }
+
+const CONCEITO: &str = "---\ntipo: conceito\ntags:\n- a\n- b\nnota: 5\n---\n\nCorpo.\n";
+
+/// Escolhe o tipo da propriedade de número `linha` pelo menu do ícone dela.
+fn trocar_tipo(session: &mut Session, linha: usize, tipo: &str) {
+    // O ícone do tipo é o primeiro botão da linha, à esquerda do nome.
+    let nome = ["tipo", "tags", "nota"][linha];
+    let rect = session.harness.get_by_label(nome).rect();
+    let pos = egui::pos2(rect.left() - 16.0, rect.center().y);
+    for pressed in [true, false] {
+        session.harness.event(egui::Event::PointerMoved(pos));
+        session.harness.event(egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+        session.settle();
+    }
+    session.click_label(tipo);
+    session.settle();
+}
+
+#[test]
+fn ctrl_z_desfaz_a_troca_de_tipo_e_ctrl_y_refaz() {
+    let mut session = propriedades(CONCEITO);
+    trocar_tipo(&mut session, 0, "Caixa de seleção");
+    let trocada = CONCEITO.replace("tipo: conceito", "tipo: false");
+    assert_eq!(session.active_text(), trocada);
+    session.key(CTRL, egui::Key::Z);
+    assert_eq!(session.active_text(), CONCEITO, "Ctrl+Z");
+    session.key(CTRL, egui::Key::Y);
+    assert_eq!(session.active_text(), trocada, "Ctrl+Y");
+    session.key(CTRL, egui::Key::Z);
+    session.assert_saved("Props.md", CONCEITO.as_bytes(), "desfeito e salvo");
+}
+
+#[test]
+fn voltar_ao_tipo_de_antes_devolve_o_valor() {
+    let mut session = propriedades(CONCEITO);
+    trocar_tipo(&mut session, 0, "Caixa de seleção");
+    trocar_tipo(&mut session, 0, "Texto");
+    assert_eq!(session.active_text(), CONCEITO);
+    // Uma lista passa por caixa de seleção e por texto, e volta com os dois itens.
+    trocar_tipo(&mut session, 1, "Caixa de seleção");
+    trocar_tipo(&mut session, 1, "Texto");
+    assert!(session.active_text().contains("tags: a, b\n"));
+    trocar_tipo(&mut session, 1, "Lista");
+    assert_eq!(session.active_text(), CONCEITO);
+}
+
+#[test]
+fn digitar_num_valor_e_um_passo_e_o_historico_do_corpo_continua() {
+    let mut session = propriedades(CONCEITO);
+    session.key(CTRL, egui::Key::End);
+    session.edit("Props", "Live preview");
+    session.type_text("Mais.");
+    let com_corpo = session.active_text();
+    assert_ne!(com_corpo, CONCEITO);
+    session.click_value("conceito");
+    session.key(egui::Modifiers::NONE, egui::Key::End);
+    for letra in ["x", "y", "z"] {
+        session.type_text(letra);
+    }
+    assert!(session.active_text().contains("tipo: conceitoxyz"));
+    session.key(CTRL, egui::Key::Z);
+    assert_eq!(
+        session.active_text(),
+        com_corpo,
+        "um Ctrl+Z tira as três letras"
+    );
+    // Com o foco no campo, o próximo passo é do corpo: nada muda até o cursor ir para ele.
+    session.key(CTRL, egui::Key::Z);
+    assert_eq!(session.active_text(), com_corpo);
+    session.edit("Props", "Live preview");
+    session.key(CTRL, egui::Key::Z);
+    assert_eq!(
+        session.active_text(),
+        CONCEITO,
+        "o desfazer do corpo não se perdeu"
+    );
+}
+
+#[test]
+fn ctrl_z_nao_desfaz_o_que_veio_de_outro_aparelho() {
+    let mut session = propriedades(CONCEITO);
+    trocar_tipo(&mut session, 0, "Caixa de seleção");
+    session.key(CTRL, egui::Key::S);
+    let de_fora = session.active_text().replace("nota: 5", "nota: 6");
+    std::fs::write(session.path("Props.md"), &de_fora).unwrap();
+    super::historico::refresh(&mut session);
+    session.wait_for(|app| app.tabs[app.active].document.text.contains("nota: 6"));
+    session.key(CTRL, egui::Key::Z);
+    assert_eq!(session.active_text(), de_fora, "sem foco");
+    session.edit("Props", "Live preview");
+    session.key(CTRL, egui::Key::Z);
+    assert_eq!(session.active_text(), de_fora, "com o cursor no corpo");
+}
+
+#[test]
+fn com_o_painel_recolhido_nenhum_valor_segura_o_ctrl_z() {
+    let mut session = propriedades(CONCEITO);
+    session.click_value("conceito");
+    let ctx = session.app().ctx.clone();
+    assert!(session.app().properties.editing(&ctx));
+    session.click_label("Propriedades");
+    session.settle();
+    assert!(!session.app().properties.editing(&ctx));
+}
+
+#[test]
+fn ctrl_z_desfaz_adicionar_propriedade() {
+    let mut session = propriedades("Corpo.\n");
+    session.app_mut().ask(Dialog::AddProperty);
+    session.wait_for(|app| app.dialog == Some(Dialog::AddProperty) && !app.dialog_focus);
+    session.type_text("autor");
+    session.key(egui::Modifiers::NONE, egui::Key::Enter);
+    session.wait_for(|app| app.dialog.is_none());
+    session.settle();
+    assert!(session.active_text().contains("autor:"));
+    session.key(CTRL, egui::Key::Z);
+    assert_eq!(session.active_text(), "Corpo.\n");
+}
+
+#[test]
+fn com_o_cursor_no_corpo_ctrl_z_tambem_desfaz_a_propriedade() {
+    let mut session = propriedades(CONCEITO);
+    trocar_tipo(&mut session, 0, "Caixa de seleção");
+    session.edit("Props", "Live preview");
+    session.key(CTRL, egui::Key::Z);
+    assert_eq!(session.active_text(), CONCEITO);
+}

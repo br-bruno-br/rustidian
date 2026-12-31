@@ -208,7 +208,7 @@ fn mostrar(ui: &mut egui::Ui, total: usize, meta: u32) {
         texto.push_str(t("Goal reached"));
     }
     ui.horizontal(|ui| {
-        barrinha(ui, fracao(total, meta), cores);
+        barrinha(ui, 48.0, fracao(total, meta), cores);
         let rotulo = RichText::new(texto).size(11.0);
         let rotulo = match cores.rotulo {
             Some(cor) => rotulo.color(cor),
@@ -219,10 +219,10 @@ fn mostrar(ui: &mut egui::Ui, total: usize, meta: u32) {
     });
 }
 
-/// A barrinha de 48 por 6: o trilho inteiro e, por cima, a parte feita. Pintada aqui porque a
+/// A barrinha de 6 de altura: o trilho inteiro e, por cima, a parte feita. Pintada aqui porque a
 /// `ProgressBar` do egui fixa o trilho no fundo extremo do tema, que some na barra de status.
-fn barrinha(ui: &mut egui::Ui, fracao: f32, cores: CoresBarra) {
-    let (area, resposta) = ui.allocate_exact_size(egui::vec2(48.0, 6.0), egui::Sense::hover());
+pub(crate) fn barrinha(ui: &mut egui::Ui, largura: f32, fracao: f32, cores: CoresBarra) {
+    let (area, resposta) = ui.allocate_exact_size(egui::vec2(largura, 6.0), egui::Sense::hover());
     resposta.widget_info(|| {
         let mut info = egui::WidgetInfo::new(egui::accesskit::Role::ProgressIndicator);
         info.value = Some(f64::from(fracao * 100.0).floor());
