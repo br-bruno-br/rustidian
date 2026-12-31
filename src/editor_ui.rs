@@ -598,6 +598,42 @@ pub fn undo_property_edit(
     if !undo && !redo {
         return;
     }
+    // Num quadro lento, o que se digitou antes da tecla chega junto com ela, e é isso que o
+    // editor tem de desfazer primeiro.
+    let typed_first = in_body
+        && ui.input(|input| {
+            input
+                .events
+                .iter()
+                .take_while(|event| {
+                    !matches!(
+                        event,
+                        egui::Event::Key {
+                            key: Key::Z | Key::Y,
+                            pressed: true,
+                            modifiers,
+                            ..
+                        } if modifiers.command
+                    )
+                })
+                .any(|event| {
+                    matches!(
+                        event,
+                        egui::Event::Text(_)
+                            | egui::Event::Paste(_)
+                            | egui::Event::Cut
+                            | egui::Event::Ime(_)
+                            | egui::Event::Key {
+                                key: Key::Backspace | Key::Delete | Key::Enter | Key::Tab,
+                                pressed: true,
+                                ..
+                            }
+                    )
+                })
+        });
+    if typed_first {
+        return;
+    }
     let consume = || {
         ui.input_mut(|input| {
             input.consume_key(egui::Modifiers::COMMAND, Key::Z);
