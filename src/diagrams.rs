@@ -1,4 +1,5 @@
 //! Native Mermaid rendering, once per source/theme, away from the UI thread.
+use crate::diagram_view::{self, Diagram};
 use eframe::egui;
 use std::{
     collections::VecDeque,
@@ -44,7 +45,28 @@ fn render(source: &str, dark: bool) -> Result<String, String> {
         options.theme = mermaid_rs_renderer::Theme::dark();
     }
     options.theme.font_family = "Inter".into();
-    mermaid_rs_renderer::render_with_options(source, options).map_err(|error| error.to_string())
+    let background = options.theme.background.clone();
+    mermaid_rs_renderer::render_with_options(source, options)
+        .map(|svg| without_background(svg, &background))
+        .map_err(|error| error.to_string())
+}
+
+/// Tira o retângulo de fundo, que vem logo depois da abertura do `<svg>`: o fundo é o do quadro,
+/// na cor da paleta em uso. Gráfico XY e linha do tempo pintam um segundo, também na origem.
+fn without_background(mut svg: String, background: &str) -> String {
+    let opening = svg.find('>').map_or(0, |end| end + 1);
+    if svg[opening..].starts_with("<rect ")
+        && let Some(end) = svg[opening..].find("/>")
+    {
+        svg.replace_range(opening..opening + end + 2, "");
+    }
+    if let Some(start) = svg.find("<rect x=\"0\" y=\"0\" ")
+        && let Some(end) = svg[start..].find("/>")
+        && svg[start..start + end].ends_with(&format!("fill=\"{background}\""))
+    {
+        svg.replace_range(start..start + end + 2, "");
+    }
+    svg
 }
 
 fn svg_paths(svg: &str) -> Result<(String, egui::Vec2), String> {
@@ -147,7 +169,7 @@ impl Renderer {
     }
 }
 
-pub fn image(ui: &egui::Ui, source: &str) -> Result<Option<(String, egui::Vec2)>, String> {
+pub fn image(ui: &egui::Ui, source: &str) -> Result<Option<Diagram>, String> {
     let renderer = ui.ctx().data_mut(|data| {
         Arc::clone(
             data.get_temp_mut_or_insert_with(egui::Id::unique("mermaid-renderer"), || {
@@ -170,26 +192,21 @@ pub fn image(ui: &egui::Ui, source: &str) -> Result<Option<(String, egui::Vec2)>
             natural,
         } => {
             crate::ui_probe::metric(ui.ctx(), "diagram-render-us", micros as f32);
-            let width = ui.available_width().min(natural.x).max(1.0);
-            match ui
-                .ctx()
-                .try_load_image(&uri, egui::load::SizeHint::Width(width.ceil() as u32))
-            {
-                Ok(egui::load::ImagePoll::Ready { .. }) => {
-                    let size = natural * (width / natural.x.max(1.0)).min(1.0);
-                    Ok(Some((uri, size)))
-                }
-                Ok(egui::load::ImagePoll::Pending { .. }) => Ok(None),
-                Err(error) => Err(error.to_string()),
-            }
+            Ok(Some(Diagram {
+                uri,
+                natural,
+                source: source.to_owned(),
+            }))
         }
     }
 }
 
 pub fn show(ui: &mut egui::Ui, source: &str, ordinal: usize) -> egui::Response {
     ui.vertical(|ui| match image(ui, source) {
-        Ok(Some((uri, size))) => {
-            let response = ui.add(egui::Image::new(uri).fit_to_exact_size(size));
+        Ok(Some(diagram)) => {
+            let size = diagram_view::frame_size(&diagram, ui.available_width());
+            let (id, rect) = ui.allocate_space(size);
+            let response = diagram_view::show(ui, rect, id.with(ordinal), &diagram);
             crate::ui_probe::record(ui.ctx(), "mermaid-diagram", response.rect);
         }
         Ok(None) => {
@@ -208,10 +225,28 @@ pub fn show(ui: &mut egui::Ui, source: &str, ordinal: usize) -> egui::Response {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn nenhum_tipo_traz_fundo_proprio() {
+        for source in [
+            "flowchart TD\n A[Um] --> B[Dois]",
+            "xychart-beta\n title \"Vendas\"\n x-axis [jan, fev]\n y-axis \"Total\" 0 --> 10\n bar [3, 7]",
+            "timeline\n title Obra\n 2024 : Projeto\n 2025 : Entrega",
+        ] {
+            for dark in [false, true] {
+                let svg = super::render(source, dark).unwrap();
+                let opening = svg.find('>').unwrap() + 1;
+                assert!(!svg[opening..].starts_with("<rect "), "{source}");
+                assert!(!svg.contains("<rect x=\"0\" y=\"0\" "), "{source}");
+            }
+        }
+    }
+
+    #[test]
     fn native_mermaid_renders_nodes_in_both_themes() {
         for dark in [false, true] {
             let svg = super::render("flowchart LR\n A[Write] --> B[Read]", dark).unwrap();
             assert!(svg.contains("<svg") && svg.contains("Write") && svg.contains("Read"));
+            let opening = svg.find('>').unwrap() + 1;
+            assert!(!svg[opening..].starts_with("<rect "), "sem fundo próprio");
             let (paths, size) = super::svg_paths(&svg).unwrap();
             assert!(paths.contains("<path") && !paths.contains("<text"));
             assert!(size.x > 100.0 && size.y > 30.0);

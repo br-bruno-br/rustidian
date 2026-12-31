@@ -8,6 +8,7 @@ mod canvas_ui;
 mod code_ui;
 #[path = "dataview/ui.rs"]
 mod dataview_ui;
+mod diagram_view;
 mod diagrams;
 mod editor_ui;
 mod explorer_selection;

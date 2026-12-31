@@ -93,6 +93,24 @@ pub fn t(english: &str) -> &str {
         "Display" => "Exibição",
         "Forces" => "Forças",
         "Link direction" => "Direção dos links",
+        "Topics" => "Assuntos",
+        // Quadro do diagrama
+        "Full screen" => "Tela cheia",
+        "Rendering the diagram…" => "Renderizando o diagrama…",
+        "Close full screen" => "Fechar tela cheia",
+        "Zoom in" => "Aproximar",
+        "Zoom out" => "Afastar",
+        "Show the whole diagram" => "Mostrar o diagrama inteiro",
+        "Drag to move · mouse wheel to zoom · Esc to close" => {
+            "Arraste para andar · a roda do mouse dá zoom · Esc fecha"
+        }
+        "Arrangement" => "Organização",
+        "By topic" => "Por assunto",
+        "Free" => "Livre",
+        "Each color is a set of notes with many links between them." => {
+            "Cada cor é um conjunto de notas muito ligadas entre si."
+        }
+        "Linked notes follow the drag" => "Notas ligadas acompanham o arrasto",
         "Tags" => "Tags",
         // Menu de edição
         "Cut" => "Recortar",

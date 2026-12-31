@@ -58,7 +58,7 @@ pub(super) fn abrir_tam(
     session
 }
 
-fn abrir(arquivos: &[(&str, &str)], paleta: Palette, escuro: bool) -> Session {
+pub(super) fn abrir(arquivos: &[(&str, &str)], paleta: Palette, escuro: bool) -> Session {
     abrir_alto(arquivos, paleta, escuro, ALTURA)
 }
 
@@ -80,7 +80,7 @@ fn nota(session: &mut Session, caminho: &str) {
     session.settle();
 }
 
-fn leitura(session: &mut Session, caminho: &str) {
+pub(super) fn leitura(session: &mut Session, caminho: &str) {
     nota(session, caminho);
     session.command("Reading view");
     session.settle();

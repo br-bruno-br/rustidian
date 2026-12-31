@@ -45,6 +45,7 @@ mod pendencias_a5a7;
 mod pendencias_a8a9;
 mod prints;
 mod prints_readme;
+mod quadro_e_grafo;
 mod quadro_h2h3;
 mod quadro_vivo;
 mod query_leitura;
