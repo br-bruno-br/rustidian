@@ -545,10 +545,8 @@ pub fn forget_stale_history(
 ) {
     let mut state = document_history(ctx, root, &document.path);
     let cursor = state.cursor.char_range().unwrap_or_default();
-    // Alimentar uma cópia com o texto só a deixa "em mudança" se ele for diferente do último passo.
-    let mut probe = state.undoer();
-    probe.feed_state(0.0, &(cursor, document.text.clone()));
-    if probe.is_in_flux() {
+    let undoer = state.undoer();
+    if undoer.knows(&(cursor, document.text.clone())) == Some(false) {
         state.clear_undoer();
     }
 }

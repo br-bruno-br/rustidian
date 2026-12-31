@@ -190,6 +190,36 @@ fn ctrl_z_nao_desfaz_o_que_veio_de_outro_aparelho() {
 }
 
 #[test]
+fn ctrl_z_nao_desfaz_o_que_mudou_fora_enquanto_a_aba_mostrava_outra_nota() {
+    let mut session = propriedades(CONCEITO);
+    trocar_tipo(&mut session, 0, "Caixa de seleção");
+    session.key(CTRL, egui::Key::S);
+    let abas = session.app().tabs.len();
+    session.open_note("Second");
+    assert_eq!(session.app().tabs.len(), abas, "a mesma aba");
+    let de_fora = CONCEITO.replace("nota: 5", "nota: 6");
+    std::fs::write(session.path("Props.md"), &de_fora).unwrap();
+    super::historico::refresh(&mut session);
+    session.open_note("Props");
+    session.settle();
+    assert_eq!(session.active_text(), de_fora);
+    session.key(CTRL, egui::Key::Z);
+    assert_eq!(session.active_text(), de_fora);
+}
+
+#[test]
+fn ir_a_outra_nota_e_voltar_mantem_o_desfazer() {
+    let mut session = propriedades(CONCEITO);
+    trocar_tipo(&mut session, 0, "Caixa de seleção");
+    session.key(CTRL, egui::Key::S);
+    session.open_note("Second");
+    session.open_note("Props");
+    session.settle();
+    session.key(CTRL, egui::Key::Z);
+    assert_eq!(session.active_text(), CONCEITO);
+}
+
+#[test]
 fn com_o_painel_recolhido_nenhum_valor_segura_o_ctrl_z() {
     let mut session = propriedades(CONCEITO);
     session.click_value("conceito");
