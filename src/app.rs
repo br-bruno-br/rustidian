@@ -6208,10 +6208,10 @@ impl NotesApp {
             ui.data_mut(|data| data.insert_temp(caret_key, id));
         }
         if let Some(vault) = &self.vault {
-            // Aba nova de uma nota que mudou no disco enquanto estava fechada.
-            let opened = egui::Id::unique(("note-history-checked", tab.id(), &tab.document.path));
-            if ui.data(|data| data.get_temp::<bool>(opened)).is_none() {
-                ui.data_mut(|data| data.insert_temp(opened, true));
+            // A nota que acabou de entrar nesta aba pode ter mudado no disco enquanto estava fechada.
+            let last = egui::Id::unique(("note-history-checked", tab.id()));
+            if ui.data(|data| data.get_temp::<PathBuf>(last)).as_ref() != Some(&tab.document.path) {
+                ui.data_mut(|data| data.insert_temp(last, tab.document.path.clone()));
                 crate::editor_ui::forget_stale_history(ui.ctx(), &vault.root, &tab.document);
             }
             let shared =
