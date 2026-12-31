@@ -184,6 +184,25 @@ The same note (a travel plan) in each palette. Switch in **Settings → Appearan
 - **Brazilian Portuguese interface** and **pt-BR spell checker** (dictionary downloaded on request and checked by sha256).
 - **Multiple cursors**: Alt+click adds a cursor, Ctrl+D selects the next occurrence, Ctrl+Alt+Up/Down adds one above or below; typing applies to all of them, and one Ctrl+Z undoes it all.
 - **`/` menu, right-click and palette** insert the same blocks: headings, lists, task, table, callout, code, equation, Mermaid, image, embedded note and a clickable table of contents. The **selection toolbar** formats text, including underline and coloured highlight.
+- **Columns, comments and link cards**, on desktop and Android, in plain Markdown:
+
+<p align="center"><img src="docs/images/readme/blocos.png" width="820" alt="Note with three task columns, a comment in the margin and link cards"></p>
+
+```markdown
+> [!multi-column]
+>
+> > [!todo] To do
+> > - [ ] Buy paint
+>
+> > [!success] Done
+> > - [x] Painter's visit
+
+The work should take ==two weeks==%%Ana 2026-12-29: confirm the deadline%%.
+
+[Renovation budget](https://docs.google.com/spreadsheets/d/example)
+```
+
+  On a narrow screen the columns stack. The comment shows beside the text, with **Resolve**, and is left out of exports. A line with only a link becomes a card, without fetching anything from the internet.
 - **Properties** edited in the panel without rewriting the header: comments, order and line endings stay as they were. A `[[link]]` in a property is clickable.
 - **Safe renaming**: links inside code are left alone, notes with the same name in different folders are disambiguated, and with "Update links" off the app asks first.
 - **Unlinked mentions**: the backlinks panel lists notes that mention the open note's title, and **Link** turns the mention into a `[[link]]`.
@@ -259,7 +278,7 @@ flowchart LR
 ```
 
 - **End-to-end sync**: `nota-cripto` encrypts on the device; the server (`nota-servidor`) stores only ciphertext. Every device keeps a full copy and works offline. If a note changed on both sides, both versions are kept.
-- **Android** (early stage, Dioxus): list, search, autosaving editor with a formatting bar above the keyboard, gallery images, formatted reading, trash, and sync with the same engine as the desktop. The passphrase never goes to a file.
+- **Android** (early stage, Dioxus): list, search, autosaving editor with a formatting bar above the keyboard, gallery images, columns, comments and link cards, light and dark theme, formatted reading, trash, and sync with the same engine as the desktop. The passphrase never goes to a file.
 - **`nota`, Rustidian without a screen**, for servers and AI agents:
 
 ```sh

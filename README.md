@@ -182,6 +182,25 @@ A mesma nota (um roteiro de viagem) em cada paleta. Troca em **Configurações �
 - **Interface em português do Brasil** e **corretor ortográfico pt-BR** (dicionário baixado pelo botão "Baixar dicionário pt-BR" e conferido por sha256).
 - **Vários cursores**: Alt+clique acrescenta um cursor, Ctrl+D seleciona a próxima ocorrência, Ctrl+Alt+↑/↓ sobe ou desce um cursor; o que se digita vale em todos, e um Ctrl+Z desfaz tudo junto.
 - **Menu `/`, botão direito e paleta** inserem os mesmos blocos: títulos, listas, tarefa, tabela, callout, código, equação, Mermaid, imagem, nota incorporada e sumário clicável. A **barra de seleção** formata o texto, com sublinhado e destaque colorido.
+- **Colunas, comentários e cartões de link**, no computador e no Android, em Markdown comum:
+
+<p align="center"><img src="docs/images/readme/blocos.png" width="820" alt="Nota com três colunas de tarefas, um comentário na margem e cartões de link"></p>
+
+```markdown
+> [!multi-column]
+>
+> > [!todo] A fazer
+> > - [ ] Comprar tinta
+>
+> > [!success] Feito
+> > - [x] Visita do pintor
+
+A obra deve durar ==duas semanas==%%Ana 2026-12-29: confirmar o prazo%%.
+
+[Orçamento da obra](https://docs.google.com/spreadsheets/d/exemplo)
+```
+
+  Em tela estreita as colunas se empilham. O comentário aparece ao lado do trecho, com **Resolver**, e não sai na exportação. Uma linha só com um link vira cartão, sem buscar nada na internet.
 - **Propriedades** editadas no painel sem reescrever o cabeçalho: comentários, ordem e fim de linha ficam como estavam. Um `[[link]]` numa propriedade é clicável.
 - **Renomear com segurança**: links dentro de código não são tocados, notas com o mesmo nome em pastas diferentes são desambiguadas, e com "Atualizar links" desligado o app pergunta antes.
 - **Menções sem link**: o painel de backlinks lista as notas que citam o título da nota aberta, e o botão **Link** transforma a menção em `[[link]]`.
@@ -257,7 +276,7 @@ flowchart LR
 ```
 
 - **Sync de ponta a ponta**: `nota-cripto` cifra no aparelho; o servidor (`nota-servidor`) guarda só conteúdo cifrado. Cada aparelho tem a cópia completa e funciona sem rede. Se a nota mudou nos dois lados, as duas versões ficam.
-- **Android** (fase inicial, em Dioxus): lista, busca, editor com salvamento automático e barra de formatação acima do teclado, imagens da galeria, leitura formatada, lixeira e sync com o mesmo motor do desktop. A frase secreta nunca vai para arquivo.
+- **Android** (fase inicial, em Dioxus): lista, busca, editor com salvamento automático e barra de formatação acima do teclado, imagens da galeria, colunas, comentários e cartões de link, tema claro e escuro, leitura formatada, lixeira e sync com o mesmo motor do desktop. A frase secreta nunca vai para arquivo.
 - **`nota`, o Rustidian sem tela**, para servidor e para agentes de IA:
 
 ```sh
