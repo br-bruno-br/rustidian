@@ -14,6 +14,7 @@ mod atalhos;
 mod barra_formatacao;
 mod blocos;
 mod calendario;
+mod campo_busca;
 mod canvas;
 mod captura;
 mod conflito;

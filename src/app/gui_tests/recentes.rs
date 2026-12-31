@@ -33,7 +33,7 @@ fn abre_recente(session: &mut Session, descer: usize) {
 }
 
 /// Fecha o app e abre outro no mesmo cofre, como quem fecha e abre o programa.
-fn reabrir(session: Session) -> Session {
+pub(super) fn reabrir(session: Session) -> Session {
     let Session { folder, harness } = session;
     drop(harness);
     let root = folder.path().to_path_buf();

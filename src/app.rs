@@ -177,6 +177,8 @@ pub struct NotesApp {
     /// Onde cada painel foi desenhado no último quadro dividido (vazio sem divisão).
     pub(crate) pane_rects: Vec<egui::Rect>,
     search: String,
+    /// As últimas pesquisas deste cofre, a mais recente primeiro.
+    pub(crate) search_history: Vec<String>,
     search_cache: rustidian::query::Cache,
     searching: bool,
     search_focus: bool,
@@ -413,6 +415,7 @@ impl NotesApp {
             pane_caches: Default::default(),
             pane_rects: Vec::new(),
             search: String::new(),
+            search_history: Vec::new(),
             search_cache: Default::default(),
             searching: false,
             search_focus: false,
@@ -3986,6 +3989,7 @@ impl NotesApp {
                             !self.searching && !self.show_bookmarks,
                         );
                         if files.clicked() {
+                            crate::search_field::remember(&mut self.search_history, &self.search);
                             self.searching = false;
                             self.show_bookmarks = false;
                         }
@@ -4008,6 +4012,7 @@ impl NotesApp {
                         );
                         crate::ui_probe::record(ui.ctx(), "bookmarks-tab", bookmarks.rect);
                         if bookmarks.clicked() {
+                            crate::search_field::remember(&mut self.search_history, &self.search);
                             self.show_bookmarks = true;
                         }
                         let selected = if self.show_bookmarks {
@@ -4086,11 +4091,12 @@ impl NotesApp {
                         .bookmark_list(ui, &mut visible_files)
                         .map(FileAction::Open);
                 } else if self.searching {
-                    let input = ui.add(theme::text_field(
-                        TextEdit::singleline(&mut self.search)
-                            .hint_text("Buscar nas suas notas…")
-                            .desired_width(f32::INFINITY),
-                    ));
+                    let input = crate::search_field::show(
+                        ui,
+                        &mut self.search,
+                        &mut self.search_history,
+                        "Buscar nas suas notas…",
+                    );
                     crate::ui_probe::record(ui.ctx(), "search-input", input.rect);
                     if self.search_focus {
                         input.request_focus();
@@ -4098,6 +4104,15 @@ impl NotesApp {
                     }
                     self.replace.panel(ui, &self.search);
                     ui.add_space(theme::space::S);
+                    if self.search.is_empty() && !self.search_history.is_empty() {
+                        if let Some(text) =
+                            crate::search_field::recent(ui, &mut self.search_history)
+                        {
+                            self.search = text;
+                            self.search_focus = true;
+                        }
+                        ui.add_space(theme::space::S);
+                    }
                     if let Some(vault) = &self.vault {
                         self.search_cache.update(&self.search, vault);
                         let results = &self.search_cache.paths;
