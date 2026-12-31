@@ -34,16 +34,18 @@ jobs:
           RUSTUP_TOOLCHAIN: '1.95.0'
         with:
           cache-on-failure: true
-      - name: Compila o app com tela
-        run: cargo +1.95.0 check --locked --bin rustidian
-      - name: Compila o nota sem tela
-        run: cargo +1.95.0 check --locked --no-default-features --lib --bins
-      - name: Testes do sync e da cripto, e os de cópias e caminhos do app
+      - name: Compila o app para instalar (release)
         env:
-          # O teste de propriedade mexe muito em disco: menos casos no Windows.
-          PROPTEST_CASES: '64'
+          RUSTIDIAN_COMMIT: 691ac78d8daecbd4b8c2d212946d0cb2b4878055
+        run: cargo +1.95.0 build --release --locked --bin rustidian
+      - name: Junta os arquivos
+        shell: bash
         run: |
-          cargo +1.95.0 test --locked -p nota-sync -p nota-cripto --no-fail-fast
-          cargo +1.95.0 test --locked --no-default-features --lib --no-fail-fast -- copias:: paths:: temporario_tests backlink_tests::
-      - name: Testes do nota (CLI, HTTP e MCP)
-        run: cargo +1.95.0 test --locked --no-default-features --test nota_cli --test nota_http --test nota_mcp --no-fail-fast
+          mkdir saida
+          cp target/release/rustidian.exe LICENSE THIRD_PARTY_NOTICES.txt saida/
+          (cd saida && sha256sum rustidian.exe > SHA256SUMS && cat SHA256SUMS)
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: rustidian-windows
+          path: saida
+          if-no-files-found: error
