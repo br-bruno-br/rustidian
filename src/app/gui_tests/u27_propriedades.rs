@@ -114,7 +114,16 @@ fn trocar_tipo(session: &mut Session, linha: usize, tipo: &str) {
         session.harness.step();
     }
     session.settle();
-    session.click_label(tipo);
+    // "Lista" também é um botão do topo da nota: vale o rótulo mais perto do ícone.
+    session
+        .harness
+        .query_all_by_label(tipo)
+        .min_by(|a, b| {
+            let longe = |rect: egui::Rect| rect.center().distance(pos);
+            longe(a.rect()).total_cmp(&longe(b.rect()))
+        })
+        .unwrap_or_else(|| panic!("sem o tipo {tipo:?} no menu"))
+        .click();
     session.settle();
 }
 
@@ -267,4 +276,13 @@ fn com_o_cursor_no_corpo_ctrl_z_tambem_desfaz_a_propriedade() {
     session.edit("Props", "Live preview");
     session.key(CTRL, egui::Key::Z);
     assert_eq!(session.active_text(), CONCEITO);
+    session.key(CTRL, egui::Key::Y);
+    let trocada = CONCEITO.replace("tipo: conceito", "tipo: false");
+    assert_eq!(session.active_text(), trocada);
+    session.key(CTRL, egui::Key::Z);
+    // O cursor continua no fim do corpo, embora as propriedades mudem de tamanho.
+    session.type_text("Fim.");
+    assert_eq!(session.active_text(), format!("{CONCEITO}Fim."));
+    session.key(CTRL, egui::Key::Z);
+    assert_eq!(session.active_text(), CONCEITO, "o corpo ainda se desfaz");
 }

@@ -6260,19 +6260,18 @@ impl NotesApp {
             if shortcuts && view == View::Read {
                 undo_resolved_comment(ui, tab, &mut state);
             }
-            // Com o foco num valor do painel de propriedades, ou em lugar nenhum. Dividido, só o
-            // painel com o foco responde.
+            // Com o cursor no corpo, num valor do painel de propriedades, ou em lugar nenhum.
+            // Dividido, só o painel com o foco responde.
             if allowed
-                && !in_note
                 && matches!(view, View::Live | View::Read)
-                && (unfocused || self.properties.editing(ui.ctx()))
+                && (in_note || unfocused || self.properties.editing(ui.ctx()))
                 && self
                     .panes
                     .active_of(self.panes.focus())
                     .is_none_or(|id| id == tab.id())
             {
                 let in_field = self.properties.editing(ui.ctx());
-                crate::editor_ui::undo_property_edit(ui, tab, &mut state, in_field);
+                crate::editor_ui::undo_property_edit(ui, tab, &mut state, in_field, in_note);
             }
             state.store(ui.ctx(), id);
         }
