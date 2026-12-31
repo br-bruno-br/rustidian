@@ -1,6 +1,7 @@
 //! Painel de propriedades: valor que é `[[link]]` vira link, e editar troca só as linhas daquela
 //! propriedade.
 
+use super::edicao::Step;
 use super::*;
 use egui_kittest::kittest::NodeT;
 
@@ -285,4 +286,16 @@ fn com_o_cursor_no_corpo_ctrl_z_tambem_desfaz_a_propriedade() {
     assert_eq!(session.active_text(), format!("{CONCEITO}Fim."));
     session.key(CTRL, egui::Key::Z);
     assert_eq!(session.active_text(), CONCEITO, "o corpo ainda se desfaz");
+}
+
+#[test]
+fn letra_e_ctrl_z_no_mesmo_quadro_desfazem_a_letra_e_nao_a_propriedade() {
+    let mut session = propriedades(CONCEITO);
+    trocar_tipo(&mut session, 0, "Caixa de seleção");
+    let trocada = session.active_text();
+    session.edit("Props", "Live preview");
+    session.queued(&[Step::Text("x"), Step::Key(CTRL, egui::Key::Z)]);
+    assert_eq!(session.active_text(), trocada, "só a letra sai");
+    session.key(CTRL, egui::Key::Z);
+    assert_eq!(session.active_text(), CONCEITO, "depois, a propriedade");
 }
