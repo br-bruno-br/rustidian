@@ -349,6 +349,9 @@ impl Properties {
             self.typing = None;
             self.fields = fields_of(&parsed.values);
         }
+        if !self.editing() {
+            self.typing = None;
+        }
         let open_id = ui.scope_id().with(("properties-open", &tab.document.path));
         let mut open = ui
             .ctx()

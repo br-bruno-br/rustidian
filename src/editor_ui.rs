@@ -563,7 +563,14 @@ pub fn record_property_edit(
 
 /// Ctrl+Z e Ctrl+Y (ou Ctrl+Shift+Z) fora do editor, logo depois de mexer nas propriedades. Só
 /// vale para um passo que muda só as propriedades: o corpo da nota se desfaz com o cursor nele.
-pub fn undo_property_edit(ui: &egui::Ui, tab: &mut rustidian::tab::Tab, state: &mut TextEditState) {
+/// Com o foco num valor (`in_field`), a tecla nunca chega ao campo: o desfazer dele não sabe do que
+/// o da nota já desfez.
+pub fn undo_property_edit(
+    ui: &egui::Ui,
+    tab: &mut rustidian::tab::Tab,
+    state: &mut TextEditState,
+    in_field: bool,
+) {
     let (undo, redo) = ui.input(|input| {
         let command = input.modifiers.command && !input.modifiers.alt;
         let z = command && input.key_pressed(Key::Z);
@@ -574,6 +581,15 @@ pub fn undo_property_edit(ui: &egui::Ui, tab: &mut rustidian::tab::Tab, state: &
     });
     if !undo && !redo {
         return;
+    }
+    let consume = || {
+        ui.input_mut(|input| {
+            input.consume_key(egui::Modifiers::COMMAND, Key::Z);
+            input.consume_key(egui::Modifiers::COMMAND, Key::Y);
+        });
+    };
+    if in_field {
+        consume();
     }
     let body = |text: &str| {
         let end = rustidian::metadata::frontmatter(text)
@@ -598,10 +614,7 @@ pub fn undo_property_edit(ui: &egui::Ui, tab: &mut rustidian::tab::Tab, state: &
     if text == tab.document.text || body(&text) != body(&tab.document.text) {
         return;
     }
-    ui.input_mut(|input| {
-        input.consume_key(egui::Modifiers::COMMAND, Key::Z);
-        input.consume_key(egui::Modifiers::COMMAND, Key::Y);
-    });
+    consume();
     state.set_undoer(undoer);
     tab.document.text = text;
     tab.edited();

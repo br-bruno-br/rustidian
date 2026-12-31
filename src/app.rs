@@ -6247,7 +6247,8 @@ impl NotesApp {
                     .active_of(self.panes.focus())
                     .is_none_or(|id| id == tab.id())
             {
-                crate::editor_ui::undo_property_edit(ui, tab, &mut state);
+                let in_field = self.properties.editing();
+                crate::editor_ui::undo_property_edit(ui, tab, &mut state, in_field);
             }
             state.store(ui.ctx(), id);
         }
