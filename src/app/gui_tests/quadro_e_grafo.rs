@@ -229,7 +229,8 @@ fn arrastar(session: &mut Session, nota: &str, delta: egui::Vec2) -> egui::Pos2 
 fn arrastar_uma_nota_leva_as_ligadas_e_o_esc_devolve_tudo() {
     let mut session = grafo();
     let (hub, leaf) = (onde(&session, "Jardim.md"), onde(&session, "Manjericão.md"));
-    let delta = egui::vec2(-90.0, 60.0);
+    // Para dentro da tela: à esquerda fica a borda do painel lateral, que também se arrasta.
+    let delta = egui::vec2(60.0, 90.0);
     let end = arrastar(&mut session, "Jardim.md", delta);
     assert!(onde(&session, "Jardim.md").distance(end) < 2.0);
     ponteiro(&mut session, end, Some(false));
@@ -243,6 +244,7 @@ fn arrastar_uma_nota_leva_as_ligadas_e_o_esc_devolve_tudo() {
 
     let (hub2, leaf2) = (onde(&session, "Jardim.md"), onde(&session, "Manjericão.md"));
     let end = arrastar(&mut session, "Jardim.md", -delta);
+    assert!(onde(&session, "Jardim.md").distance(end) < 2.0);
     session.key(NONE, egui::Key::Escape);
     ponteiro(&mut session, end, Some(false));
     session.settle();
