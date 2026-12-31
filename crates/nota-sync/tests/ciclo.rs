@@ -64,7 +64,11 @@ fn andamentos(ap: &mut comum::Aparelho) -> Vec<Progresso> {
     ap.sinc.definir_ao_progredir(None);
     let vistos = vistos.lock().unwrap().clone();
     let mut ultimo = 0.0;
-    for p in vistos.iter().filter(|p| p.total > 0) {
+    for p in &vistos {
+        if p.total == 0 {
+            ultimo = 0.0; // entre a retomada e o trabalho novo
+            continue;
+        }
         assert!(p.feitos <= p.total, "{p:?}");
         let parte = p.feitos as f64 / p.total as f64;
         assert!(parte >= ultimo, "o andamento voltou: {p:?}");
@@ -106,6 +110,67 @@ fn o_andamento_conta_cada_nota_enviada_e_recebida() {
     let parado = andamentos(&mut b);
     let fim = parado.last().unwrap();
     assert_eq!((fim.feitos, fim.total, fim.no_cofre), (0, 0, 5));
+}
+
+#[test]
+fn o_andamento_nao_volta_com_exclusao_renomeacao_e_conflito() {
+    let m = Mundo::novo();
+    let mut a = m.aparelho("pc");
+    let mut b = m.aparelho("celular");
+    for i in 0..10 {
+        a.escrever(&format!("velha/n{i}.md"), &format!("nota {i}"));
+        a.escrever(&format!("some{i}.md"), "x");
+        a.escrever(&format!("daqui{i}.md"), "y");
+    }
+    a.escrever("dois.md", "base");
+    estabilizar(&mut [&mut a, &mut b]);
+    // No celular: pasta renomeada, dez apagadas, uma editada. No PC: mais quatro apagadas e a
+    // mesma nota editada (conflito).
+    for i in 0..10 {
+        b.apagar(&format!("velha/n{i}.md"));
+        b.escrever(&format!("nova/n{i}.md"), &format!("nota {i}"));
+        b.apagar(&format!("some{i}.md"));
+    }
+    b.escrever("dois.md", "do celular");
+    b.sinc.permitir_exclusao_em_massa(true);
+    andamentos(&mut b);
+    for i in 0..4 {
+        a.apagar(&format!("daqui{i}.md"));
+    }
+    a.escrever("dois.md", "do pc");
+    let vistos = andamentos(&mut a);
+    let fim = vistos.last().unwrap();
+    assert_eq!(fim.feitos, fim.total);
+    // 11 baixadas e gravadas, 20 levadas para a lixeira, 4 lápides e a cópia de conflito.
+    assert_eq!(fim.total, 11 + 11 + 20 + 4 + 1);
+    let primeiro = vistos.iter().find(|p| p.total > 0).unwrap();
+    assert_eq!(primeiro.total, fim.total, "a estimativa já era o total");
+}
+
+#[test]
+fn o_andamento_recomeca_depois_de_retomar_e_o_relatorio_parcial_fica() {
+    let m = Mundo::novo();
+    let mut a = m.aparelho("pc");
+    let mut b = m.aparelho("celular");
+    for i in 0..4 {
+        a.escrever(&format!("a{i}.md"), "a");
+    }
+    // 0 = mudancas; cada nota são enviar_blob e publicar: a terceira não chega a subir.
+    a.sinc.remoto().injetar(vec![Falha {
+        n: 5,
+        quando: Quando::Antes,
+    }]);
+    assert!(a.ciclo().is_err());
+    assert_eq!(a.sinc.relatorio_parcial().enviados, 2);
+    a.sinc.remoto().injetar(vec![]);
+    for i in 0..5 {
+        b.escrever(&format!("b{i}.md"), "b");
+    }
+    b.ciclo().unwrap();
+    let vistos = andamentos(&mut a);
+    assert_eq!((vistos[0].feitos, vistos[0].total), (0, 2));
+    let fim = vistos.last().unwrap();
+    assert_eq!((fim.feitos, fim.total, fim.recebidos), (10, 10, 5));
 }
 
 #[test]

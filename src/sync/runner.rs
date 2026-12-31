@@ -16,7 +16,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use nota_cripto::ChaveCofre;
 use nota_sync::remoto::{ErroRemoto, Remoto};
-use nota_sync::{Config, ErroSync, Opcoes, RemotoHttp, Sincronizador};
+use nota_sync::{Config, ErroSync, Opcoes, Relatorio, RemotoHttp, Sincronizador};
 
 use super::config::{SyncConfig, SyncFiles};
 use super::connect::load_secrets;
@@ -322,7 +322,16 @@ fn cycle<R: Remoto>(
     shared.add_paths(changed);
     let now = chrono::Local::now().naive_local();
     let crashed = result.is_err();
+    // A cycle the network cut short also moved notes.
+    let moved = match &result {
+        Ok(Ok(report)) => Some((report.clone(), false)),
+        Ok(Err(_)) => Some((sync.relatorio_parcial().clone(), true)),
+        Err(_) => None,
+    };
     shared.update(wake, |s| {
+        if let Some((report, partial)) = moved {
+            s.last_transfer = transfer(s, &report, now, partial);
+        }
         s.cycles += 1;
         s.conflicts = after.conflicts;
         if vault_changed {
@@ -335,17 +344,6 @@ fn cycle<R: Remoto>(
                 s.last_sync = Some(now);
                 s.error = None;
                 s.mass_deletion = None;
-                let removed = report.apagados_local + report.lapides;
-                if report.enviados + report.baixados + report.conflitos + removed > 0 {
-                    s.last_transfer = Some(Transfer {
-                        at: now,
-                        sent: report.enviados,
-                        received: report.baixados,
-                        removed,
-                        bytes_sent: s.progress.bytes_enviados,
-                        bytes_received: s.progress.bytes_recebidos,
-                    });
-                }
                 s.refused = report.recusados;
             }
             Ok(Err(ErroSync::Remoto(ErroRemoto::Rede(reason)))) => {
@@ -379,6 +377,36 @@ fn cycle<R: Remoto>(
         }
     });
     crashed
+}
+
+/// The transfer to show after a cycle: this one's, added to the one it resumed, if any.
+fn transfer(
+    status: &SyncStatus,
+    report: &Relatorio,
+    now: chrono::NaiveDateTime,
+    partial: bool,
+) -> Option<Transfer> {
+    let removed = report.apagados_local + report.lapides;
+    let before = status.last_transfer.as_ref();
+    if report.enviados + report.baixados + report.conflitos + removed == 0 {
+        // Nothing more to do: the interrupted one is complete.
+        return before.cloned().map(|last| Transfer {
+            partial: last.partial && partial,
+            ..last
+        });
+    }
+    let resumed = before.filter(|last| last.partial);
+    let sum = |now: usize, field: fn(&Transfer) -> usize| now + resumed.map_or(0, field);
+    Some(Transfer {
+        at: now,
+        sent: sum(report.enviados, |t| t.sent),
+        received: sum(report.baixados, |t| t.received),
+        removed: sum(removed, |t| t.removed),
+        conflicts: sum(report.conflitos, |t| t.conflicts),
+        bytes_sent: status.progress.bytes_enviados + resumed.map_or(0, |t| t.bytes_sent),
+        bytes_received: status.progress.bytes_recebidos + resumed.map_or(0, |t| t.bytes_received),
+        partial,
+    })
 }
 
 /// Size and modification time of each file (nothing is read).
@@ -555,6 +583,22 @@ mod tests {
             ]
         );
         assert!(is_hidden(".obsidian/app.json") && is_hidden("a/.b.md") && !is_hidden("a/b.md"));
+    }
+
+    #[test]
+    fn an_interrupted_transfer_adds_up_with_the_cycle_that_finishes_it() {
+        let now = chrono::NaiveDateTime::default();
+        let report = |enviados| Relatorio {
+            enviados,
+            ..Relatorio::default()
+        };
+        let mut status = SyncStatus::default();
+        for (sent, partial, total) in [(100, true, 100), (0, true, 100), (76, false, 176)] {
+            status.last_transfer = transfer(&status, &report(sent), now, partial);
+            assert_eq!(status.last_transfer.as_ref().unwrap().sent, total);
+        }
+        status.last_transfer = transfer(&status, &report(3), now, false);
+        assert_eq!(status.last_transfer.as_ref().unwrap().sent, 3);
     }
 
     #[test]

@@ -537,6 +537,77 @@ pub fn record_document_edit(
     state.set_undoer(undoer);
 }
 
+/// Uma mudança feita no painel de propriedades entra no desfazer da nota. Digitar num campo
+/// (`typing`) é um passo só enquanto continua no mesmo (`goes_on`); o resto é um passo por ação.
+pub fn record_property_edit(
+    ctx: &egui::Context,
+    root: &std::path::Path,
+    after: &rustidian::vault::Document,
+    before: String,
+    typing: bool,
+    goes_on: bool,
+) {
+    let mut state = document_history(ctx, root, &after.path);
+    let cursor = state.cursor.char_range().unwrap_or_default();
+    let mut undoer = state.undoer();
+    if !goes_on || !undoer.is_in_flux() {
+        undoer.add_undo(&(cursor, before));
+    }
+    let after = (cursor, after.text.clone());
+    undoer.feed_state(ctx.input(|input| input.time), &after);
+    if !typing {
+        undoer.add_undo(&after);
+    }
+    state.set_undoer(undoer);
+}
+
+/// Ctrl+Z e Ctrl+Y (ou Ctrl+Shift+Z) fora do editor, logo depois de mexer nas propriedades. Só
+/// vale para um passo que muda só as propriedades: o corpo da nota se desfaz com o cursor nele.
+pub fn undo_property_edit(ui: &egui::Ui, tab: &mut rustidian::tab::Tab, state: &mut TextEditState) {
+    let (undo, redo) = ui.input(|input| {
+        let command = input.modifiers.command && !input.modifiers.alt;
+        let z = command && input.key_pressed(Key::Z);
+        (
+            z && !input.modifiers.shift,
+            z && input.modifiers.shift || command && input.key_pressed(Key::Y),
+        )
+    });
+    if !undo && !redo {
+        return;
+    }
+    let body = |text: &str| {
+        let end = rustidian::metadata::frontmatter(text)
+            .ok()
+            .flatten()
+            .map_or(0, |properties| properties.range.end);
+        text[end..].trim_start().to_owned()
+    };
+    let current = (
+        state.cursor.char_range().unwrap_or_default(),
+        tab.document.text.clone(),
+    );
+    let mut undoer = state.undoer();
+    let step = if undo {
+        undoer.undo(&current)
+    } else {
+        undoer.redo(&current)
+    };
+    let Some((_, text)) = step.cloned() else {
+        return;
+    };
+    if text == tab.document.text || body(&text) != body(&tab.document.text) {
+        return;
+    }
+    ui.input_mut(|input| {
+        input.consume_key(egui::Modifiers::COMMAND, Key::Z);
+        input.consume_key(egui::Modifiers::COMMAND, Key::Y);
+    });
+    state.set_undoer(undoer);
+    tab.document.text = text;
+    tab.edited();
+    ui.ctx().request_repaint();
+}
+
 /// H3: semeia o Ctrl+Z de uma nota que acabou de abrir com os textos que a árvore de desfazer
 /// guardou da sessão anterior (`ancestrais`, do mais antigo ao mais novo) mais o texto de agora.
 /// Só vale se o desfazer da nota ainda está vazio: se o usuário já digitou, o que ele fez
@@ -2893,22 +2964,6 @@ impl Editor {
         cp.at(1409);
         let body_start = tab.document.text[..header_end].chars().count();
         cp.at(1410);
-        if header_end > 0 {
-            let header = &tab.document.text[..header_end];
-            let changed = ui.ctx().data_mut(|data| {
-                let previous = data.get_temp_mut_or_default::<String>(id.with("properties"));
-                if previous == header {
-                    false
-                } else {
-                    header.clone_into(previous);
-                    true
-                }
-            });
-            if changed && let Some(mut state) = TextEditState::load(ui.ctx(), id) {
-                state.clear_undoer();
-                state.store(ui.ctx(), id);
-            }
-        }
         cp.at(1426);
         if body_start > 0 && ui.memory(|memory| memory.has_focus(id)) {
             let mut state = TextEditState::load(ui.ctx(), id).unwrap_or_default();

@@ -51,8 +51,12 @@ pub struct Transfer {
     pub sent: usize,
     pub received: usize,
     pub removed: usize,
+    /// Conflict copies written.
+    pub conflicts: usize,
     pub bytes_sent: u64,
     pub bytes_received: u64,
+    /// The cycle stopped half way (network): the next one goes on counting from here.
+    pub partial: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -176,6 +180,12 @@ impl SyncStatus {
                 contagem(last.removed, "apagada", "apagadas")
             ));
         }
+        if last.conflicts > 0 {
+            text.push_str(&format!(
+                ", {}",
+                contagem(last.conflicts, "cópia de conflito", "cópias de conflito")
+            ));
+        }
         let bytes = last.bytes_sent + last.bytes_received;
         if bytes > 0 {
             text.push_str(&format!(" ({})", tamanho_legivel(bytes)));
@@ -274,8 +284,10 @@ mod tests {
                 sent: 176,
                 received: 0,
                 removed: 1,
+                conflicts: 2,
                 bytes_sent: 340 * 1024,
                 bytes_received: 0,
+                partial: false,
             }),
             ..SyncStatus::default()
         };
@@ -285,7 +297,7 @@ mod tests {
         );
         assert_eq!(
             status.transfer_text().unwrap(),
-            "Última transferência 15/11 03:50: 176 enviadas, 0 recebidas, 1 apagada (340 KB)"
+            "Última transferência 15/11 03:50: 176 enviadas, 0 recebidas, 1 apagada, 2 cópias de conflito (340 KB)"
         );
     }
 

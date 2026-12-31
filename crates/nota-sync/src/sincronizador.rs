@@ -121,7 +121,8 @@ pub enum Etapa {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Progresso {
     pub etapa: Etapa,
-    /// Passos prontos e o total. Total 0: ainda não se sabe, ou não há nada a fazer.
+    /// Passos prontos e o total. Total 0: ainda não se sabe, ou não há nada a fazer. A retomada
+    /// de um ciclo interrompido é contada à parte, antes.
     pub feitos: usize,
     pub total: usize,
     /// Notas (e exclusões) enviadas, de quantas.
@@ -135,7 +136,7 @@ pub struct Progresso {
     pub bytes_recebidos: u64,
     /// Arquivos do cofre vistos pela varredura.
     pub no_cofre: usize,
-    /// A nota em que o ciclo está agora, quando se sabe o nome.
+    /// A nota em que o ciclo está (ao receber, a última baixada), quando se sabe o nome.
     pub caminho: Option<String>,
 }
 
@@ -295,6 +296,12 @@ impl<R: Remoto> Sincronizador<R> {
                 .is_some_and(|(h, _)| h == hash_blob)
     }
 
+    /// O que o último ciclo fez até parar, quando ele terminou em erro (o que terminou bem
+    /// devolveu o relatório dele).
+    pub fn relatorio_parcial(&self) -> &Relatorio {
+        &self.rel
+    }
+
     /// Muda o andamento e avisa quem acompanha.
     fn progredir(&mut self, muda: impl FnOnce(&mut Progresso)) {
         muda(&mut self.progresso);
@@ -350,7 +357,10 @@ impl<R: Remoto> Sincronizador<R> {
 
     fn passos_do_ciclo(&mut self) -> Result<(), ErroSync> {
         self.executar_diario()?;
+        // O que ficou de um ciclo interrompido já foi; o trabalho deste começa a contar agora.
         self.progredir(|p| {
+            p.feitos = 0;
+            p.total = 0;
             p.etapa = Etapa::Consultando;
             p.caminho = None;
         });
@@ -398,7 +408,7 @@ impl<R: Remoto> Sincronizador<R> {
         let mut mudancas: Vec<MudancaRemota> = Vec::new();
         let mut blobs: BTreeMap<String, String> = BTreeMap::new();
         // O tamanho do trabalho, antes de o plano existir: cada nota a baixar conta duas vezes
-        // (baixar e gravar) e cada nota daqui que não é a da base, uma.
+        // (baixar e gravar); cada nota daqui que não é a da base, e cada exclusão, uma.
         let a_receber = caixa
             .values()
             .filter(|i| {
@@ -414,11 +424,31 @@ impl<R: Remoto> Sincronizador<R> {
             .iter()
             .filter(|l| base.get(&l.id).and_then(|e| e.hash) != Some(l.hash))
             .count();
+        let aqui: HashSet<&str> = locais.iter().map(|l| l.id.as_str()).collect();
+        let nova = |id: &str, versao: u64| versao > base.get(id).map_or(0, |e| e.versao);
+        let apagadas_la = caixa
+            .values()
+            .filter(|i| {
+                i.apagado
+                    && nova(&i.id, i.versao)
+                    && aqui.contains(i.id.as_str())
+                    && !seguradas.contains(&i.id)
+            })
+            .count();
+        let apagadas_aqui = base
+            .values()
+            .filter(|e| {
+                e.hash.is_some()
+                    && !aqui.contains(e.id.as_str())
+                    && !seguradas.contains(&e.id)
+                    && !caixa.get(&e.id).is_some_and(|i| nova(&i.id, i.versao))
+            })
+            .count();
         let no_cofre = varredura.arquivos.len();
         self.progredir(|p| {
             p.no_cofre = no_cofre;
             p.a_receber = a_receber;
-            p.total = p.feitos + 2 * a_receber + mudadas;
+            p.total = 2 * a_receber + mudadas + apagadas_la + apagadas_aqui;
             if a_receber > 0 {
                 p.etapa = Etapa::Recebendo;
             }

@@ -6209,7 +6209,7 @@ impl NotesApp {
             );
             let history_key =
                 ui.input(|input| input.key_pressed(Key::Z) || input.key_pressed(Key::Y));
-            let shortcuts = history_key
+            let allowed = history_key
                 && self.dialog.is_none()
                 && self.pending.is_none()
                 && !self.open_picker.active()
@@ -6221,10 +6221,11 @@ impl NotesApp {
                 && !self.file_move.active()
                 && !self.replace.active()
                 && ui.is_enabled()
-                && ui.memory(|memory| memory.allows_interaction(ui.layer_id()))
-                && (self.editor.has_focus(ui.ctx(), id)
-                    || crate::table_layout::has_focus(ui.ctx(), &tab.document.path)
-                    || view == View::Read && !ui.ctx().egui_wants_keyboard_input());
+                && ui.memory(|memory| memory.allows_interaction(ui.layer_id()));
+            let in_note = self.editor.has_focus(ui.ctx(), id)
+                || crate::table_layout::has_focus(ui.ctx(), &tab.document.path);
+            let unfocused = !ui.ctx().egui_wants_keyboard_input();
+            let shortcuts = allowed && (in_note || view == View::Read && unfocused);
             while crate::table_layout::history(
                 ui.ctx(),
                 &tab.document.path,
@@ -6234,6 +6235,19 @@ impl NotesApp {
             ) {}
             if shortcuts && view == View::Read {
                 undo_resolved_comment(ui, tab, &mut state);
+            }
+            // Com o foco num valor do painel de propriedades, ou em lugar nenhum. Dividido, só o
+            // painel com o foco responde.
+            if allowed
+                && !in_note
+                && matches!(view, View::Live | View::Read)
+                && (unfocused || self.properties.editing())
+                && self
+                    .panes
+                    .active_of(self.panes.focus())
+                    .is_none_or(|id| id == tab.id())
+            {
+                crate::editor_ui::undo_property_edit(ui, tab, &mut state);
             }
             state.store(ui.ctx(), id);
         }
@@ -6328,7 +6342,11 @@ impl NotesApp {
                                 add_property = crate::editor_ui::slow(
                                     "properties",
                                     tab.document.text.len(),
-                                    || self.properties.show(ui, tab),
+                                    || {
+                                        let root =
+                                            self.vault.as_ref().map(|vault| vault.root.as_path());
+                                        self.properties.show(ui, tab, root)
+                                    },
                                 );
                             }
                             if view == View::Read {
