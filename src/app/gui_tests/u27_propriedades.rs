@@ -110,8 +110,10 @@ fn trocar_tipo(session: &mut Session, linha: usize, tipo: &str) {
             pressed,
             modifiers: egui::Modifiers::NONE,
         });
-        session.settle();
+        // Um quadro só: apertado por mais tempo, deixa de ser um clique.
+        session.harness.step();
     }
+    session.settle();
     session.click_label(tipo);
     session.settle();
 }
@@ -154,9 +156,7 @@ fn digitar_num_valor_e_um_passo_e_o_historico_do_corpo_continua() {
     assert_ne!(com_corpo, CONCEITO);
     session.click_value("conceito");
     session.key(egui::Modifiers::NONE, egui::Key::End);
-    for letra in ["x", "y", "z"] {
-        session.type_text(letra);
-    }
+    session.type_chars("xyz");
     assert!(session.active_text().contains("tipo: conceitoxyz"));
     session.key(CTRL, egui::Key::Z);
     assert_eq!(
