@@ -219,6 +219,20 @@ fn link_candidates(
 
 #[derive(Default)]
 pub struct Editor {
+    /// O nome que vai nos comentários novos (o ajuste "Seu nome nos comentários").
+    pub comment_author: String,
+    comment_prompt: Option<CommentPrompt>,
+    /// Se há comentário onde o menu foi aberto, por (aba, versão do texto, tamanho, byte).
+    menu_comment: Option<((u64, u64, usize, usize), bool)>,
+    /// Onde foi o clique direito que abriu o menu da nota: aba e caractere.
+    menu_at: Option<(u64, usize)>,
+    /// Um comando recusado pela paleta devolve o teclado ao editor.
+    refocus: bool,
+    /// Colunas, cartões de link e comentários do texto em `source`.
+    marks: live_blocks::Marks,
+    /// Os blocos desenhados no quadro anterior.
+    drawn_blocks: Vec<live_blocks::LiveBlock>,
+    blocks_cache: egui_commonmark::CommonMarkCache,
     pub jump: Option<usize>,
     pub reveal: Option<(u64, Range<usize>)>,
     pub focus: bool,
@@ -298,6 +312,8 @@ pub struct DocCaches {
     sections: rustidian::folding::Sections,
     layout_cache: Option<LayoutCache>,
     tables: crate::table_ui::Tables,
+    marks: live_blocks::Marks,
+    drawn_blocks: Vec<live_blocks::LiveBlock>,
 }
 
 impl Editor {
@@ -376,6 +392,8 @@ impl Editor {
         std::mem::swap(&mut self.sections, &mut other.sections);
         std::mem::swap(&mut self.layout_cache, &mut other.layout_cache);
         std::mem::swap(&mut self.tables, &mut other.tables);
+        std::mem::swap(&mut self.marks, &mut other.marks);
+        std::mem::swap(&mut self.drawn_blocks, &mut other.drawn_blocks);
     }
 }
 
@@ -595,6 +613,9 @@ pub fn clear_document_history(ctx: &egui::Context, root: &std::path::Path, path:
     }
 }
 
+#[path = "live_blocks_ui.rs"]
+mod live_blocks;
+
 struct PendingEdit {
     tab: u64,
     path: std::path::PathBuf,
@@ -613,6 +634,15 @@ enum Edit {
     Wrap(&'static str, &'static str),
     Heading(usize),
     Table(TableEdit),
+    /// Comentar o trecho `bytes`.
+    Comment {
+        bytes: Range<usize>,
+        message: String,
+    },
+    /// Resolver o comentário que está no byte `at`.
+    ResolveComment {
+        at: usize,
+    },
     /// A barra de formatação: o tipo de bloco das linhas tocadas pela seleção.
     Block(rustidian::editor::BlockKind),
     /// A barra de formatação: `[seleção]()` com o cursor entre os parênteses.
@@ -628,6 +658,25 @@ enum Edit {
         target: ImageTarget,
         link: String,
     },
+}
+
+/// A janelinha do "Comentar": o trecho pedido e o que já foi digitado.
+struct CommentPrompt {
+    tab: u64,
+    path: std::path::PathBuf,
+    source: String,
+    bytes: Range<usize>,
+    message: String,
+    focus: bool,
+    /// Por que o comentário não entrou; some quando se digita.
+    refused: Option<&'static str>,
+}
+
+/// O byte do caractere `character` (o fim do texto se passar dele).
+fn byte_of(text: &str, character: usize) -> usize {
+    text.char_indices()
+        .nth(character)
+        .map_or(text.len(), |(at, _)| at)
 }
 
 /// O editor quer uma imagem: o app escolhe o arquivo e devolve o link por `place_image`. Guarda a
@@ -677,10 +726,12 @@ const TURN_MENU: [(&str, BlockKind); 10] = [
 ];
 
 /// O submenu "Inserir": os blocos do menu "/" que não são transformar uma linha.
-const INSERT_MENU: [SlashItem; 9] = [
+const INSERT_MENU: [SlashItem; 11] = [
     SlashItem::Table,
     SlashItem::Rule,
     SlashItem::Callout,
+    SlashItem::Columns(2),
+    SlashItem::Columns(3),
     SlashItem::CodeBlock,
     SlashItem::Equation,
     SlashItem::Mermaid,
@@ -867,6 +918,7 @@ struct LayoutKey {
     images: Vec<LiveImage>,
     hidden: Vec<Range<usize>>,
     tables: Vec<crate::table_ui::Placement>,
+    blocks: Vec<live_blocks::LiveBlock>,
     theme: ThemeKey,
     syntax: u64,
     /// Galleys point into the font atlas; a new atlas or scale needs new ones.
@@ -1942,6 +1994,8 @@ impl Editor {
                 }
             }
             Action::History => self.history_request = Some(rustidian::commands::PASSAGE_HISTORY),
+            Action::Comment => self.run_tool(tab, EditTool::Comment),
+            Action::ResolveComment => self.run_tool(tab, EditTool::ResolveComment),
         }
     }
 
@@ -1961,7 +2015,146 @@ impl Editor {
                 self.request_image(tab, ImageTarget::Cursor(selection));
             }
             EditTool::Insert(item) => self.edit(tab, Edit::InsertBlock(item)),
+            EditTool::Comment => self.start_comment(tab),
+            EditTool::ResolveComment => {
+                let character = self
+                    .selection
+                    .filter(|(id, _)| *id == tab.id())
+                    .map_or(0, |(_, range)| range.primary.index.0);
+                let at = byte_of(&tab.document.text, character);
+                self.edit(tab, Edit::ResolveComment { at });
+            }
         }
+    }
+
+    /// Abre a janelinha do comentário para o trecho selecionado, ou diz por que ali não dá.
+    fn start_comment(&mut self, tab: &Tab) {
+        use rustidian::blocks::{Refusal, comment_target};
+        let text = &tab.document.text;
+        let bytes = self
+            .selection
+            .filter(|(id, _)| *id == tab.id())
+            .map_or(0..0, |(_, range)| {
+                let range = range.as_sorted_char_range();
+                byte_of(text, range.start.0)..byte_of(text, range.end.0)
+            });
+        let refusal = if rustidian::excalidraw::e_desenho(&tab.document.path, text) {
+            Some(Refusal::Forbidden)
+        } else {
+            comment_target(text, bytes.clone()).err()
+        };
+        if let Some(refusal) = refusal {
+            self.error = Some(refusal.message().into());
+            self.refocus = true;
+            return;
+        }
+        self.comment_prompt = Some(CommentPrompt {
+            tab: tab.id(),
+            path: tab.document.path.clone(),
+            source: text.clone(),
+            bytes,
+            message: String::new(),
+            focus: true,
+            refused: None,
+        });
+        // A barra devolve o teclado ao editor; aqui ele vai para o campo da janelinha.
+        self.focus = false;
+    }
+
+    fn show_comment_prompt(&mut self, ui: &egui::Ui, tab: &Tab) {
+        let Some(prompt) = self
+            .comment_prompt
+            .as_mut()
+            .filter(|prompt| prompt.tab == tab.id() && !ui.is_sizing_pass())
+        else {
+            return;
+        };
+        let t = rustidian::i18n::t;
+        let (mut submit, mut cancel) = (false, false);
+        let modal = egui::Modal::new(egui::Id::unique("comment-prompt")).show(ui.ctx(), |ui| {
+            ui.set_width(360.0);
+            ui.strong(t("Comment"));
+            let quoted = prompt.source.get(prompt.bytes.clone()).unwrap_or("").trim();
+            ui.add(egui::Label::new(RichText::new(quoted).weak()).truncate());
+            ui.add_space(crate::theme::space::S);
+            let field = ui.add(
+                TextEdit::singleline(&mut prompt.message)
+                    .desired_width(f32::INFINITY)
+                    .hint_text(t("Write the comment")),
+            );
+            if field.changed() {
+                prompt.refused = None;
+            }
+            crate::ui_probe::record(ui.ctx(), "comment-prompt:field", field.rect);
+            // Pede até o campo ter o teclado: no quadro em que a janelinha abre, o editor ainda
+            // pode tomá-lo de volta.
+            if prompt.focus {
+                if field.has_focus() {
+                    prompt.focus = false;
+                } else {
+                    field.request_focus();
+                    ui.ctx().request_repaint();
+                }
+            }
+            submit |= field.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter));
+            if let Some(reason) = prompt.refused {
+                ui.add_space(crate::theme::space::S);
+                let shown = ui.colored_label(ui.visuals().error_fg_color, reason);
+                crate::ui_probe::record(ui.ctx(), "comment-prompt:refused", shown.rect);
+            }
+            ui.add_space(crate::theme::space::S);
+            ui.horizontal(|ui| {
+                let confirm = ui.button(t("Comment"));
+                crate::ui_probe::record(ui.ctx(), "comment-prompt:confirm", confirm.rect);
+                submit |= confirm.clicked();
+                cancel |= ui.button(t("Cancel")).clicked();
+            });
+        });
+        cancel |= modal.should_close();
+        if cancel {
+            self.comment_prompt = None;
+            self.focus = true;
+        } else if submit && !prompt.message.trim().is_empty() {
+            // Ensaia antes de fechar: recusado, a janelinha fica, com o que foi digitado.
+            let refused = if prompt.path != tab.document.path || prompt.source != tab.document.text
+            {
+                Some(t("This note changed: select the text again."))
+            } else {
+                rustidian::blocks::add_comment(
+                    &mut prompt.source.clone(),
+                    prompt.bytes.clone(),
+                    &self.comment_author,
+                    &prompt.message,
+                    chrono::Local::now().date_naive(),
+                )
+                .err()
+                .map(rustidian::blocks::Refusal::message)
+            };
+            if refused.is_some() {
+                prompt.refused = refused;
+                prompt.focus = true;
+                ui.ctx().request_repaint();
+                return;
+            }
+            let Some(prompt) = self.comment_prompt.take() else {
+                return;
+            };
+            self.focus = true;
+            let characters = |byte: usize| CCursor::new(prompt.source[..byte].chars().count());
+            let selection =
+                CCursorRange::two(characters(prompt.bytes.start), characters(prompt.bytes.end));
+            self.edit(
+                tab,
+                Edit::Comment {
+                    bytes: prompt.bytes.clone(),
+                    message: prompt.message.clone(),
+                },
+            );
+            if let Some(pending) = self.pending_edit.as_mut() {
+                pending.selection = Some(selection);
+            }
+        }
+        ui.ctx().request_repaint();
     }
 
     fn request_image(&mut self, tab: &Tab, target: ImageTarget) {
@@ -2210,6 +2403,13 @@ impl Editor {
             if typing && caret.is_some_and(|c| word.chars.start <= c && c <= word.chars.end) {
                 continue;
             }
+            if self
+                .drawn_blocks
+                .iter()
+                .any(|block| block.characters.contains(&word.chars.start))
+            {
+                continue;
+            }
             for rect in word_rects(positioned, &word.chars) {
                 if rect.height() > 2.0 && rect.intersects(clip) {
                     squiggle(&painter, rect, color);
@@ -2366,6 +2566,40 @@ impl Editor {
         // Num arquivo de código, "Formatar" e "Inserir" não aparecem: não é Markdown.
         let mut done =
             !tab.document.is_plain_text() && self.note_menu_tools(ui, tab, selected.is_some());
+        if !tab.document.is_plain_text() {
+            if item(ui, "Comment", "", selected.is_some()) {
+                self.run_tool(tab, EditTool::Comment);
+                done = true;
+            }
+            // O comentário do clique direito (ou, pelo teclado, o do cursor).
+            let character = self
+                .menu_at
+                .filter(|(owner, _)| *owner == tab.id())
+                .map_or_else(
+                    || {
+                        self.selection
+                            .filter(|(owner, _)| *owner == tab.id())
+                            .map_or(0, |(_, range)| range.primary.index.0)
+                    },
+                    |(_, character)| character,
+                );
+            let at = byte_of(&tab.document.text, character);
+            let key = (tab.id(), self.source_version, tab.document.text.len(), at);
+            let commented = match self.menu_comment {
+                Some((found, commented)) if found == key => commented,
+                _ => {
+                    let text = &tab.document.text;
+                    let commented = !rustidian::excalidraw::e_desenho(&tab.document.path, text)
+                        && rustidian::blocks::note_at(text, at).is_some();
+                    self.menu_comment = Some((key, commented));
+                    commented
+                }
+            };
+            if commented && item(ui, "Resolve comment", "", true) {
+                self.edit(tab, Edit::ResolveComment { at });
+                done = true;
+            }
+        }
         for (label, shortcut, opening, closing) in FORMATS {
             if item(ui, label, shortcut, true) {
                 self.edit(tab, Edit::Wrap(opening, closing));
@@ -2610,6 +2844,7 @@ impl Editor {
             local.store(ui.ctx(), id);
         }
         cp.at(1375);
+        self.show_comment_prompt(ui, tab);
         if self.pending_edit.as_ref().is_some_and(|edit| {
             edit.tab != tab.id()
                 || edit.path != tab.document.path
@@ -2620,6 +2855,10 @@ impl Editor {
             ui.ctx().request_repaint();
         }
         cp.at(1384);
+        if self.refocus && ui.memory(|memory| memory.allows_interaction(ui.layer_id())) {
+            ui.memory_mut(|memory| memory.request_focus(id));
+            self.refocus = false;
+        }
         if self.focus {
             // A closing modal remains the top interaction layer for one pass.
             // Keep the request until the editor can register its focus interest.
@@ -3206,6 +3445,39 @@ impl Editor {
                                 characters
                             }
                         }
+                    } else if let Some(Edit::Comment { bytes, message }) = operation {
+                        let text = &mut tab.document.text;
+                        match rustidian::blocks::add_comment(
+                            text,
+                            bytes.clone(),
+                            &self.comment_author,
+                            message,
+                            chrono::Local::now().date_naive(),
+                        ) {
+                            Ok(trecho) => {
+                                let start = text[..trecho.start].chars().count();
+                                start..start + text[trecho].chars().count()
+                            }
+                            Err(refusal) => {
+                                self.error = Some(refusal.message().into());
+                                refused = true;
+                                characters
+                            }
+                        }
+                    } else if let Some(Edit::ResolveComment { at }) = operation {
+                        let text = &mut tab.document.text;
+                        match rustidian::blocks::resolve_at(&tab.document.path, text, *at) {
+                            Some(note) => {
+                                let start = text[..note.highlight.start].chars().count();
+                                start..start
+                            }
+                            None => {
+                                self.error =
+                                    Some(rustidian::i18n::t("There is no comment here.").into());
+                                refused = true;
+                                characters
+                            }
+                        }
                     } else if let Some(Edit::ExternalLink) = operation {
                         rustidian::editor::external_link(&mut tab.document.text, characters)
                     } else if let Some(Edit::ClearFormatting) = operation {
@@ -3254,6 +3526,9 @@ impl Editor {
             });
             self.embeds = slow("images", bytes, || {
                 rustidian::assets::embedded_images(&tab.document.text)
+            });
+            self.marks = slow("blocks", bytes, || {
+                live_blocks::Marks::new(&tab.document.path, &tab.document.text, &self.parsed)
             });
             self.source.clone_from(&tab.document.text);
             self.source_version += 1;
@@ -3356,6 +3631,11 @@ impl Editor {
         let source_version = self.source_version;
         cp.at(1877);
         let tables = &mut self.tables;
+        let marks = &self.marks;
+        let previous_blocks = std::mem::take(&mut self.drawn_blocks);
+        let mut drawn_blocks: Vec<live_blocks::LiveBlock> = Vec::new();
+        // Com vários cursores a nota fica em Markdown.
+        let many_cursors = self.multi.is_active(id);
         cp.at(1878);
         let mut table_placements = Vec::new();
         cp.at(1879);
@@ -3456,14 +3736,58 @@ impl Editor {
                     hidden,
                 );
             }
+            let updated_marks;
+            let marks = if text == source || !live {
+                marks
+            } else {
+                updated_marks = live_blocks::Marks::new(from, text, parsed);
+                &updated_marks
+            };
+            drawn_blocks = if live && !plain_text && !many_cursors {
+                let mut drawn = marks.drawn(
+                    ui.ctx(),
+                    width,
+                    active_line.as_ref(),
+                    selected_match.as_ref(),
+                    &previous_blocks,
+                );
+                // O que está numa seção recolhida não se desenha.
+                drawn.retain(|block| {
+                    !hidden
+                        .iter()
+                        .any(|range| range.contains(&block.characters.start))
+                });
+                drawn
+            } else {
+                Vec::new()
+            };
+            images.retain(|image| {
+                drawn_blocks
+                    .binary_search_by(|block| {
+                        if block.bytes.end <= image.range.start {
+                            std::cmp::Ordering::Less
+                        } else if block.bytes.start > image.range.start {
+                            std::cmp::Ordering::Greater
+                        } else {
+                            std::cmp::Ordering::Equal
+                        }
+                    })
+                    .is_err()
+            });
             table_placements = if live {
+                // As tabelas de dentro de uma coluna desenhada são dela.
+                let covered: Vec<_> = hidden
+                    .iter()
+                    .cloned()
+                    .chain(drawn_blocks.iter().map(|block| block.characters.clone()))
+                    .collect();
                 tables.prepare(
                     ui,
                     (&tab.document.path, text),
                     &parsed.tables,
                     active_line.as_ref(),
                     caret,
-                    &hidden,
+                    &covered,
                 )
             } else {
                 Vec::new()
@@ -3483,6 +3807,7 @@ impl Editor {
                 images: images.clone(),
                 hidden,
                 tables: table_placements.clone(),
+                blocks: drawn_blocks.clone(),
                 theme: ThemeKey::new(ui),
                 syntax: crate::syntax::generation(),
                 fonts: (
@@ -3517,6 +3842,10 @@ impl Editor {
                     )
                 })
             };
+            let mut job = job;
+            if live && !plain_text {
+                live_blocks::fade(&mut job, &marks.comments, ui.visuals().weak_text_color());
+            }
             let previous = layout_cache
                 .as_ref()
                 .filter(|cached| cached.key.fonts == key.fonts)
@@ -3543,6 +3872,11 @@ impl Editor {
                 )
             });
             reserve_table_rows(&mut galley, &table_placements);
+            let reserved: Vec<_> = drawn_blocks
+                .iter()
+                .map(|block| (block.characters.clone(), block.height + 2.0))
+                .collect();
+            reserve_rows(&mut galley, &reserved);
             if !hidden.is_empty() {
                 collapse_rows(&mut galley, hidden);
             }
@@ -3743,6 +4077,12 @@ impl Editor {
         });
         if let Some(pos) = right_click {
             self.spell_target = self.spell_target_at(tab, &output, pos);
+            let character = output
+                .galley
+                .cursor_from_pos(pos - output.galley_pos)
+                .index
+                .0;
+            self.menu_at = Some((tab.id(), character));
         }
         // Numa palavra errada o menu abre embaixo da linha dela (ou em cima, se embaixo não couber)
         // e nunca sobre a palavra; em qualquer outro lugar abre no ponteiro, como sempre.
@@ -3796,10 +4136,13 @@ impl Editor {
             self.sections = rustidian::folding::Sections::new(&tab.document.text, &parsed);
             self.parsed = parsed;
             self.source.clone_from(&tab.document.text);
+            self.marks =
+                live_blocks::Marks::new(&tab.document.path, &tab.document.text, &self.parsed);
             self.embeds = rustidian::assets::embedded_images(&self.source);
             // The layouter's last call laid out this text under the next version.
             self.source_version += 1;
         }
+        self.drawn_blocks.clone_from(&drawn_blocks);
         cp.at(2242);
         if output.response.changed() {
             tab.edited();
@@ -3845,8 +4188,13 @@ impl Editor {
             paint_list_folds(ui, &positioned, &self.sections, &mut collapsed)
         });
         cp.at(2264);
+        let drawn_bytes: Vec<Range<usize>> = drawn_blocks
+            .iter()
+            .map(|block| block.bytes.clone())
+            .collect();
         if live {
             let mut hidden = self.sections.hidden(&collapsed);
+            hidden.extend(drawn_blocks.iter().map(|block| block.characters.clone()));
             for (callout, key) in self.parsed.callouts.iter().zip(callout_keys(&self.parsed)) {
                 if callout_folds
                     .get(&key)
@@ -3900,6 +4248,7 @@ impl Editor {
                 &positioned,
                 &self.source,
                 &self.parsed,
+                &drawn_bytes,
                 active_line.as_ref(),
                 &mut callout_folds,
                 callout_background,
@@ -3930,6 +4279,7 @@ impl Editor {
                     !images
                         .iter()
                         .any(|image| image.block.as_ref() == Some(&block.range))
+                        && !rustidian::blocks::covers(&drawn_bytes, block.range.start)
                 }),
             live,
             active_line.as_ref(),
@@ -3941,9 +4291,53 @@ impl Editor {
             &positioned,
             &self.source,
             &self.parsed,
+            &drawn_bytes,
             live,
             active_line.as_ref(),
         );
+        let mut block_rects = Vec::new();
+        if !drawn_blocks.is_empty() {
+            let galley_pos = output.galley_pos;
+            // Para os lados vale o que a tela mostra: o recorte do texto acaba na linha mais
+            // comprida, e um bloco é mais largo que ela.
+            let text_clip = output.text_clip_rect.intersect(ui.clip_rect());
+            let mut clip = ui.clip_rect();
+            clip.min.y = text_clip.min.y;
+            clip.max.y = text_clip.max.y;
+            let outcome = live_blocks::paint(
+                ui,
+                &mut self.blocks_cache,
+                &drawn_blocks,
+                &live_blocks::Area {
+                    id,
+                    text: &self.source,
+                    path: &tab.document.path,
+                    vault,
+                    left: galley_pos.x,
+                    clip,
+                },
+                |character| galley_pos.y + positioned.at(character).top(),
+            );
+            block_rects = outcome.rects;
+            if outcome.follow.is_some() {
+                follow = outcome.follow;
+            }
+            if let Some(ordinal) = outcome.task {
+                crate::table_ui::checkpoint(ui.ctx(), id, &tab.document.text);
+                if rustidian::editor::toggle_task(&mut tab.document.text, ordinal) {
+                    crate::table_ui::checkpoint(ui.ctx(), id, &tab.document.text);
+                    tab.edited();
+                    ui.ctx().request_repaint();
+                }
+                // Como na caixa de tarefa do texto, o teclado continua no editor.
+                ui.memory_mut(|memory| memory.request_focus(id));
+            }
+            if let Some(character) = outcome.place {
+                set_cursor(ui.ctx(), id, character);
+                ui.memory_mut(|memory| memory.request_focus(id));
+                ui.ctx().request_repaint();
+            }
+        }
         cp.at(2361);
         for (ordinal, image) in images.iter().enumerate() {
             let active = active_line
@@ -4153,7 +4547,9 @@ impl Editor {
             self.pressed_link = None;
         }
         cp.at(2551);
-        if let Some(pointer) = output.response.hover_pos() {
+        if let Some(pointer) = output.response.hover_pos()
+            && !block_rects.iter().any(|rect| rect.contains(pointer))
+        {
             let character = output
                 .galley
                 .cursor_from_pos(pointer - output.galley_pos)
@@ -4654,6 +5050,7 @@ fn paint_callouts(
     positioned: &PositionedText<'_>,
     source: &str,
     parsed: &Markdown,
+    drawn: &[Range<usize>],
     active_line: Option<&Range<usize>>,
     folded: &mut HashMap<String, bool>,
     background: egui::layers::ShapeIdx,
@@ -4664,7 +5061,7 @@ fn paint_callouts(
     for (ordinal, (callout, key)) in parsed.callouts.iter().zip(callout_keys(parsed)).enumerate() {
         let start = source[..callout.header.start].chars().count();
         let first = positioned.at(start).translate(output.galley_pos.to_vec2());
-        if first.height() <= 0.0 {
+        if first.height() <= 0.0 || rustidian::blocks::covers(drawn, callout.header.start) {
             continue;
         }
         let last_byte = callout.range.start
@@ -4772,6 +5169,16 @@ fn paint_callouts(
 }
 
 fn reserve_table_rows(galley: &mut Arc<egui::Galley>, tables: &[crate::table_ui::Placement]) {
+    let reserved: Vec<_> = tables
+        .iter()
+        .map(|table| (table.characters.clone(), table.height() + 2.0))
+        .collect();
+    reserve_rows(galley, &reserved);
+}
+
+/// Dá à primeira linha de cada faixa de caracteres a altura pedida e tira as outras: ali vai um
+/// widget (tabela, colunas, cartões de link).
+fn reserve_rows(galley: &mut Arc<egui::Galley>, tables: &[(Range<usize>, f32)]) {
     if tables.is_empty() {
         return;
     }
@@ -4795,18 +5202,18 @@ fn reserve_table_rows(galley: &mut Arc<egui::Galley>, tables: &[crate::table_ui:
     for (index, row) in galley.rows.iter_mut().enumerate() {
         while tables
             .get(table_index)
-            .is_some_and(|table| table.characters.end <= character)
+            .is_some_and(|(characters, _)| characters.end <= character)
         {
             table_index += 1;
         }
         let length = row.char_count_including_newline().0;
         row.pos.y += offset;
-        if let Some(table) = tables
+        if let Some((characters, reserved)) = tables
             .get(table_index)
-            .filter(|table| table.characters.contains(&character))
+            .filter(|(characters, _)| characters.contains(&character))
         {
-            let height = if character == table.characters.start {
-                table.height() + 2.0
+            let height = if character == characters.start {
+                *reserved
             } else {
                 0.0
             };
@@ -5226,6 +5633,7 @@ fn paint_markers(
     positioned: &PositionedText<'_>,
     source: &str,
     parsed: &Markdown,
+    drawn: &[Range<usize>],
     live: bool,
     active_line: Option<&Range<usize>>,
 ) {
@@ -5260,10 +5668,11 @@ fn paint_markers(
         return;
     }
     for (ordinal, quote) in parsed.quotes.iter().enumerate() {
-        if parsed
-            .callouts
-            .iter()
-            .any(|callout| callout.range.contains(&quote.range.end))
+        if rustidian::blocks::covers(drawn, quote.range.start)
+            || parsed
+                .callouts
+                .iter()
+                .any(|callout| callout.range.contains(&quote.range.end))
         {
             continue;
         }

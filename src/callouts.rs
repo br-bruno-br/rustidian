@@ -141,6 +141,15 @@ impl Callout {
         })
     }
 
+    /// Se o cabeçalho tem um título escrito: sem ele, `title` é o nome do tipo.
+    pub fn has_written_title(&self) -> bool {
+        self.snapshot
+            .lines()
+            .next()
+            .and_then(|line| line.split_once(']'))
+            .is_some_and(|(_, after)| !after.trim_start_matches(['+', '-']).trim().is_empty())
+    }
+
     /// Reject stale UI state before replacing only the type marker.
     pub fn change_kind(&self, source: &mut String, kind: Kind) -> bool {
         if source.get(self.range.clone()) != Some(self.snapshot.as_str()) {

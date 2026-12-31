@@ -116,6 +116,40 @@ pub fn t(english: &str) -> &str {
         "Table of contents" => "Sumário",
         "Format" => "Formatar",
         "Insert" => "Inserir",
+        // Colunas, comentários e cartões de link
+        "2 columns" => "2 colunas",
+        "3 columns" => "3 colunas",
+        "Comment" => "Comentar",
+        "Resolve" => "Resolver",
+        "Resolve comment" => "Resolver comentário",
+        "Write the comment" => "Escreva o comentário",
+        "Write the comment." => "Escreva o comentário.",
+        "This note changed: select the text again." => {
+            "Esta nota mudou: selecione o trecho de novo."
+        }
+        "There is no comment here." => "Não há comentário aqui.",
+        "Select the text to comment on." => "Selecione um trecho para comentar.",
+        "A comment covers text on a single line." => {
+            "O comentário vale para um trecho de uma linha só."
+        }
+        "Comments are not allowed here: code, formula, link, properties or HTML." => {
+            "Aqui não dá para comentar: código, fórmula, link, propriedades ou HTML."
+        }
+        "The selection crosses a highlight. Select inside or outside it." => {
+            "A seleção atravessa um destaque. Selecione dentro ou fora dele."
+        }
+        "This text already has a comment." => "Este trecho já tem um comentário.",
+        "The selection cannot span table cells." => {
+            "O trecho não pode passar de uma célula da tabela para outra."
+        }
+        "Commenting here would change the formatting. Select the whole word or passage." => {
+            "Comentar aqui mudaria a formatação. Selecione a palavra ou o trecho inteiro."
+        }
+        "Open" => "Abrir",
+        "Your name in comments" => "Seu nome nos comentários",
+        "Goes with the comments you write. Empty: no name." => {
+            "Vai junto dos comentários que você escrever. Vazio: sem nome."
+        }
         "This note has no headings, so there is no table of contents to insert." => {
             "Esta nota não tem títulos, então não há sumário para inserir."
         }

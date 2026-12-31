@@ -1,6 +1,6 @@
 use eframe::egui;
 use egui_commonmark::{CommonMarkCache, CommonMarkViewer};
-use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
+use pulldown_cmark::{CodeBlockKind, CowStr, Event, LinkType, Options, Parser, Tag, TagEnd};
 use std::{
     cell::RefCell,
     sync::{Arc, Weak},
@@ -21,6 +21,12 @@ struct Inline {
     math: Option<rustidian::math::Span>,
     /// A quebra de linha simples mostrada como quebra: some no fim de um bloco.
     soft: bool,
+    /// O número (a partir de 0) do comentário: a parte é a bolinha com o número.
+    comment: Option<usize>,
+    /// Faz parte do trecho comentado.
+    commented: bool,
+    /// Um `%%…%%` mostrado apagado (só nas colunas do modo ao vivo).
+    faded: bool,
 }
 #[derive(Clone, Default)]
 struct Block {
@@ -49,6 +55,8 @@ struct Block {
     joins_row: bool,
     /// Um `<iframe>` mostrado como cartão.
     video: Option<crate::video_card::Video>,
+    /// Um link sozinho na linha, mostrado como cartão.
+    link_card: Option<rustidian::blocks::LinkCard>,
 }
 #[derive(Clone, Default)]
 struct RowImage {
@@ -197,6 +205,13 @@ impl Parsed {
     }
 
     fn with_breaks(source: &str, strict_breaks: bool) -> Self {
+        Self::parse(source, strict_breaks, false)
+    }
+
+    /// `link_cards`: os parágrafos só de links viram cartões (a Leitura; uma célula de tabela e um
+    /// título de callout não).
+    fn parse(source: &str, strict_breaks: bool, link_cards: bool) -> Self {
+        let link_cards = link_cards && rustidian::blocks::may_have_link_lines(source);
         let mut parsed = Self {
             source: source.into(),
             strict_breaks,
@@ -221,8 +236,10 @@ impl Parsed {
                 );
             }
         }
-        let source = marked.as_str();
-        let math = rustidian::math::spans(source);
+        let escaped = escape_prices(marked);
+        let source = escaped.text.as_str();
+        let mut math = rustidian::math::spans(source);
+        math.retain(|math| escaped.formulas.binary_search(&math.range.start).is_ok());
         let mut block = Block::default();
         let mut style = Inline::default();
         let mut highlights = Vec::new();
@@ -258,6 +275,7 @@ impl Parsed {
                 || block.table.is_some()
                 || block.callout.is_some()
                 || block.video.is_some()
+                || block.link_card.is_some()
             {
                 blocks.push(std::mem::take(block));
             }
@@ -275,6 +293,8 @@ impl Parsed {
             block.quote = quote;
             block.list_depth = list_depth;
         };
+        // O parágrafo que virou cartão: os eventos de dentro dele não entram de novo.
+        let mut carded = false;
         for (event, range) in Parser::new_ext(
             source,
             Options::ENABLE_STRIKETHROUGH
@@ -284,6 +304,27 @@ impl Parsed {
         )
         .into_offset_iter()
         {
+            if carded {
+                carded = !matches!(event, Event::End(TagEnd::Paragraph));
+                continue;
+            }
+            if link_cards
+                && quote == 0
+                && list.is_empty()
+                && matches!(event, Event::Start(Tag::Paragraph))
+                && let Some(cards) =
+                    rustidian::blocks::link_paragraph(&escaped.written(range.clone()))
+            {
+                flush(&mut block, &mut parsed.blocks);
+                for card in cards {
+                    parsed.blocks.push(Block {
+                        link_card: Some(card),
+                        ..Default::default()
+                    });
+                }
+                carded = true;
+                continue;
+            }
             let block_html = matches!(event, Event::Html(_));
             if quote_frames
                 .iter()
@@ -314,6 +355,24 @@ impl Parsed {
             {
                 continue;
             }
+            // Em código, HTML e `<https://…>` a barra posta num preço não some sozinha.
+            let event = match event {
+                Event::Code(text) => Event::Code(escaped.literal(text, &range)),
+                Event::Text(text) => Event::Text(escaped.literal(text, &range)),
+                Event::InlineHtml(text) => Event::InlineHtml(escaped.literal(text, &range)),
+                Event::Start(Tag::Link {
+                    link_type: LinkType::Autolink,
+                    dest_url,
+                    title,
+                    id,
+                }) => Event::Start(Tag::Link {
+                    link_type: LinkType::Autolink,
+                    dest_url: escaped.literal(dest_url, &range),
+                    title,
+                    id,
+                }),
+                event => event,
+            };
             match event {
                 Event::Start(Tag::HtmlBlock)
                     if crate::video_card::has_frame(&source[range.clone()]) =>
@@ -427,7 +486,17 @@ impl Parsed {
                 }
                 Event::Start(Tag::BlockQuote(_)) => {
                     flush(&mut block, &mut parsed.blocks);
-                    if let Some(callout) = rustidian::callouts::Callout::from_range(source, range) {
+                    if let Some(mut callout) =
+                        rustidian::callouts::Callout::from_range(source, range)
+                    {
+                        // O título é mostrado e copiado como foi escrito, sem as barras dos preços.
+                        let end = source[..callout.header.end].trim_end().len();
+                        let start = end.saturating_sub(callout.title.len());
+                        if start >= callout.marker.end
+                            && source.get(start..end) == Some(callout.title.as_str())
+                        {
+                            callout.title = escaped.written(start..end);
+                        }
                         quote_frames.push(Some(CalloutFrame {
                             model: callout,
                             parents: std::mem::take(&mut parsed.blocks),
@@ -754,6 +823,81 @@ impl Parsed {
         parsed.headings = heading_ordinal;
         parsed
     }
+
+    /// Troca as marcas deixadas no lugar dos comentários pela bolinha com o número (ou, no modo ao
+    /// vivo, pelo `%%…%%` apagado, que vem em `faded`).
+    fn place_comments(&mut self, faded: Option<&[String]>) {
+        place_comments(&mut self.blocks, faded);
+    }
+}
+
+fn place_comments(blocks: &mut [Block], faded: Option<&[String]>) {
+    for block in blocks {
+        place_in_parts(&mut block.parts, faded);
+        if let Some(table) = &mut block.table {
+            for row in &mut table.rows {
+                for cell in row {
+                    place_in_parts(cell, faded);
+                }
+            }
+        }
+        if let Some(callout) = &mut block.callout {
+            place_comments(&mut callout.children, faded);
+        }
+    }
+}
+
+fn place_in_parts(parts: &mut Vec<Inline>, faded: Option<&[String]>) {
+    use rustidian::blocks::Piece;
+    let marked = |part: &Inline| part.math.is_none() && part.text.contains('\u{10FE00}');
+    if !parts.iter().any(marked) {
+        return;
+    }
+    let mut placed: Vec<Inline> = Vec::with_capacity(parts.len() + 2);
+    for part in parts.drain(..) {
+        if !marked(&part) {
+            placed.push(part);
+            continue;
+        }
+        for piece in rustidian::blocks::pieces(&part.text) {
+            match piece {
+                Piece::Text(text) => placed.push(Inline {
+                    text: text.to_owned(),
+                    ..part.clone()
+                }),
+                Piece::Mark(index) => match faded {
+                    Some(raw) => placed.push(Inline {
+                        text: raw.get(index).cloned().unwrap_or_default(),
+                        faded: true,
+                        ..Default::default()
+                    }),
+                    None => {
+                        for before in placed.iter_mut().rev() {
+                            if before.highlight.is_none() && before.native_highlight.is_none() {
+                                break;
+                            }
+                            before.commented = true;
+                        }
+                        placed.push(Inline {
+                            text: format!("\u{a0}\u{a0}{}\u{a0}\u{a0}", index + 1),
+                            comment: Some(index),
+                            ..Default::default()
+                        });
+                    }
+                },
+            }
+        }
+    }
+    *parts = placed;
+}
+
+/// O texto de um bloco sem as bolinhas de comentário.
+fn words(parts: &[Inline]) -> String {
+    parts
+        .iter()
+        .filter(|part| part.comment.is_none())
+        .map(|part| part.text.as_str())
+        .collect()
 }
 
 /// Centre each row of a paragraph within its widest row (`align="center"`).
@@ -965,6 +1109,91 @@ pub fn show_embedded(
     follow
 }
 
+/// O que se fez num bloco de colunas desenhado no modo ao vivo.
+pub struct Fragment {
+    pub follow: Option<String>,
+    /// A tarefa clicada, contada no trecho.
+    pub task: Option<usize>,
+    /// Um clique que o bloco já usou (recolher uma coluna).
+    pub consumed: bool,
+}
+
+struct ParsedFragment {
+    source: String,
+    revision: Option<u64>,
+    parsed: Parsed,
+    links: Vec<(String, String)>,
+    markdown: String,
+}
+
+/// Um trecho da nota (um bloco de colunas) como na Leitura, com os comentários apagados em vez de
+/// escondidos.
+pub fn show_fragment(
+    ui: &mut egui::Ui,
+    cache: &mut CommonMarkCache,
+    source: &str,
+    from: &std::path::Path,
+    id: egui::Id,
+    vault: Option<&rustidian::vault::Vault>,
+) -> Fragment {
+    let revision = vault.map(rustidian::vault::Vault::revision);
+    let previous = ui
+        .ctx()
+        .data(|data| data.get_temp::<Arc<ParsedFragment>>(id))
+        .filter(|previous| previous.source == source && previous.revision == revision);
+    let fragment = previous.unwrap_or_else(|| {
+        let marked = rustidian::blocks::mark_comments(source);
+        let (shown, raw) = marked.as_ref().map_or((source, &[][..]), |(shown, raw)| {
+            (shown.as_str(), raw.as_slice())
+        });
+        let (markdown, links) = prepare_reading(vault, from, shown, false);
+        let mut parsed = Parsed::parse(&markdown, strict_line_breaks(ui.ctx()), true);
+        parsed.place_comments(Some(raw));
+        let fragment = Arc::new(ParsedFragment {
+            source: source.to_owned(),
+            revision,
+            parsed,
+            links,
+            markdown,
+        });
+        ui.ctx()
+            .data_mut(|data| data.insert_temp(id, fragment.clone()));
+        fragment
+    });
+    let mut result = Fragment {
+        follow: None,
+        task: None,
+        consumed: false,
+    };
+    if fragment.parsed.fallback {
+        let markdown = rustidian::blocks::without_marks(&fragment.markdown);
+        CommonMarkViewer::new().show(ui, cache, &markdown);
+        return result;
+    }
+    let mut side = Side {
+        notes: &[],
+        lane: None,
+        bottom: 0.0,
+        resolve: None,
+        consumed: false,
+    };
+    result.follow = show_blocks(
+        ui,
+        &fragment.parsed.blocks,
+        &fragment.links,
+        None,
+        &mut result.task,
+        from,
+        id,
+        None,
+        cache,
+        vault,
+        &mut side,
+    );
+    result.consumed = side.consumed;
+    result
+}
+
 /// O que a Leitura monta do texto antes de analisar (sem as propriedades, com os links e as
 /// imagens resolvidos), e de que foi montado.
 struct Prepared {
@@ -973,6 +1202,10 @@ struct Prepared {
     at: Instant,
     markdown: String,
     links: Vec<(String, String)>,
+    /// Os comentários presos a trechos, na ordem dos números.
+    notes: Vec<rustidian::blocks::Note>,
+    /// Quando há comentário: o número, na nota inteira, de cada tarefa que a Leitura mostra.
+    tasks: Option<Vec<usize>>,
 }
 
 #[derive(PartialEq)]
@@ -1052,13 +1285,29 @@ fn prepared_reading(
     {
         return previous;
     }
-    let (markdown, links) = prepare_reading(vault, from, text, embedded);
+    // Os comentários saem antes de tudo (um desenho do Excalidraw usa `%%` na estrutura dele).
+    let hidden = (text.contains("%%") && !rustidian::excalidraw::e_desenho(from, text))
+        .then(|| rustidian::blocks::hide_comments(text, true))
+        .flatten();
+    let shown = hidden.as_ref().map_or(text, |hidden| hidden.text.as_str());
+    let (markdown, links) = prepare_reading(vault, from, shown, embedded);
+    let tasks = hidden.as_ref().map(|hidden| {
+        let visible = rustidian::blocks::visible_tasks(text);
+        // Sem a mesma contagem dos dois lados não há como saber qual é qual: nenhuma marca.
+        if visible.len() == rustidian::blocks::task_markers(&hidden.text).len() {
+            visible
+        } else {
+            Vec::new()
+        }
+    });
     let prepared = Arc::new(Prepared {
         key,
         text: text.to_owned(),
         at: Instant::now(),
         markdown,
         links,
+        notes: hidden.map(|hidden| hidden.notes).unwrap_or_default(),
+        tasks,
     });
     ctx.data_mut(|data| data.insert_temp(id, prepared.clone()));
     prepared
@@ -1095,7 +1344,9 @@ fn render(
         {
             return previous;
         }
-        let parsed = Arc::new(Parsed::with_breaks(markdown, strict_breaks));
+        let mut parsed = Parsed::parse(markdown, strict_breaks, true);
+        parsed.place_comments(None);
+        let parsed = Arc::new(parsed);
         data.insert_temp(id, parsed.clone());
         parsed
     });
@@ -1146,6 +1397,21 @@ fn render(
         let top = ui.cursor().top();
         let target =
             anchor.and_then(|anchor| Anchor::find(&tab.document.text, parsed.headings, anchor));
+        // A margem direita da coluna de leitura, onde cabem os cartões de comentário.
+        let lane = (!embedded && !prepared.notes.is_empty())
+            .then(|| {
+                let left = ui.max_rect().right() + 16.0;
+                let right = (ui.clip_rect().right() - 14.0).min(left + 260.0);
+                (right - left >= 180.0).then(|| egui::Rangef::new(left, right))
+            })
+            .flatten();
+        let mut side = Side {
+            notes: &prepared.notes,
+            lane,
+            bottom: 0.0,
+            resolve: None,
+            consumed: false,
+        };
         let follow = show_blocks(
             ui,
             &parsed.blocks,
@@ -1157,7 +1423,14 @@ fn render(
             embedding,
             cache,
             vault,
+            &mut side,
         );
+        // O último cartão da margem pode passar do fim da nota: ela rola até ele.
+        let below = side.bottom - ui.cursor().top();
+        if below > 0.0 {
+            ui.add_space(below);
+        }
+        let resolve = side.resolve;
         let area = egui::Rect::from_x_y_ranges(ui.max_rect().x_range(), top..=ui.cursor().top());
         if !embedded {
             reading_menu(ui, area, menu, &parsed.blocks, &mut select_all);
@@ -1176,10 +1449,40 @@ fn render(
         }
         ui.ctx()
             .data_mut(|data| data.insert_temp(select_all_id, select_all));
+        let task = task.and_then(|shown| match &prepared.tasks {
+            Some(visible) => visible.get(shown).copied(),
+            None => Some(shown),
+        });
         if let Some(ordinal) = task
             && rustidian::editor::toggle_task(&mut tab.document.text, ordinal)
         {
             tab.edited();
+        }
+        if let Some(note) = resolve.and_then(|number| prepared.notes.get(number)) {
+            let before = tab.document.clone();
+            if rustidian::blocks::resolve(&mut tab.document.text, note) {
+                // Ctrl+Z na Leitura devolve o comentário; numa nota incorporada quem guarda é a
+                // nota de fora.
+                if let Some(vault) = vault.filter(|_| !embedded) {
+                    crate::editor_ui::record_document_edit(
+                        ui.ctx(),
+                        &vault.root,
+                        &before,
+                        &tab.document,
+                    );
+                    // O Ctrl+Z da Leitura, onde não há editor, é aplicado pelo app.
+                    let key = egui::Id::unique(("resolved-comment", &tab.document.path));
+                    ui.ctx().data_mut(|data| {
+                        remember_resolved(
+                            data.get_temp_mut_or_default(key),
+                            before.text.clone(),
+                            tab.document.text.clone(),
+                        );
+                    });
+                }
+                tab.edited();
+                ui.ctx().request_repaint();
+            }
         }
         return follow;
     }
@@ -1187,12 +1490,140 @@ fn render(
     for (destination, _) in links {
         cache.add_link_hook(destination);
     }
+    let markdown = rustidian::blocks::without_marks(markdown);
     CommonMarkViewer::new()
         .max_image_width(Some(ui.available_width() as usize))
-        .show(ui, cache, markdown);
+        .show(ui, cache, &markdown);
     links.iter().find_map(|(destination, target)| {
         (cache.get_link_hook(destination) == Some(true)).then(|| target.clone())
     })
+}
+
+/// A nota com uma `\` antes de cada `$` de preço.
+struct Escaped {
+    text: String,
+    /// Onde começa cada fórmula de verdade, em ordem.
+    formulas: Vec<usize>,
+    /// Onde está cada `\` posta, em ordem.
+    slashes: Vec<usize>,
+}
+
+impl Escaped {
+    /// O pedaço como a pessoa escreveu, sem as barras postas.
+    fn written(&self, range: std::ops::Range<usize>) -> String {
+        let first = self.slashes.partition_point(|at| *at < range.start);
+        let mut written = String::with_capacity(range.len());
+        let mut copied = range.start;
+        for at in self.slashes[first..]
+            .iter()
+            .take_while(|at| **at < range.end)
+        {
+            written.push_str(&self.text[copied..*at]);
+            copied = at + 1;
+        }
+        written.push_str(&self.text[copied..range.end]);
+        written
+    }
+
+    /// `text`, que a análise tirou de `range` sem tratar escapes, sem as barras postas ali: a
+    /// enésima `\$` do texto é a enésima do pedaço.
+    fn literal<'a>(&self, text: CowStr<'a>, range: &std::ops::Range<usize>) -> CowStr<'a> {
+        let first = self.slashes.partition_point(|at| *at < range.start);
+        if self.slashes.get(first).is_none_or(|at| *at >= range.end) {
+            return text;
+        }
+        let mut dollars = self.text[range.clone()]
+            .match_indices("\\$")
+            .map(|(at, _)| range.start + at);
+        let mut clean = String::with_capacity(text.len());
+        for (index, piece) in text.split("\\$").enumerate() {
+            if index > 0 {
+                let put = dollars
+                    .next()
+                    .is_some_and(|at| self.slashes.binary_search(&at).is_ok());
+                clean.push_str(if put { "$" } else { "\\$" });
+            }
+            clean.push_str(piece);
+        }
+        clean.into()
+    }
+}
+
+/// O `$` que abre uma "fórmula" cujo fecho vem seguido de dígito (`R$10 ==hoje== R$20`) é preço:
+/// escapado, o que há entre os dois é analisado como texto, com destaque, negrito e código. Só é
+/// fórmula o que já era antes de escapar: em `R$10 a R$20 ou R$ 30`, o segundo `$`, solto pelo
+/// primeiro, não abre outra. Cada passada escapa metade dos que sobraram, no pior caso.
+fn escape_prices(text: String) -> Escaped {
+    let mut escaped = Escaped {
+        text,
+        formulas: Vec::new(),
+        slashes: Vec::new(),
+    };
+    if !escaped.text.contains('$') {
+        return escaped;
+    }
+    for pass in 0..16 {
+        let source = escaped.text.as_str();
+        let mut prices = Vec::new();
+        let mut formulas = Vec::new();
+        for (event, range) in Parser::new_ext(
+            source,
+            Options::ENABLE_STRIKETHROUGH
+                | Options::ENABLE_TABLES
+                | Options::ENABLE_TASKLISTS
+                | Options::ENABLE_MATH,
+        )
+        .into_offset_iter()
+        {
+            if !matches!(event, Event::InlineMath(_) | Event::DisplayMath(_)) {
+                continue;
+            }
+            let start = range.start;
+            let formula = if pass == 0 {
+                rustidian::math::span(source, &event, range).is_some()
+            } else {
+                escaped.formulas.binary_search(&start).is_ok()
+            };
+            if formula {
+                formulas.push(start);
+            } else {
+                prices.push(start);
+            }
+        }
+        if pass == 0 {
+            escaped.formulas = formulas;
+        }
+        if prices.is_empty() {
+            break;
+        }
+        let mut text = String::with_capacity(source.len() + prices.len());
+        let mut copied = 0;
+        for at in &prices {
+            text.push_str(&source[copied..*at]);
+            text.push('\\');
+            copied = *at;
+        }
+        text.push_str(&source[copied..]);
+        // Cada barra posta empurra o que vem depois dela.
+        for at in escaped.formulas.iter_mut().chain(&mut escaped.slashes) {
+            *at += prices.partition_point(|price| *price <= *at);
+        }
+        let added = prices.iter().enumerate().map(|(before, at)| at + before);
+        escaped.slashes.extend(added);
+        escaped.slashes.sort_unstable();
+        escaped.text = text;
+    }
+    escaped
+}
+
+/// Quantos "Resolver" a Leitura desfaz: cada um guarda a nota inteira duas vezes.
+const RESOLVED_KEPT: usize = 20;
+
+fn remember_resolved(history: &mut Vec<(String, String)>, before: String, after: String) {
+    if history.len() >= RESOLVED_KEPT {
+        history.remove(0);
+    }
+    history.push((before, after));
 }
 
 /// Obsidian's reading-view menu: Copy and Select all.
@@ -1274,8 +1705,7 @@ fn clear_label_selection(ctx: &egui::Context) {
 /// The note's reading text, one block per line, as Select all copies it.
 fn plain_text(blocks: &[Block]) -> String {
     fn collect(blocks: &[Block], lines: &mut Vec<String>) {
-        let text =
-            |parts: &[Inline]| -> String { parts.iter().map(|part| part.text.as_str()).collect() };
+        let text = words;
         for block in blocks {
             if let Some(callout) = &block.callout {
                 if !callout.model.title.is_empty() {
@@ -1291,6 +1721,11 @@ fn plain_text(blocks: &[Block]) -> String {
                 }
             } else if let Some(code) = &block.code {
                 lines.push(code.body.trim_end_matches('\n').to_owned());
+            } else if let Some(card) = &block.link_card {
+                lines.push(card.title.clone());
+                if !card.url.ends_with(&card.title) {
+                    lines.push(card.url.clone());
+                }
             } else if let Some(video) = &block.video {
                 lines.push(video.title.clone());
                 if video.title != video.url {
@@ -1321,8 +1756,30 @@ impl Anchor {
         if anchor.starts_with('^') {
             return Some(Self::Block(anchor.to_owned()));
         }
-        let headings = rustidian::structure::outline(note);
-        let index = rustidian::structure::find_heading(note, &headings, anchor)?;
+        use rustidian::structure::{Heading, find_heading, outline};
+        // Os comentários não aparecem na Leitura, nem os títulos de dentro deles.
+        let hidden = note
+            .contains("%%")
+            .then(|| rustidian::blocks::hide_comments(note, false))
+            .flatten();
+        let visible = hidden.as_ref().map_or(note, |hidden| hidden.text.as_str());
+        let headings = outline(visible);
+        // O Sumário pede o título como está escrito, com o `%%…%%` dele: procura na nota crua e
+        // conta só os títulos à vista. Um `[[Nota#Título]]` pede sem o comentário.
+        let written = || {
+            hidden.as_ref()?;
+            let written = outline(note);
+            let wanted = find_heading(note, &written, anchor)?;
+            let comments = rustidian::blocks::comment_ranges(note);
+            let bytes: Vec<usize> = note.char_indices().map(|(at, _)| at).collect();
+            let seen = |heading: &Heading| {
+                bytes
+                    .get(heading.character)
+                    .is_some_and(|at| !rustidian::blocks::covers(&comments, *at))
+            };
+            seen(written.get(wanted)?).then(|| written[..wanted].iter().filter(|h| seen(h)).count())
+        };
+        let index = written().or_else(|| find_heading(visible, &headings, anchor))?;
         Some(Self::Heading(index + shown.saturating_sub(headings.len())))
     }
 }
@@ -1336,10 +1793,7 @@ fn matches_anchor(block: &Block, anchor: &Anchor) -> bool {
     }
     match anchor {
         Anchor::Heading(wanted) => block.outline == Some(*wanted),
-        Anchor::Block(id) => {
-            let content: String = block.parts.iter().map(|part| part.text.as_str()).collect();
-            content.split_whitespace().last() == Some(id)
-        }
+        Anchor::Block(id) => words(&block.parts).split_whitespace().last() == Some(id),
     }
 }
 
@@ -1355,6 +1809,7 @@ fn show_blocks(
     mut embedding: Option<&mut crate::note_embed_ui::Context<'_>>,
     cache: &mut CommonMarkCache,
     vault: Option<&rustidian::vault::Vault>,
+    side: &mut Side<'_>,
 ) -> Option<String> {
     let mut clicked = None;
     ui.style_mut().spacing.item_spacing.y = 0.0;
@@ -1365,7 +1820,7 @@ fn show_blocks(
             if block.heading == 0 {
                 return None;
             }
-            let title: String = block.parts.iter().map(|part| part.text.as_str()).collect();
+            let title = words(&block.parts);
             let occurrence = occurrences.entry(title.clone()).or_insert(0usize);
             let id = ui.make_persistent_id(("reading-fold", &title, *occurrence));
             *occurrence += 1;
@@ -1404,6 +1859,121 @@ fn show_blocks(
             }
             folded_level = None;
         }
+        if let Some(callout) = &block.callout
+            && callout.model.identifier == rustidian::blocks::MULTI_COLUMN
+            && callout.children.iter().any(|child| child.callout.is_some())
+        {
+            ui.add_space(8.0);
+            if callout.model.has_written_title() && callout.model.folded.is_some() {
+                // Com `-` ou `+` o título recolhe as colunas.
+                let id = ui.make_persistent_id(("reading-callout", document_id, callout.ordinal));
+                let mut folded = ui
+                    .ctx()
+                    .data(|data| data.get_temp::<bool>(id))
+                    .unwrap_or(callout.model.folded == Some(true));
+                if anchor.is_some_and(|anchor| matches_anchor(block, anchor)) {
+                    folded = false;
+                }
+                let (header, link) = ui
+                    .push_id(("columns", callout.ordinal), |ui| {
+                        crate::callout_ui::styled_header(
+                            ui,
+                            &callout.model,
+                            callout.ordinal,
+                            folded,
+                            false,
+                        )
+                    })
+                    .inner;
+                if let Some(link) = link {
+                    clicked = follow_destination(&link, native_links);
+                } else if header.clicked() {
+                    folded = !folded;
+                    side.consumed = true;
+                }
+                ui.ctx().data_mut(|data| data.insert_temp(id, folded));
+                ui.add_space(6.0);
+                if folded {
+                    continue;
+                }
+            } else if callout.model.has_written_title() {
+                let title = egui::RichText::new(&callout.model.title).strong();
+                ui.label(title.size(crate::theme::prose_size(ui, 0)));
+                ui.add_space(6.0);
+            }
+            // Numa coluna não há margem: o cartão do comentário vai embaixo do parágrafo.
+            let lane = side.lane.take();
+            let mut start = 0;
+            while start < callout.children.len() {
+                let is_column = callout.children[start].callout.is_some();
+                let end = start
+                    + callout.children[start..]
+                        .iter()
+                        .take_while(|child| child.callout.is_some() == is_column)
+                        .count();
+                let run = &callout.children[start..end];
+                start = end;
+                if !is_column {
+                    if let Some(link) = show_blocks(
+                        ui,
+                        run,
+                        native_links,
+                        anchor,
+                        task,
+                        from,
+                        document_id,
+                        embedding.as_deref_mut(),
+                        cache,
+                        vault,
+                        side,
+                    ) {
+                        clicked = Some(link);
+                    }
+                    continue;
+                }
+                let gap = 12.0;
+                let available = ui.available_width();
+                let fit = ((available + gap) / (rustidian::blocks::MIN_COLUMN + gap)) as usize;
+                let per_row = fit.clamp(1, run.len());
+                let width = (available - gap * (per_row - 1) as f32) / per_row as f32;
+                for row in run.chunks(per_row) {
+                    ui.horizontal_top(|ui| {
+                        ui.spacing_mut().item_spacing.x = gap;
+                        for column in row {
+                            let Some(column) = &column.callout else {
+                                continue;
+                            };
+                            ui.allocate_ui_with_layout(
+                                egui::vec2(width, 0.0),
+                                egui::Layout::top_down(egui::Align::Min),
+                                |ui| {
+                                    ui.set_width(width);
+                                    if let Some(link) = show_column(
+                                        ui,
+                                        column,
+                                        native_links,
+                                        anchor,
+                                        task,
+                                        from,
+                                        document_id,
+                                        embedding.as_deref_mut(),
+                                        cache,
+                                        vault,
+                                        side,
+                                    ) {
+                                        clicked = Some(link);
+                                    }
+                                },
+                            );
+                        }
+                    });
+                    ui.add_space(gap);
+                }
+            }
+            side.lane = lane;
+            ui.add_space(4.0);
+            continue;
+        }
         if let Some(callout) = &block.callout {
             let id = ui.make_persistent_id(("reading-callout", document_id, callout.ordinal));
             let mut folded = ui
@@ -1432,6 +2002,7 @@ fn show_blocks(
                             clicked = follow_destination(&link, native_links);
                         } else if header.clicked() && callout.model.folded.is_some() {
                             folded = !folded;
+                            side.consumed = true;
                         }
                         if !folded && !callout.children.is_empty() {
                             ui.add_space(10.0);
@@ -1447,6 +2018,7 @@ fn show_blocks(
                                     embedding.as_deref_mut(),
                                     cache,
                                     vault,
+                                    side,
                                 )
                             });
                             crate::ui_probe::record(
@@ -1522,10 +2094,35 @@ fn show_blocks(
         }
         if let Some(table) = &block.table {
             ui.add_space(16.0);
+            let top = ui.cursor().top();
             if let Some(link) = show_table(ui, table, native_links, table_index, from) {
                 clicked = Some(link);
             }
+            let comments: Vec<_> = table
+                .rows
+                .iter()
+                .flatten()
+                .flatten()
+                .filter_map(|part| part.comment)
+                .collect();
+            side.cards(ui, &comments, top);
             ui.add_space(16.0);
+            continue;
+        }
+        if let Some(card) = &block.link_card {
+            let (response, open) = ui
+                .push_id(("reading-link-card", index), |ui| {
+                    crate::video_card::link_card(ui, card)
+                })
+                .inner;
+            if open {
+                clicked = Some(card.url.clone());
+            }
+            crate::ui_probe::record(ui.ctx(), format!("reading-block:{index}"), response.rect);
+            let next_is_card = blocks
+                .get(index + 1)
+                .is_some_and(|next| next.link_card.is_some());
+            ui.add_space(if next_is_card { 8.0 } else { 16.0 });
             continue;
         }
         if let Some(video) = &block.video {
@@ -1748,6 +2345,7 @@ fn show_blocks(
         .max(1.0);
         let mut destinations = Vec::new();
         let mut math = Vec::new();
+        let mut badges = Vec::new();
         let mut character = 0;
         for (part_index, part) in block.parts.iter().enumerate() {
             let mut format = inline_format(ui, part, block.heading, None);
@@ -1778,6 +2376,9 @@ fn show_blocks(
                 job.append(&part.text, leading, format);
             }
             let end = character + part.text.chars().count();
+            if let Some(number) = part.comment {
+                badges.push((number, character..end));
+            }
             if let Some(link) = &part.link {
                 destinations.push((character..end, link));
             }
@@ -1796,6 +2397,11 @@ fn show_blocks(
         if block.center {
             center_rows(&mut galley);
         }
+        // As bolinhas ficam atrás das letras: o lugar na pintura é guardado antes do texto.
+        let behind: Vec<_> = badges
+            .iter()
+            .map(|_| ui.painter().add(egui::Shape::Noop))
+            .collect();
         let mut draw = |ui: &mut egui::Ui| {
             egui::Frame::NONE
                 .inner_margin(egui::Margin {
@@ -1871,6 +2477,27 @@ fn show_blocks(
             );
         }
         crate::ui_probe::record(ui.ctx(), format!("reading-block:{index}"), response.rect);
+        for ((number, range), shape) in badges.iter().zip(behind) {
+            // Sem os espaços das pontas: só o número.
+            let cursor = |at| galley.pos_from_cursor(egui::text::CCursor::new(at));
+            let number_rect = cursor(range.start + 2).union(cursor(range.end - 2));
+            let rect = number_rect.translate(response.rect.min.to_vec2());
+            // A bolinha cabe nos espaços em volta do número: não cobre a pontuação ao lado.
+            let room = cursor(range.start).union(cursor(range.end)).width() / 2.0;
+            let radius = (rect.height() * 0.34)
+                .min(room)
+                .max(rect.width() / 2.0 + 1.5);
+            let center = egui::pos2(rect.center().x, rect.center().y);
+            ui.painter().set(
+                shape,
+                egui::Shape::circle_filled(center, radius, crate::callout_ui::COMMENT),
+            );
+            crate::ui_probe::record(
+                ui.ctx(),
+                format!("comment-badge:{number}"),
+                egui::Rect::from_center_size(center, egui::Vec2::splat(radius * 2.0)),
+            );
+        }
         if let Some(id) = headings[index] {
             let mut collapsed = ui
                 .ctx()
@@ -1884,7 +2511,7 @@ fn show_blocks(
                 egui::vec2(16.0, 18.0),
             );
             let toggle = ui.interact(rect, id, egui::Sense::click());
-            let title: String = block.parts.iter().map(|part| part.text.as_str()).collect();
+            let title = words(&block.parts);
             toggle.widget_info(|| {
                 egui::WidgetInfo::labeled(
                     egui::Role::Button,
@@ -1957,12 +2584,158 @@ fn show_blocks(
                 }
             }
         }
+        let comments: Vec<_> = badges.iter().map(|(number, _)| *number).collect();
+        side.cards(ui, &comments, response.rect.top());
         ui.add_space(if block.list_depth > 0 && !block.loose_item {
             3.0
         } else {
             16.0
         });
     }
+    clicked
+}
+
+/// Os comentários da nota que se está mostrando.
+struct Side<'a> {
+    notes: &'a [rustidian::blocks::Note],
+    /// A margem direita, quando os cartões cabem nela.
+    lane: Option<egui::Rangef>,
+    /// Até onde os cartões da margem já vão.
+    bottom: f32,
+    /// O número do comentário em que se clicou "Resolver".
+    resolve: Option<usize>,
+    /// Um clique recolheu ou abriu um callout.
+    consumed: bool,
+}
+
+impl Side<'_> {
+    /// Os cartões dos comentários de um bloco que começa em `top`: na margem, ou embaixo dele.
+    fn cards(&mut self, ui: &mut egui::Ui, numbers: &[usize], top: f32) {
+        let year = chrono::Datelike::year(&chrono::Local::now());
+        for &number in numbers {
+            let Some(note) = self.notes.get(number) else {
+                continue;
+            };
+            let date = note.shown_date(year);
+            let probe = format!("comment-card:{number}");
+            let resolve = if let Some(lane) = self.lane {
+                let top = top.max(self.bottom + 8.0);
+                let rect = egui::Rect::from_min_max(
+                    egui::pos2(lane.min, top),
+                    egui::pos2(lane.max, top + 4000.0),
+                );
+                let mut margin = ui.new_child(
+                    egui::UiBuilder::new()
+                        .id_salt(("comment-margin", number))
+                        .max_rect(rect)
+                        .layout(egui::Layout::top_down(egui::Align::Min)),
+                );
+                let resolve =
+                    crate::callout_ui::comment_card(&mut margin, number + 1, note, &date, &probe);
+                self.bottom = margin.min_rect().bottom();
+                resolve
+            } else {
+                ui.add_space(8.0);
+                ui.push_id(("comment-below", number), |ui| {
+                    ui.set_max_width(ui.available_width().min(460.0));
+                    crate::callout_ui::comment_card(ui, number + 1, note, &date, &probe)
+                })
+                .inner
+            };
+            if resolve {
+                self.resolve = Some(number);
+            }
+        }
+    }
+}
+
+/// Uma coluna: o callout filho como um cartão, com o título sem ícone.
+#[allow(clippy::too_many_arguments)]
+fn show_column(
+    ui: &mut egui::Ui,
+    column: &CalloutBlock,
+    native_links: &[(String, String)],
+    anchor: Option<&Anchor>,
+    task: &mut Option<usize>,
+    from: &std::path::Path,
+    document_id: egui::Id,
+    embedding: Option<&mut crate::note_embed_ui::Context<'_>>,
+    cache: &mut CommonMarkCache,
+    vault: Option<&rustidian::vault::Vault>,
+    side: &mut Side<'_>,
+) -> Option<String> {
+    let mut clicked = None;
+    let id = ui.make_persistent_id(("reading-callout", document_id, column.ordinal));
+    let mut folded = ui
+        .ctx()
+        .data(|data| data.get_temp::<bool>(id))
+        .unwrap_or(column.model.folded.unwrap_or(false));
+    if anchor.is_some_and(|anchor| {
+        column
+            .children
+            .iter()
+            .any(|block| matches_anchor(block, anchor))
+    }) {
+        folded = false;
+    }
+    let frame = egui::Frame::NONE
+        .fill(ui.visuals().code_bg_color)
+        .corner_radius(7)
+        .inner_margin(egui::Margin {
+            left: 12,
+            right: 12,
+            top: 12,
+            bottom: 4,
+        })
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.push_id(("callout", column.ordinal), |ui| {
+                let (header, link) = crate::callout_ui::styled_header(
+                    ui,
+                    &column.model,
+                    column.ordinal,
+                    folded,
+                    false,
+                );
+                if let Some(link) = link {
+                    clicked = follow_destination(&link, native_links);
+                } else if header.clicked() && column.model.folded.is_some() {
+                    folded = !folded;
+                    side.consumed = true;
+                }
+                ui.add_space(8.0);
+                if !folded
+                    && let Some(link) = show_blocks(
+                        ui,
+                        &column.children,
+                        native_links,
+                        anchor,
+                        task,
+                        from,
+                        document_id,
+                        embedding,
+                        cache,
+                        vault,
+                        side,
+                    )
+                {
+                    clicked = Some(link);
+                }
+            });
+        });
+    let rect = frame.response.rect;
+    ui.painter().rect_filled(
+        egui::Rect::from_min_size(rect.min, egui::vec2(rect.width(), 3.0)),
+        egui::CornerRadius {
+            nw: 7,
+            ne: 7,
+            sw: 0,
+            se: 0,
+        },
+        crate::callout_ui::color(ui, column.model.kind),
+    );
+    crate::ui_probe::record(ui.ctx(), format!("column:{}", column.ordinal), rect);
+    ui.ctx().data_mut(|data| data.insert_temp(id, folded));
     clicked
 }
 
@@ -1999,7 +2772,11 @@ fn inline_format(
     } else {
         crate::theme::fonts::text("regular")
     };
-    let color = if let Some([red, green, blue, alpha]) = part.html.color {
+    let color = if part.comment.is_some() {
+        egui::Color32::from_rgb(33, 24, 12)
+    } else if part.faded {
+        ui.visuals().weak_text_color()
+    } else if let Some([red, green, blue, alpha]) = part.html.color {
         egui::Color32::from_rgba_unmultiplied(red, green, blue, alpha)
     } else if part.link.is_some() {
         crate::theme::accent(ui)
@@ -2009,6 +2786,12 @@ fn inline_format(
         ui.visuals().weak_text_color()
     } else {
         ui.visuals().text_color()
+    };
+    // A bolinha do comentário: número pequeno. Numa célula o fundo faz as vezes do círculo.
+    let size = if part.comment.is_some() {
+        size * 0.7
+    } else {
+        size
     };
     egui::TextFormat {
         font_id: egui::FontId::new(size, family),
@@ -2024,7 +2807,14 @@ fn inline_format(
                 1.62
             },
         ),
-        background: if let Some([red, green, blue, alpha]) = part
+        valign: if part.comment.is_some() {
+            egui::Align::Center
+        } else {
+            egui::Align::BOTTOM
+        },
+        background: if part.comment.is_some() && table_header.is_some() {
+            crate::callout_ui::COMMENT
+        } else if let Some([red, green, blue, alpha]) = part
             .native_highlight
             .map(|color| color.rgba(ui.visuals().dark_mode))
             .or(part.highlight)
@@ -2040,7 +2830,9 @@ fn inline_format(
         } else {
             egui::Stroke::NONE
         },
-        underline: if part
+        underline: if part.commented {
+            egui::Stroke::new(2.0, crate::callout_ui::COMMENT)
+        } else if part
             .html
             .underline
             .unwrap_or(part.link.is_some() && table_header.is_some())
@@ -2326,8 +3118,113 @@ mod callout_tests;
 
 #[cfg(test)]
 mod tests {
-    use super::{Parsed, TableCell, prepare};
+    use super::{Anchor, Parsed, TableCell, prepare, remember_resolved};
     use eframe::egui;
+
+    #[test]
+    fn destaque_entre_precos_nao_mostra_a_marca_crua() {
+        let parsed = Parsed::new("R$10 ==hoje== R$20");
+        let text: String = parsed
+            .blocks
+            .iter()
+            .flat_map(|block| block.parts.iter().map(|part| part.text.as_str()))
+            .collect();
+        assert_eq!(text, "R$10 hoje R$20");
+    }
+
+    fn texto_e_formulas(note: &str) -> (String, Vec<String>) {
+        let parsed = Parsed::new(note);
+        let parts = || parsed.blocks.iter().flat_map(|block| &block.parts);
+        (
+            parts().map(|part| part.text.as_str()).collect(),
+            parts()
+                .filter_map(|part| part.math.as_ref())
+                .map(|math| math.formula.clone())
+                .collect(),
+        )
+    }
+
+    #[test]
+    fn preco_escapado_nao_abre_outra_formula() {
+        for note in [
+            "de R$10 a R$20 ou R$ 30",
+            "R$1 a R$2 a R$3 a R$4 ou R$ 5",
+            "R$10 a R$20 ou R$30, US$40 ou R$ 60",
+        ] {
+            assert_eq!(texto_e_formulas(note), (note.to_owned(), vec![]));
+        }
+        // As fórmulas de verdade continuam, também coladas num preço.
+        for (note, formulas) in [
+            ("R$10 a R$20 (a$x$) e $y$", vec!["x", "y"]),
+            ("$x$ de R$10 a R$20 ou R$ 30 e $y$", vec!["x", "y"]),
+        ] {
+            assert_eq!(texto_e_formulas(note).1, formulas, "{note:?}");
+        }
+    }
+
+    #[test]
+    fn a_barra_do_preco_nao_aparece_em_codigo_nem_em_endereco() {
+        for (note, seen) in [
+            (
+                r#"R$10 usa `"$1","$2"` e R$20"#,
+                r#"R$10 usa "$1","$2" e R$20"#,
+            ),
+            // A barra que a pessoa escreveu fica.
+            (
+                r#"R$10 usa `"\$1","$2"` e R$20"#,
+                r#"R$10 usa "\$1","$2" e R$20"#,
+            ),
+        ] {
+            assert_eq!(texto_e_formulas(note), (seen.to_owned(), vec![]));
+        }
+        let note = "R$10 em <https://a.com/x$2/y$3> por R$20";
+        let parsed = Parsed::new(note);
+        let link = parsed.blocks[0]
+            .parts
+            .iter()
+            .find_map(|part| part.link.as_deref());
+        assert_eq!(link, Some("https://a.com/x$2/y$3"));
+        assert_eq!(texto_e_formulas(note).0, note.replace(['<', '>'], ""));
+    }
+
+    #[test]
+    fn a_barra_do_preco_nao_entra_no_cartao_nem_no_titulo() {
+        let parsed = Parsed::parse("https://a.com/$1\nhttps://b.com/$2", false, true);
+        let urls: Vec<_> = parsed
+            .blocks
+            .iter()
+            .filter_map(|block| block.link_card.as_ref())
+            .map(|card| card.url.as_str())
+            .collect();
+        assert_eq!(urls, ["https://a.com/$1", "https://b.com/$2"]);
+        let parsed = Parsed::new("> [!note] De R$10 a R$20\n> corpo");
+        let callout = parsed.blocks[0].callout.as_ref().unwrap();
+        assert_eq!(callout.model.title, "De R$10 a R$20");
+    }
+
+    #[test]
+    fn o_sumario_pula_para_um_titulo_com_comentario() {
+        let found = |note: &str, anchor: &str| match Anchor::find(note, 0, anchor) {
+            Some(Anchor::Heading(index)) => Some(index),
+            _ => None,
+        };
+        let note = "## Prazo %%rever%%";
+        assert_eq!(found(note, "Prazo %%rever%%"), Some(0));
+        assert_eq!(found(note, "Prazo"), Some(0));
+        // O título escondido num comentário não conta.
+        let note = "%%\n# Escondido\n%%\n\n# Um\n\n## Prazo %%rever%%\n";
+        assert_eq!(found(note, "Prazo %%rever%%"), Some(1));
+    }
+
+    #[test]
+    fn o_historico_do_resolver_tem_teto() {
+        let mut history = Vec::new();
+        for number in 0..50 {
+            remember_resolved(&mut history, number.to_string(), String::new());
+        }
+        assert_eq!(history.len(), 20);
+        assert_eq!(history[0].0, "30");
+    }
 
     #[test]
     fn markdown_layout_html_breaks_render_in_paragraphs_quotes_and_table_cells() {

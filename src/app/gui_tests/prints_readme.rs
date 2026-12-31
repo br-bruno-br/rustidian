@@ -30,7 +30,7 @@ fn abrir_alto(arquivos: &[(&str, &str)], paleta: Palette, escuro: bool, altura: 
     abrir_tam(arquivos, paleta, escuro, [LARGURA, altura])
 }
 
-fn abrir_tam(
+pub(super) fn abrir_tam(
     arquivos: &[(&str, &str)],
     paleta: Palette,
     escuro: bool,

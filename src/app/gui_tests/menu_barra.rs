@@ -11,7 +11,7 @@ use std::collections::HashMap;
 const MODES: [&str; 2] = ["Source editing", "Live preview"];
 /// A nota termina numa linha vazia: o cursor (Ctrl+End) já fica onde se digita a barra.
 const BASE: &str = "# Menu\n\nUm parágrafo.\n\n";
-const ITENS: [&str; 17] = [
+const ITENS: [&str; 19] = [
     "heading-1",
     "heading-2",
     "heading-3",
@@ -24,6 +24,8 @@ const ITENS: [&str; 17] = [
     "table",
     "divider",
     "callout",
+    "2-columns",
+    "3-columns",
     "equation-block",
     "mermaid-diagram",
     "image",
@@ -440,13 +442,13 @@ fn o_popup_fica_dentro_do_editor_e_nao_cobre_a_linha_nem_a_aba() {
             }
             let ultimo = rects["slash-menu:table-of-contents"];
             if altura < 600.0 {
-                // Sem espaço para os 17 itens: a lista rola e o último fica fora da vista...
+                // Sem espaço para os 19 itens: a lista rola e o último fica fora da vista...
                 assert!(
                     !popup.contains_rect(ultimo),
                     "{what}: com pouco espaço a lista tem de rolar"
                 );
                 // ...até as setas chegarem a ele: o item escolhido continua visível.
-                for _ in 0..16 {
+                for _ in 0..18 {
                     session.key(NONE, egui::Key::ArrowDown);
                 }
                 let rects = session.menu_rects();

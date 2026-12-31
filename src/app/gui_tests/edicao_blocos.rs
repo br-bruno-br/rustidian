@@ -53,7 +53,7 @@ impl Session {
     }
 
     /// Botão direito em cima da seleção (o retângulo que a barra registrou).
-    fn botao_direito_na_selecao(&mut self) {
+    pub(super) fn botao_direito_na_selecao(&mut self) {
         let selection = self
             .bar_rect("selection:0")
             .expect("há uma seleção para o botão direito");
@@ -435,7 +435,7 @@ fn prints_readme_edicao_completa() {
         let mut session = vitrine(escuro, "# Plano\n\nDigite a barra.\n\n");
         session.type_chars("/");
         gravar(&mut session, &format!("edicao-menu-barra-{tema}.png"));
-        for _ in 0..16 {
+        for _ in 0..18 {
             session.key(NONE, egui::Key::ArrowDown);
         }
         gravar(&mut session, &format!("edicao-menu-barra-fim-{tema}.png"));

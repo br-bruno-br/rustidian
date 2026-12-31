@@ -301,6 +301,8 @@ struct Writer {
     image: Option<(String, String)>,
     /// Um callout por citação aberta (`None`: citação comum).
     quotes: Vec<Option<Callout>>,
+    /// Para cada citação aberta, se virou a moldura das colunas.
+    columns: Vec<bool>,
     /// Cada link aberto: se vira `<a>` ou só texto.
     links: Vec<bool>,
     /// A quebra de linha simples fica só como espaço (`strictLineBreaks`).
@@ -405,8 +407,22 @@ impl Writer {
             Tag::Paragraph => self.out.push_str("<p>"),
             Tag::Heading { level, .. } => self.out.push_str(&format!("<h{}>", level as u8)),
             Tag::BlockQuote(_) => {
-                let callout = Callout::from_range(body, range);
+                let callout = Callout::from_range(body, range.clone());
+                let columns = callout.as_ref().is_some_and(|callout| {
+                    callout.identifier == crate::blocks::MULTI_COLUMN
+                        && crate::blocks::has_column_children(&body[range])
+                });
+                self.columns.push(columns);
                 match &callout {
+                    Some(callout) if columns => {
+                        self.out.push_str("<div class=\"columns\">\n");
+                        if callout.has_written_title() {
+                            self.out.push_str(&format!(
+                                "<div class=\"columns-title\">{}</div>\n",
+                                escape(&callout.title)
+                            ));
+                        }
+                    }
                     Some(callout) => self.out.push_str(&format!(
                         "<div class=\"callout callout-{}\"><div class=\"callout-title\">{}</div><div class=\"callout-body\">\n",
                         slug(&callout.identifier),
@@ -488,7 +504,9 @@ impl Writer {
             TagEnd::Heading(level) => self.out.push_str(&format!("</h{}>\n", level as u8)),
             TagEnd::BlockQuote(_) => {
                 let callout = self.quotes.pop().flatten();
-                self.out.push_str(if callout.is_some() {
+                self.out.push_str(if self.columns.pop().unwrap_or(false) {
+                    "</div>\n"
+                } else if callout.is_some() {
                     "</div></div>\n"
                 } else {
                     "</blockquote>\n"
@@ -573,6 +591,10 @@ input[type=checkbox] { margin-right: .35em; }
 .callout-warning, .callout-caution { border-color: #ecd9b0; border-left-color: #d9922b; background: #fdf7ea; }
 .callout-danger, .callout-error, .callout-bug, .callout-failure { border-color: #ecc5c5; border-left-color: #d04545; background: #fdf1f1; }
 .callout-tip, .callout-success { border-color: #bfe0cb; border-left-color: #34a15b; background: #f1faf4; }
+.columns { display: flex; flex-wrap: wrap; gap: 1em; margin: 0 0 1em; align-items: flex-start; }
+.columns > * { flex-basis: 100%; min-width: 0; margin: 0; }
+.columns > .callout { flex: 1 1 12em; }
+.columns-title { font-weight: 600; }
 .footnote-definition { font-size: .9em; color: #4a525a; }
 .footnote-definition p { display: inline; }
 .math { font-style: italic; }
@@ -597,6 +619,13 @@ pub fn note_to_html_with(
     read_image: &dyn Fn(&str) -> Option<Image>,
     strict_breaks: bool,
 ) -> String {
+    // Os comentários não vão no arquivo (um desenho do Excalidraw usa `%%` na estrutura dele).
+    let hidden = (source.contains("%%") && !crate::excalidraw::e_desenho(Path::new(title), source))
+        .then(|| crate::blocks::hide_comments(source, false))
+        .flatten();
+    let source = hidden
+        .as_ref()
+        .map_or(source, |hidden| hidden.text.as_str());
     let body = render_body(source, read_image, strict_breaks);
     // O nome da nota é o título; se a nota já abre com o seu `# Título`, não se repete.
     let heading = if body.trim_start().starts_with("<h1>") {
@@ -968,6 +997,38 @@ mod tests {
             "{sem_titulo}"
         );
         assert!(!sem_titulo.contains("<p></p>"), "{sem_titulo}");
+    }
+
+    #[test]
+    fn comentario_nao_vai_no_arquivo_e_as_colunas_saem_lado_a_lado() {
+        let saida = html(
+            "Prazo ==duas semanas==%%Ana 2026-12-29: segredo%% aqui. %%outro segredo%%\n\n\
+             `%%código%%` e %% solto\n",
+        );
+        assert!(!saida.contains("segredo"), "{saida}");
+        assert!(saida.contains("duas semanas"), "{saida}");
+        assert!(saida.contains("%%código%%"), "{saida}");
+        assert!(saida.contains("%% solto"), "{saida}");
+
+        let saida = html(
+            "> [!multi-column]\n>\n> > [!todo] A fazer\n> > - [ ] Tinta\n>\n> > [!note] Fazendo\n> > texto\n",
+        );
+        assert!(saida.contains("<div class=\"columns\">"), "{saida}");
+        assert!(!saida.contains("callout-multi-column"), "{saida}");
+        assert!(saida.contains("callout callout-todo"), "{saida}");
+        assert!(saida.contains("callout callout-note"), "{saida}");
+        assert_eq!(
+            saida.matches("<div").count(),
+            saida.matches("</div>").count()
+        );
+        // Sem coluna nenhuma é um callout comum.
+        let sem = html("> [!multi-column]\n> só texto\n");
+        assert!(sem.contains("callout callout-multi-column"), "{sem}");
+        let link = html("[Planilha](https://docs.google.com/spreadsheets/d/1)\n");
+        assert!(
+            link.contains("href=\"https://docs.google.com/spreadsheets/d/1\""),
+            "{link}"
+        );
     }
 
     #[test]

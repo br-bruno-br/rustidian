@@ -2218,6 +2218,8 @@ pub enum SlashItem {
     Table,
     Rule,
     Callout,
+    /// Um `> [!multi-column]` com este número de colunas.
+    Columns(u8),
     /// `$$` em bloco.
     Equation,
     /// Um bloco Mermaid com um modelo pequeno que já desenha.
@@ -2243,11 +2245,15 @@ pub enum EditTool {
     Turn(BlockKind),
     /// Insere um bloco novo no cursor.
     Insert(SlashItem),
+    /// Comenta o trecho selecionado.
+    Comment,
+    /// Resolve o comentário em que o cursor está.
+    ResolveComment,
 }
 
 impl SlashItem {
     /// Todos os itens, na ordem em que o menu os mostra.
-    pub const ALL: [SlashItem; 17] = [
+    pub const ALL: [SlashItem; 19] = [
         SlashItem::Heading(1),
         SlashItem::Heading(2),
         SlashItem::Heading(3),
@@ -2260,6 +2266,8 @@ impl SlashItem {
         SlashItem::Table,
         SlashItem::Rule,
         SlashItem::Callout,
+        SlashItem::Columns(2),
+        SlashItem::Columns(3),
         SlashItem::Equation,
         SlashItem::Mermaid,
         SlashItem::Image,
@@ -2282,6 +2290,8 @@ impl SlashItem {
             Self::Table => "Table",
             Self::Rule => "Divider",
             Self::Callout => "Callout",
+            Self::Columns(2) => "2 columns",
+            Self::Columns(_) => "3 columns",
             Self::Equation => "Equation block",
             Self::Mermaid => "Mermaid diagram",
             Self::Image => "Image",
@@ -2310,6 +2320,7 @@ impl SlashItem {
             Self::Table => "| |",
             Self::Rule => "---",
             Self::Callout => "> [!note]",
+            Self::Columns(_) => "> [!multi-column]",
             Self::Equation => "$$",
             Self::Mermaid => "```mermaid",
             Self::Image | Self::NoteEmbed => "![[ ]]",
@@ -2455,6 +2466,13 @@ pub fn apply_slash(text: &mut String, query: &SlashQuery, item: SlashItem) -> Op
             let block = format!("{before}{indent}> [!note]{newline}{indent}> ");
             text.replace_range(line_start..end, &block);
             line_start + block.len()
+        }
+        SlashItem::Columns(count) => {
+            let (before, after) = breathing(text, line_start, end, newline);
+            let (block, caret) = crate::blocks::columns_template(count, &indent, newline);
+            text.replace_range(line_start..end, &format!("{before}{block}{after}"));
+            // O cursor entra na primeira coluna.
+            line_start + before.len() + caret
         }
         SlashItem::Equation => {
             let (before, after) = breathing(text, line_start, end, newline);
@@ -4166,7 +4184,8 @@ mod slash_tests {
     #[test]
     fn o_filtro_ignora_maiusculas_e_acentos() {
         use SlashItem::*;
-        assert_eq!(slash_items("").len(), 17);
+        assert_eq!(slash_items("").len(), 19);
+        assert_eq!(slash_items("coluna"), [Columns(2), Columns(3)]);
         assert_eq!(
             slash_items("tit"),
             [Heading(1), Heading(2), Heading(3), Heading(4)]
@@ -5339,7 +5358,7 @@ mod edicao_completa_tests {
     #[test]
     fn o_filtro_acha_os_blocos_novos_sem_acento() {
         let found = |filter: &str| slash_items(filter);
-        assert_eq!(found("").len(), 17);
+        assert_eq!(found("").len(), 19);
         assert_eq!(
             found("titulo"),
             [1, 2, 3, 4].map(SlashItem::Heading).to_vec()
@@ -5643,6 +5662,16 @@ mod edicao_completa_tests {
 
     #[test]
     fn cerca_sem_fechamento_recusa_o_bloco() {
+        assert_eq!(
+            insert("antes¦\n\nfim", SlashItem::Columns(2)),
+            "antes\n\n> [!multi-column]\n>\n> > [!note] Coluna 1\n> > ¦\n>\n\
+             > > [!note] Coluna 2\n> > \n\nfim"
+        );
+        assert_eq!(
+            insert("a¦\r\nb", SlashItem::Columns(3)),
+            "a\r\n\r\n> [!multi-column]\r\n>\r\n> > [!note] Coluna 1\r\n> > ¦\r\n>\r\n\
+             > > [!note] Coluna 2\r\n> > \r\n>\r\n> > [!note] Coluna 3\r\n> > \r\n\r\nb"
+        );
         for source in ["```\nco¦de", "```\nco¦de\n\nfim", "a\n\n~~~\n¦"] {
             let (mut text, selection) = marked(source);
             let original = text.clone();

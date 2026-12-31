@@ -12,6 +12,7 @@ use std::time::Duration;
 mod arrastar_blocos;
 mod atalhos;
 mod barra_formatacao;
+mod blocos;
 mod calendario;
 mod canvas;
 mod captura;
