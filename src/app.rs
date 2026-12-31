@@ -6070,6 +6070,16 @@ impl NotesApp {
         if self.rename_locked(&self.tabs[self.active].document.path) {
             ui.disable();
         }
+        // O que acabou de entrar nesta aba (também um quadro ou uma imagem, para a volta deles
+        // contar) pode ter mudado no disco enquanto estava fechado.
+        if let Some(vault) = &self.vault {
+            let tab = &self.tabs[self.active];
+            let last = egui::Id::unique(("note-history-checked", tab.id()));
+            if ui.data(|data| data.get_temp::<PathBuf>(last)).as_ref() != Some(&tab.document.path) {
+                ui.data_mut(|data| data.insert_temp(last, tab.document.path.clone()));
+                crate::editor_ui::forget_stale_history(ui.ctx(), &vault.root, &tab.document);
+            }
+        }
         let (before, after) = self.tabs.split_at_mut(self.active);
         let (tab, after) = after.split_first_mut().expect("active tab was checked");
         if crate::canvas_ui::is_canvas_tab(tab) {
@@ -6208,12 +6218,6 @@ impl NotesApp {
             ui.data_mut(|data| data.insert_temp(caret_key, id));
         }
         if let Some(vault) = &self.vault {
-            // A nota que acabou de entrar nesta aba pode ter mudado no disco enquanto estava fechada.
-            let last = egui::Id::unique(("note-history-checked", tab.id()));
-            if ui.data(|data| data.get_temp::<PathBuf>(last)).as_ref() != Some(&tab.document.path) {
-                ui.data_mut(|data| data.insert_temp(last, tab.document.path.clone()));
-                crate::editor_ui::forget_stale_history(ui.ctx(), &vault.root, &tab.document);
-            }
             let shared =
                 crate::editor_ui::document_history(ui.ctx(), &vault.root, &tab.document.path);
             let mut state =

@@ -7,7 +7,10 @@ use egui_kittest::kittest::NodeT;
 const NOTA: &str = "---\n# comentário\nsobre: \"[[Second|a segunda]]\" # fica\n\nveja:\n  - \"[[Alpha#Alpha]]\"\n  - texto\nmisto: \"ver [[Second]]\"\n---\n\nCorpo.\n";
 
 fn propriedades(nota: &str) -> Session {
-    let mut session = Session::open_with(&[("Props.md", nota.as_bytes())]);
+    let mut session = Session::open_with(&[
+        ("Props.md", nota.as_bytes()),
+        ("Quadro.canvas", b"{\"nodes\":[],\"edges\":[]}"),
+    ]);
     session.app_mut().show_left = false;
     session.app_mut().show_right = false;
     session.open_note("Props");
@@ -191,11 +194,24 @@ fn ctrl_z_nao_desfaz_o_que_veio_de_outro_aparelho() {
 
 #[test]
 fn ctrl_z_nao_desfaz_o_que_mudou_fora_enquanto_a_aba_mostrava_outra_nota() {
+    volta_depois_de_mudar_fora("Second");
+}
+
+#[test]
+fn ctrl_z_nao_desfaz_o_que_mudou_fora_enquanto_a_aba_mostrava_um_quadro() {
+    volta_depois_de_mudar_fora("Quadro.canvas");
+}
+
+fn volta_depois_de_mudar_fora(outra: &str) {
     let mut session = propriedades(CONCEITO);
     trocar_tipo(&mut session, 0, "Caixa de seleção");
     session.key(CTRL, egui::Key::S);
     let abas = session.app().tabs.len();
-    session.open_note("Second");
+    if outra.ends_with(".canvas") {
+        session.open_file(outra);
+    } else {
+        session.open_note(outra);
+    }
     assert_eq!(session.app().tabs.len(), abas, "a mesma aba");
     let de_fora = CONCEITO.replace("nota: 5", "nota: 6");
     std::fs::write(session.path("Props.md"), &de_fora).unwrap();
