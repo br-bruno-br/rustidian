@@ -236,9 +236,10 @@ impl Parsed {
                 );
             }
         }
-        let marked = escape_prices(marked);
-        let source = marked.as_str();
-        let math = rustidian::math::spans(source);
+        let escaped = escape_prices(marked);
+        let source = escaped.text.as_str();
+        let mut math = rustidian::math::spans(source);
+        math.retain(|math| escaped.formulas.binary_search(&math.range.start).is_ok());
         let mut block = Block::default();
         let mut style = Inline::default();
         let mut highlights = Vec::new();
@@ -311,7 +312,8 @@ impl Parsed {
                 && quote == 0
                 && list.is_empty()
                 && matches!(event, Event::Start(Tag::Paragraph))
-                && let Some(cards) = rustidian::blocks::link_paragraph(&source[range.clone()])
+                && let Some(cards) =
+                    rustidian::blocks::link_paragraph(&escaped.written(range.clone()))
             {
                 flush(&mut block, &mut parsed.blocks);
                 for card in cards {
@@ -466,7 +468,17 @@ impl Parsed {
                 }
                 Event::Start(Tag::BlockQuote(_)) => {
                     flush(&mut block, &mut parsed.blocks);
-                    if let Some(callout) = rustidian::callouts::Callout::from_range(source, range) {
+                    if let Some(mut callout) =
+                        rustidian::callouts::Callout::from_range(source, range)
+                    {
+                        // O título é mostrado e copiado como foi escrito, sem as barras dos preços.
+                        let end = source[..callout.header.end].trim_end().len();
+                        let start = end.saturating_sub(callout.title.len());
+                        if start >= callout.marker.end
+                            && source.get(start..end) == Some(callout.title.as_str())
+                        {
+                            callout.title = escaped.written(start..end);
+                        }
                         quote_frames.push(Some(CalloutFrame {
                             model: callout,
                             parents: std::mem::take(&mut parsed.blocks),
@@ -1469,45 +1481,98 @@ fn render(
     })
 }
 
-/// O `$` que abre um "fórmula" cujo fecho vem seguido de dígito (`R$10 ==hoje== R$20`) é preço:
-/// escapado, o que há entre os dois é analisado como texto, com destaque, negrito e código. Cada
-/// passada escapa metade dos que sobraram, no pior caso.
-fn escape_prices(mut source: String) -> String {
-    if !source.contains('$') {
-        return source;
+/// A nota com uma `\` antes de cada `$` de preço.
+struct Escaped {
+    text: String,
+    /// Onde começa cada fórmula de verdade, em ordem.
+    formulas: Vec<usize>,
+    /// Onde está cada `\` posta, em ordem.
+    slashes: Vec<usize>,
+}
+
+impl Escaped {
+    /// O pedaço como a pessoa escreveu, sem as barras postas.
+    fn written(&self, range: std::ops::Range<usize>) -> String {
+        let first = self.slashes.partition_point(|at| *at < range.start);
+        let mut written = String::with_capacity(range.len());
+        let mut copied = range.start;
+        for at in self.slashes[first..]
+            .iter()
+            .take_while(|at| **at < range.end)
+        {
+            written.push_str(&self.text[copied..*at]);
+            copied = at + 1;
+        }
+        written.push_str(&self.text[copied..range.end]);
+        written
     }
-    for _ in 0..16 {
-        let prices: Vec<usize> = Parser::new_ext(
-            &source,
+}
+
+/// O `$` que abre uma "fórmula" cujo fecho vem seguido de dígito (`R$10 ==hoje== R$20`) é preço:
+/// escapado, o que há entre os dois é analisado como texto, com destaque, negrito e código. Só é
+/// fórmula o que já era antes de escapar: em `R$10 a R$20 ou R$ 30`, o segundo `$`, solto pelo
+/// primeiro, não abre outra. Cada passada escapa metade dos que sobraram, no pior caso.
+fn escape_prices(text: String) -> Escaped {
+    let mut escaped = Escaped {
+        text,
+        formulas: Vec::new(),
+        slashes: Vec::new(),
+    };
+    if !escaped.text.contains('$') {
+        return escaped;
+    }
+    for pass in 0..16 {
+        let source = escaped.text.as_str();
+        let mut prices = Vec::new();
+        let mut formulas = Vec::new();
+        for (event, range) in Parser::new_ext(
+            source,
             Options::ENABLE_STRIKETHROUGH
                 | Options::ENABLE_TABLES
                 | Options::ENABLE_TASKLISTS
                 | Options::ENABLE_MATH,
         )
         .into_offset_iter()
-        .filter(|(event, range)| {
-            matches!(event, Event::InlineMath(_))
-                && source
-                    .as_bytes()
-                    .get(range.end)
-                    .is_some_and(u8::is_ascii_digit)
-        })
-        .map(|(_, range)| range.start)
-        .collect();
+        {
+            if !matches!(event, Event::InlineMath(_) | Event::DisplayMath(_)) {
+                continue;
+            }
+            let start = range.start;
+            let formula = if pass == 0 {
+                rustidian::math::span(source, &event, range).is_some()
+            } else {
+                escaped.formulas.binary_search(&start).is_ok()
+            };
+            if formula {
+                formulas.push(start);
+            } else {
+                prices.push(start);
+            }
+        }
+        if pass == 0 {
+            escaped.formulas = formulas;
+        }
         if prices.is_empty() {
             break;
         }
-        let mut escaped = String::with_capacity(source.len() + prices.len());
+        let mut text = String::with_capacity(source.len() + prices.len());
         let mut copied = 0;
-        for at in prices {
-            escaped.push_str(&source[copied..at]);
-            escaped.push('\\');
-            copied = at;
+        for at in &prices {
+            text.push_str(&source[copied..*at]);
+            text.push('\\');
+            copied = *at;
         }
-        escaped.push_str(&source[copied..]);
-        source = escaped;
+        text.push_str(&source[copied..]);
+        // Cada barra posta empurra o que vem depois dela.
+        for at in escaped.formulas.iter_mut().chain(&mut escaped.slashes) {
+            *at += prices.partition_point(|price| *price <= *at);
+        }
+        let added = prices.iter().enumerate().map(|(before, at)| at + before);
+        escaped.slashes.extend(added);
+        escaped.slashes.sort_unstable();
+        escaped.text = text;
     }
-    source
+    escaped
 }
 
 /// Quantos "Resolver" a Leitura desfaz: cada um guarda a nota inteira duas vezes.
@@ -3024,6 +3089,51 @@ mod tests {
             .flat_map(|block| block.parts.iter().map(|part| part.text.as_str()))
             .collect();
         assert_eq!(text, "R$10 hoje R$20");
+    }
+
+    fn texto_e_formulas(note: &str) -> (String, Vec<String>) {
+        let parsed = Parsed::new(note);
+        let parts = || parsed.blocks.iter().flat_map(|block| &block.parts);
+        (
+            parts().map(|part| part.text.as_str()).collect(),
+            parts()
+                .filter_map(|part| part.math.as_ref())
+                .map(|math| math.formula.clone())
+                .collect(),
+        )
+    }
+
+    #[test]
+    fn preco_escapado_nao_abre_outra_formula() {
+        for note in [
+            "de R$10 a R$20 ou R$ 30",
+            "R$1 a R$2 a R$3 a R$4 a R$5 ou R$ 6",
+            "R$10 a R$20 ou R$30 e US$ 40, US$50 ou R$ 60",
+        ] {
+            assert_eq!(texto_e_formulas(note), (note.to_owned(), vec![]));
+        }
+        // As fórmulas de verdade continuam, também coladas num preço.
+        for (note, formulas) in [
+            ("R$10 a R$20 (a$x$) e $y$", vec!["x", "y"]),
+            ("$x$ de R$10 a R$20 ou R$ 30 e $y$", vec!["x", "y"]),
+        ] {
+            assert_eq!(texto_e_formulas(note).1, formulas, "{note:?}");
+        }
+    }
+
+    #[test]
+    fn a_barra_do_preco_nao_entra_no_cartao_nem_no_titulo() {
+        let parsed = Parsed::parse("https://a.com/$1\nhttps://b.com/$2", false, true);
+        let urls: Vec<_> = parsed
+            .blocks
+            .iter()
+            .filter_map(|block| block.link_card.as_ref())
+            .map(|card| card.url.as_str())
+            .collect();
+        assert_eq!(urls, ["https://a.com/$1", "https://b.com/$2"]);
+        let parsed = Parsed::new("> [!note] De R$10 a R$20\n> corpo");
+        let callout = parsed.blocks[0].callout.as_ref().unwrap();
+        assert_eq!(callout.model.title, "De R$10 a R$20");
     }
 
     #[test]

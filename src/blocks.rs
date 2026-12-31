@@ -502,7 +502,11 @@ pub fn mark_comments(text: &str) -> Option<(String, Vec<String>)> {
 
 /// Onde está o `[` de cada marcador de tarefa, na ordem que `editor::toggle_task` conta.
 pub fn task_markers(text: &str) -> Vec<usize> {
-    let body = body_start(text);
+    // O mesmo começo de `toggle_task`: propriedades que o YAML recusou contam como texto.
+    let body = crate::metadata::frontmatter(text)
+        .ok()
+        .flatten()
+        .map_or(0, |properties| properties.range.end);
     Parser::new_ext(&text[body..], Options::ENABLE_TASKLISTS)
         .into_offset_iter()
         .filter_map(|(event, range)| {
@@ -1453,6 +1457,15 @@ mod tests {
     fn propriedades_com_yaml_errado_continuam_propriedades() {
         let text = "---\ntitle: a: b\nx: %%a%%\n---\n%%b%% fim";
         assert_eq!(shown(text), "---\ntitle: a: b\nx: %%a%%\n---\n fim");
+    }
+
+    #[test]
+    fn as_tarefas_sao_contadas_como_no_clique_com_yaml_errado() {
+        let text = "---\ntitle: a: b\n\n- [ ] um\n---\n\n- [ ] dois\n";
+        let markers = task_markers(text);
+        let mut note = text.to_owned();
+        assert!(crate::editor::toggle_task(&mut note, markers.len() - 1));
+        assert!(note.ends_with("- [x] dois\n"), "{note}");
     }
 
     #[test]
