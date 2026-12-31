@@ -1,6 +1,6 @@
 use eframe::egui;
 use egui_commonmark::{CommonMarkCache, CommonMarkViewer};
-use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
+use pulldown_cmark::{CodeBlockKind, CowStr, Event, LinkType, Options, Parser, Tag, TagEnd};
 use std::{
     cell::RefCell,
     sync::{Arc, Weak},
@@ -355,6 +355,24 @@ impl Parsed {
             {
                 continue;
             }
+            // Em código, HTML e `<https://…>` a barra posta num preço não some sozinha.
+            let event = match event {
+                Event::Code(text) => Event::Code(escaped.literal(text, &range)),
+                Event::Text(text) => Event::Text(escaped.literal(text, &range)),
+                Event::InlineHtml(text) => Event::InlineHtml(escaped.literal(text, &range)),
+                Event::Start(Tag::Link {
+                    link_type: LinkType::Autolink,
+                    dest_url,
+                    title,
+                    id,
+                }) => Event::Start(Tag::Link {
+                    link_type: LinkType::Autolink,
+                    dest_url: escaped.literal(dest_url, &range),
+                    title,
+                    id,
+                }),
+                event => event,
+            };
             match event {
                 Event::Start(Tag::HtmlBlock)
                     if crate::video_card::has_frame(&source[range.clone()]) =>
@@ -1505,6 +1523,29 @@ impl Escaped {
         }
         written.push_str(&self.text[copied..range.end]);
         written
+    }
+
+    /// `text`, que a análise tirou de `range` sem tratar escapes, sem as barras postas ali: a
+    /// enésima `\$` do texto é a enésima do pedaço.
+    fn literal<'a>(&self, text: CowStr<'a>, range: &std::ops::Range<usize>) -> CowStr<'a> {
+        let first = self.slashes.partition_point(|at| *at < range.start);
+        if self.slashes.get(first).is_none_or(|at| *at >= range.end) {
+            return text;
+        }
+        let mut dollars = self.text[range.clone()]
+            .match_indices("\\$")
+            .map(|(at, _)| range.start + at);
+        let mut clean = String::with_capacity(text.len());
+        for (index, piece) in text.split("\\$").enumerate() {
+            if index > 0 {
+                let put = dollars
+                    .next()
+                    .is_some_and(|at| self.slashes.binary_search(&at).is_ok());
+                clean.push_str(if put { "$" } else { "\\$" });
+            }
+            clean.push_str(piece);
+        }
+        clean.into()
     }
 }
 
@@ -3119,6 +3160,31 @@ mod tests {
         ] {
             assert_eq!(texto_e_formulas(note).1, formulas, "{note:?}");
         }
+    }
+
+    #[test]
+    fn a_barra_do_preco_nao_aparece_em_codigo_nem_em_endereco() {
+        for (note, seen) in [
+            (
+                r#"R$10 usa `"$1","$2"` e R$20"#,
+                r#"R$10 usa "$1","$2" e R$20"#,
+            ),
+            // A barra que a pessoa escreveu fica.
+            (
+                r#"R$10 usa `"\$1","$2"` e R$20"#,
+                r#"R$10 usa "\$1","$2" e R$20"#,
+            ),
+        ] {
+            assert_eq!(texto_e_formulas(note), (seen.to_owned(), vec![]));
+        }
+        let note = "R$10 em <https://a.com/x$2/y$3> por R$20";
+        let parsed = Parsed::new(note);
+        let link = parsed.blocks[0]
+            .parts
+            .iter()
+            .find_map(|part| part.link.as_deref());
+        assert_eq!(link, Some("https://a.com/x$2/y$3"));
+        assert_eq!(texto_e_formulas(note).0, note.replace(['<', '>'], ""));
     }
 
     #[test]
