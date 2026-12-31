@@ -58,6 +58,9 @@ Local corrections after reproducing failures:
 - Start a mouse selection in `TextEdit` where the button went down (`press_origin`) when the
   press and a move arrive in the same frame, instead of where the pointer already is
   (`widgets/text_edit/builder.rs`).
+- Let the app ask whether a text is the newest one an `Undoer` was fed (`Undoer::knows`): a note
+  that changed on disk while it was closed must not be "undone" into its old text
+  (`util/undoer.rs`).
 
 Application tests exercise glyph counts, original Unicode, mark ownership,
 mixed-row end carets, real selection painting and the paragraph base direction.

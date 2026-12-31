@@ -575,15 +575,17 @@ pub fn record_property_edit(
     state.set_undoer(undoer);
 }
 
-/// Ctrl+Z e Ctrl+Y (ou Ctrl+Shift+Z) fora do editor, logo depois de mexer nas propriedades. Só
-/// vale para um passo que muda só as propriedades: o corpo da nota se desfaz com o cursor nele.
-/// Com o foco num valor (`in_field`), a tecla nunca chega ao campo: o desfazer dele não sabe do que
-/// o da nota já desfez.
+/// Ctrl+Z e Ctrl+Y (ou Ctrl+Shift+Z) de um passo que mudou as propriedades. Com o cursor no corpo
+/// (`in_body`), vale todo passo que muda as propriedades: o editor não deixa nada do que ele faz
+/// mexer nelas, e desfaria sem efeito. Fora dele, só o que não toca no corpo, que se desfaz com o
+/// cursor nele. Com o foco num valor (`in_field`), a tecla nunca chega ao campo: o desfazer dele
+/// não sabe do que o da nota já desfez.
 pub fn undo_property_edit(
     ui: &egui::Ui,
     tab: &mut rustidian::tab::Tab,
     state: &mut TextEditState,
     in_field: bool,
+    in_body: bool,
 ) {
     let (undo, redo) = ui.input(|input| {
         let command = input.modifiers.command && !input.modifiers.alt;
@@ -605,12 +607,11 @@ pub fn undo_property_edit(
     if in_field {
         consume();
     }
-    let body = |text: &str| {
-        let end = rustidian::metadata::frontmatter(text)
+    let header = |text: &str| {
+        rustidian::metadata::frontmatter(text)
             .ok()
             .flatten()
-            .map_or(0, |properties| properties.range.end);
-        text[end..].trim_start().to_owned()
+            .map_or(0, |properties| properties.range.end)
     };
     let current = (
         state.cursor.char_range().unwrap_or_default(),
@@ -625,11 +626,27 @@ pub fn undo_property_edit(
     let Some((_, text)) = step.cloned() else {
         return;
     };
-    if text == tab.document.text || body(&text) != body(&tab.document.text) {
+    let now = &tab.document.text;
+    let (old, new) = (&now[..header(now)], &text[..header(&text)]);
+    let applies = if in_body {
+        old != new
+    } else {
+        text != *now && now[old.len()..].trim_start() == text[new.len()..].trim_start()
+    };
+    if !applies {
         return;
     }
     consume();
     state.set_undoer(undoer);
+    // O cursor fica no mesmo lugar do corpo.
+    if let Some(mut range) = state.cursor.char_range() {
+        let (old, new) = (old.chars().count(), new.chars().count());
+        let len = text.chars().count();
+        for cursor in [&mut range.primary, &mut range.secondary] {
+            cursor.index.0 = (cursor.index.0.saturating_sub(old) + new).min(len);
+        }
+        state.cursor.set_char_range(Some(range));
+    }
     tab.document.text = text;
     tab.edited();
     ui.ctx().request_repaint();

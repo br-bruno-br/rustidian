@@ -110,9 +110,20 @@ fn trocar_tipo(session: &mut Session, linha: usize, tipo: &str) {
             pressed,
             modifiers: egui::Modifiers::NONE,
         });
-        session.settle();
+        // Um quadro só: apertado por mais tempo, deixa de ser um clique.
+        session.harness.step();
     }
-    session.click_label(tipo);
+    session.settle();
+    // "Lista" também é um botão do topo da nota: vale o rótulo mais perto do ícone.
+    session
+        .harness
+        .query_all_by_label(tipo)
+        .min_by(|a, b| {
+            let longe = |rect: egui::Rect| rect.center().distance(pos);
+            longe(a.rect()).total_cmp(&longe(b.rect()))
+        })
+        .unwrap_or_else(|| panic!("sem o tipo {tipo:?} no menu"))
+        .click();
     session.settle();
 }
 
@@ -154,9 +165,7 @@ fn digitar_num_valor_e_um_passo_e_o_historico_do_corpo_continua() {
     assert_ne!(com_corpo, CONCEITO);
     session.click_value("conceito");
     session.key(egui::Modifiers::NONE, egui::Key::End);
-    for letra in ["x", "y", "z"] {
-        session.type_text(letra);
-    }
+    session.type_chars("xyz");
     assert!(session.active_text().contains("tipo: conceitoxyz"));
     session.key(CTRL, egui::Key::Z);
     assert_eq!(
@@ -267,4 +276,13 @@ fn com_o_cursor_no_corpo_ctrl_z_tambem_desfaz_a_propriedade() {
     session.edit("Props", "Live preview");
     session.key(CTRL, egui::Key::Z);
     assert_eq!(session.active_text(), CONCEITO);
+    session.key(CTRL, egui::Key::Y);
+    let trocada = CONCEITO.replace("tipo: conceito", "tipo: false");
+    assert_eq!(session.active_text(), trocada);
+    session.key(CTRL, egui::Key::Z);
+    // O cursor continua no fim do corpo, embora as propriedades mudem de tamanho.
+    session.type_text("Fim.");
+    assert_eq!(session.active_text(), format!("{CONCEITO}Fim."));
+    session.key(CTRL, egui::Key::Z);
+    assert_eq!(session.active_text(), CONCEITO, "o corpo ainda se desfaz");
 }
