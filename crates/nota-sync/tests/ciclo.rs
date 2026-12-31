@@ -13,7 +13,7 @@ use nota_sync::memoria::{Chamada, Falha, Quando};
 use nota_sync::motor::EntradaBase;
 use nota_sync::protocolo::{Conflito409, Mudancas};
 use nota_sync::remoto::{EnvioChave, ErroRemoto};
-use nota_sync::{ErroSync, Opcoes, Remoto, RemotoMemoria, Sincronizador, cofre};
+use nota_sync::{ErroSync, Etapa, Opcoes, Progresso, Remoto, RemotoMemoria, Sincronizador, cofre};
 
 fn estabilizar(aps: &mut [&mut comum::Aparelho]) {
     for _ in 0..20 {
@@ -50,6 +50,62 @@ fn dois_aparelhos_convergem_e_o_servidor_nao_ve_o_texto() {
         let s = String::from_utf8_lossy(&blob);
         assert!(!s.contains("secreto") && !s.contains("a.md") && !s.contains("celular"));
     }
+}
+
+/// Todos os andamentos de um ciclo, na ordem.
+fn andamentos(ap: &mut comum::Aparelho) -> Vec<Progresso> {
+    let vistos = Arc::new(Mutex::new(Vec::new()));
+    let anotar = Arc::clone(&vistos);
+    ap.sinc
+        .definir_ao_progredir(Some(Box::new(move |p: &Progresso| {
+            anotar.lock().unwrap().push(p.clone());
+        })));
+    ap.ciclo().unwrap();
+    ap.sinc.definir_ao_progredir(None);
+    let vistos = vistos.lock().unwrap().clone();
+    let mut ultimo = 0.0;
+    for p in vistos.iter().filter(|p| p.total > 0) {
+        assert!(p.feitos <= p.total, "{p:?}");
+        let parte = p.feitos as f64 / p.total as f64;
+        assert!(parte >= ultimo, "o andamento voltou: {p:?}");
+        ultimo = parte;
+    }
+    vistos
+}
+
+#[test]
+fn o_andamento_conta_cada_nota_enviada_e_recebida() {
+    let m = Mundo::novo();
+    let mut a = m.aparelho("pc");
+    let mut b = m.aparelho("celular");
+    for i in 0..5 {
+        a.escrever(&format!("n{i}.md"), &format!("nota {i}"));
+    }
+    let ida = andamentos(&mut a);
+    let fim = ida.last().unwrap();
+    assert_eq!((fim.feitos, fim.total), (5, 5));
+    assert_eq!((fim.enviados, fim.a_enviar, fim.no_cofre), (5, 5, 5));
+    assert!(fim.bytes_enviados > 0 && fim.bytes_recebidos == 0);
+    // Com três notas prontas, a quarta aparece pelo nome e o total já é o certo.
+    let meio = ida
+        .iter()
+        .find(|p| p.etapa == Etapa::Enviando && p.feitos == 3)
+        .unwrap();
+    assert_eq!((meio.enviados, meio.total), (3, 5));
+    assert!(meio.caminho.as_deref().unwrap().ends_with(".md"));
+
+    let volta = andamentos(&mut b);
+    let fim = volta.last().unwrap();
+    // Cada nota recebida são dois passos: baixar e gravar.
+    assert_eq!((fim.feitos, fim.total), (10, 10));
+    assert_eq!((fim.recebidos, fim.a_receber), (5, 5));
+    assert!(fim.bytes_recebidos > 0 && fim.bytes_enviados == 0);
+    assert!(volta.iter().any(|p| p.etapa == Etapa::Gravando));
+
+    // Nada mudou: nenhum passo, mas a contagem do cofre está lá.
+    let parado = andamentos(&mut b);
+    let fim = parado.last().unwrap();
+    assert_eq!((fim.feitos, fim.total, fim.no_cofre), (0, 0, 5));
 }
 
 #[test]

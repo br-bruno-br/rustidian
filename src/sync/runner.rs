@@ -22,7 +22,7 @@ use super::config::{SyncConfig, SyncFiles};
 use super::connect::load_secrets;
 use super::gate::{Gated, SaveGate};
 use super::secrets::SecretStore;
-use super::status::{Phase, SyncStatus};
+use super::status::{Phase, SyncStatus, Transfer};
 
 /// When the thread runs a cycle.
 #[derive(Clone, Copy, Debug)]
@@ -90,6 +90,9 @@ impl Shared {
     }
 }
 
+/// Called whenever the status changes.
+type Wake = dyn Fn() + Send + Sync;
+
 pub struct SyncRunner {
     commands: mpsc::Sender<Command>,
     shared: Arc<Shared>,
@@ -106,7 +109,7 @@ impl SyncRunner {
         remote: R,
         gate: Arc<SaveGate>,
         timing: Timing,
-        wake: impl Fn() + Send + 'static,
+        wake: impl Fn() + Send + Sync + 'static,
     ) -> Self {
         let (commands, receiver) = mpsc::channel();
         let (finish, finished) = mpsc::channel();
@@ -116,6 +119,7 @@ impl SyncRunner {
             paths: Mutex::new(Some(BTreeSet::new())),
         });
         let worker_shared = Arc::clone(&shared);
+        let wake: Arc<Wake> = Arc::new(wake);
         let thread = std::thread::Builder::new()
             .name("rustidian-sync".into())
             .spawn(move || {
@@ -216,20 +220,27 @@ fn run<R: Remoto>(
     remote: Gated<R>,
     timing: Timing,
     commands: &mpsc::Receiver<Command>,
-    shared: &Shared,
-    wake: &dyn Fn(),
+    shared: &Arc<Shared>,
+    wake: &Arc<Wake>,
 ) {
     let vault = options.cofre.clone();
     let mut sync = match Sincronizador::novo(options, key, remote) {
         Ok(sync) => sync,
         Err(error) => {
-            shared.update(wake, |s| {
+            shared.update(&**wake, |s| {
                 s.phase = Phase::Failed;
                 s.error = Some(format!("Não foi possível iniciar a sincronização: {error}"));
             });
             return;
         }
     };
+    let report = (Arc::clone(shared), Arc::clone(wake));
+    sync.definir_ao_progredir(Some(Box::new(move |progress| {
+        report
+            .0
+            .update(&*report.1, |s| s.progress = progress.clone());
+    })));
+    let wake: &dyn Fn() = &**wake;
     shared.update(wake, |s| s.conflicts = scan_vault(&vault).conflicts);
 
     let mut next_periodic = Instant::now();
@@ -283,7 +294,10 @@ fn cycle<R: Remoto>(
     wake: &dyn Fn(),
     allow_mass_deletion: bool,
 ) -> bool {
-    shared.update(wake, |s| s.phase = Phase::Syncing);
+    shared.update(wake, |s| {
+        s.phase = Phase::Syncing;
+        s.progress = Default::default();
+    });
     let before = scan_vault(vault);
     sync.permitir_exclusao_em_massa(allow_mass_deletion);
     sync.remoto().enter();
@@ -321,6 +335,17 @@ fn cycle<R: Remoto>(
                 s.last_sync = Some(now);
                 s.error = None;
                 s.mass_deletion = None;
+                let removed = report.apagados_local + report.lapides;
+                if report.enviados + report.baixados + report.conflitos + removed > 0 {
+                    s.last_transfer = Some(Transfer {
+                        at: now,
+                        sent: report.enviados,
+                        received: report.baixados,
+                        removed,
+                        bytes_sent: s.progress.bytes_enviados,
+                        bytes_received: s.progress.bytes_recebidos,
+                    });
+                }
                 s.refused = report.recusados;
             }
             Ok(Err(ErroSync::Remoto(ErroRemoto::Rede(reason)))) => {
@@ -449,7 +474,7 @@ pub fn start_for_vault(
     vault: &Path,
     gate: Arc<SaveGate>,
     timing: Timing,
-    wake: impl Fn() + Send + 'static,
+    wake: impl Fn() + Send + Sync + 'static,
 ) -> Result<SyncRunner, String> {
     let config = SyncConfig::load(&files.config)?;
     if !config.connected {
