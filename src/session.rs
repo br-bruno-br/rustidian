@@ -66,6 +66,9 @@ struct Session {
     /// campo, a lista começa vazia.
     #[serde(default)]
     recent_notes: Vec<String>,
+    /// As últimas pesquisas do painel de busca, a mais recente primeiro (até 10).
+    #[serde(default)]
+    search_history: Vec<String>,
 }
 
 fn default_sidebars() -> [f32; 2] {
@@ -151,6 +154,7 @@ impl NotesApp {
         self.graph.restore(Default::default());
         // A lista é de um cofre: a do cofre anterior não pode sobrar num cofre sem sessão.
         self.recent_notes.clear();
+        self.search_history.clear();
         let Some(vault) = self.vault.as_mut() else {
             return false;
         };
@@ -226,6 +230,7 @@ impl NotesApp {
         }
         recent.truncate(crate::app::RECENT_NOTES_LIMIT);
         self.recent_notes = recent;
+        self.search_history = crate::search_field::restore(&session.search_history);
         ctx.set_zoom_factor(self.ui_zoom);
         self.sort_descending = session.sort_descending;
         self.bookmarks = session.bookmarks;
@@ -311,6 +316,7 @@ impl NotesApp {
                 .iter()
                 .map(|path| rustidian::paths::slashed(path))
                 .collect(),
+            search_history: self.search_history.clone(),
         };
         let bytes = serde_json::to_vec(&session).map_err(|error| error.to_string())?;
         let Some(parent) = path.parent().map(Path::to_owned) else {

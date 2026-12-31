@@ -78,11 +78,12 @@ impl Substituir {
             return;
         }
         ui.add_space(theme::space::XS);
-        let field = ui.add(theme::text_field(
-            TextEdit::singleline(&mut self.replacement)
-                .hint_text(txt::CAMPO)
-                .desired_width(f32::INFINITY),
-        ));
+        let field = crate::search_field::plain(
+            ui,
+            egui::Id::unique("sidebar-replace"),
+            &mut self.replacement,
+            txt::CAMPO,
+        );
         crate::ui_probe::record(ui.ctx(), "replace-input", field.rect);
         if std::mem::take(&mut self.focus) {
             field.request_focus();
