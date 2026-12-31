@@ -227,6 +227,11 @@ pub fn t(english: &str) -> &str {
         "Author" => "Autor",
         "Search…" => "Buscar…",
         "Clear" => "Limpar",
+        // Campo de busca do painel lateral
+        "Clear search" => "Limpar busca",
+        "Recent searches" => "Pesquisas recentes",
+        "Clear history" => "Limpar histórico",
+        "Remove “{}” from the history" => "Tirar “{}” do histórico",
         "No values" => "Nenhum valor",
         "Vault root" => "Raiz do cofre",
         // Exportar a nota (item 20)

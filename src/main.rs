@@ -31,6 +31,7 @@ mod properties_ui;
 mod query_ui;
 mod quick_capture_ui;
 mod recovery_ui;
+mod search_field;
 mod selection_scroll;
 mod session;
 mod slash_menu_ui;
