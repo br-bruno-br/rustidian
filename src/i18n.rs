@@ -96,6 +96,7 @@ pub fn t(english: &str) -> &str {
         "Topics" => "Assuntos",
         // Quadro do diagrama
         "Full screen" => "Tela cheia",
+        "Rendering the diagram…" => "Renderizando o diagrama…",
         "Close full screen" => "Fechar tela cheia",
         "Zoom in" => "Aproximar",
         "Zoom out" => "Afastar",

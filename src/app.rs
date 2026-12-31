@@ -3203,6 +3203,7 @@ impl NotesApp {
             || self.file_move.active()
             || self.replace.active()
             || self.capture.is_open()
+            || crate::diagram_view::is_full(ctx)
         {
             return;
         }
@@ -10521,6 +10522,7 @@ impl NotesApp {
         // O que já usava o Esc antes deste quadro (diálogo, menu, busca...) fica com ele; o modo
         // foco só sai com um Esc que ninguém usou.
         let escape_busy = self.dialog.is_some()
+            || crate::diagram_view::is_full(&ctx)
             || self.conflict_visible()
             || self.pending.is_some()
             || self.loading_root.is_some()
@@ -10535,6 +10537,9 @@ impl NotesApp {
             || self.replace.active()
             || self.find.open
             || egui::Popup::is_any_open(&ctx);
+        if !self.conflict_visible() && self.pending.is_none() {
+            crate::diagram_view::escape(&ctx);
+        }
         self.editor.typewriter = self.focus_mode;
         self.sync_panes();
         self.background(&ctx);

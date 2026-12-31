@@ -1663,11 +1663,11 @@ fn follow(ui: &egui::Ui, ready: &Ready, pane: &mut Pane) {
         return;
     };
     let moving = follow.advance(ui.input(|input| input.unstable_dt));
-    for (node, point) in follow.positions() {
+    for (node, point, moved) in follow.positions() {
         let path = &ready.graph.nodes[node].path;
         if let Some(position) = pane.positions.get_mut(path) {
             *position = point;
-        } else {
+        } else if moved {
             pane.positions.insert(path.clone(), point);
         }
     }

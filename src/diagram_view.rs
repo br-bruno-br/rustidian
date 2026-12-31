@@ -37,13 +37,23 @@ fn fit(natural: Vec2, frame: Vec2) -> f32 {
         .min(1.0)
 }
 
-/// O diagrama corre da esquerda para a direita?
-fn sideways(source: &str) -> bool {
-    source
+/// Para que lado do diagrama fica o começo dele: -1 é esquerda ou topo, 1 é direita ou base.
+fn beginning(source: &str) -> Vec2 {
+    let direction = source
         .lines()
         .map(str::trim)
         .find(|line| line.starts_with("flowchart") || line.starts_with("graph"))
-        .is_some_and(|line| line.split([' ', ';']).any(|word| word == "LR"))
+        .and_then(|line| {
+            line.split([' ', ';'])
+                .filter(|word| !word.is_empty())
+                .nth(1)
+        });
+    match direction {
+        Some("LR") => egui::vec2(-1.0, 0.0),
+        Some("RL") => egui::vec2(1.0, 0.0),
+        Some("BT") => egui::vec2(0.0, 1.0),
+        _ => egui::vec2(0.0, -1.0),
+    }
 }
 
 impl View {
@@ -51,12 +61,7 @@ impl View {
     fn start(diagram: &Diagram, frame: Vec2) -> Self {
         let scale = fit(diagram.natural, frame).max(MIN_START);
         let over = diagram.natural * scale + Vec2::splat(2.0 * PADDING) - frame;
-        let begin = |over: f32| if over > 0.0 { over * 0.5 } else { 0.0 };
-        let pan = if sideways(&diagram.source) {
-            egui::vec2(begin(over.x), 0.0)
-        } else {
-            egui::vec2(0.0, begin(over.y))
-        };
+        let pan = -beginning(&diagram.source) * over.max(Vec2::ZERO) * 0.5;
         Self { scale, pan }
     }
 
@@ -115,8 +120,10 @@ fn canvas(
     // Guardada só depois que o leitor mexe; até lá o diagrama acompanha o tamanho do quadro.
     let key = id.with(("diagram-view", &diagram.source));
     let saved = ui.data(|data| data.get_temp::<View>(key));
-    let before = saved.unwrap_or_else(|| View::start(diagram, rect.size()));
-    let mut view = before;
+    let mut view = saved.unwrap_or_else(|| View::start(diagram, rect.size()));
+    // O quadro pode ter encolhido desde que o leitor mexeu.
+    view.keep_visible(diagram.natural, rect.size());
+    let before = view;
     let response = ui.interact(rect, id, egui::Sense::click_and_drag());
     let over = ui.rect_contains_pointer(rect);
     if response.dragged_by(egui::PointerButton::Primary) {
@@ -170,21 +177,32 @@ fn canvas(
             egui::StrokeKind::Inside,
         );
     }
-    let hint = egui::load::SizeHint::Width(raster_width(
-        diagram.natural,
-        view.scale,
-        ui.ctx().pixels_per_point(),
-    ));
-    if let Ok(egui::load::TexturePoll::Ready { texture }) =
-        ui.ctx()
-            .try_load_texture(&diagram.uri, egui::TextureOptions::LINEAR, hint)
-    {
-        painter.image(
-            texture.id,
-            Rect::from_center_size(rect.center() + view.pan, diagram.natural * view.scale),
-            Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
-            egui::Color32::WHITE,
-        );
+    let width = raster_width(diagram.natural, view.scale, ui.ctx().pixels_per_point());
+    match texture(ui, key.with("drawn"), &diagram.uri, width) {
+        Ok(Some(texture)) => {
+            painter.image(
+                texture,
+                Rect::from_center_size(rect.center() + view.pan, diagram.natural * view.scale),
+                Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                egui::Color32::WHITE,
+            );
+        }
+        other => {
+            let (text, color) = match other {
+                Err(error) => (format!("Mermaid: {error}"), visuals.error_fg_color),
+                Ok(_) => (
+                    t("Rendering the diagram…").to_owned(),
+                    visuals.weak_text_color(),
+                ),
+            };
+            painter.text(
+                rect.center(),
+                egui::Align2::CENTER_CENTER,
+                text,
+                egui::FontId::proportional(13.0),
+                color,
+            );
+        }
     }
 
     let mut open = false;
@@ -249,6 +267,40 @@ fn canvas(
     response
 }
 
+/// A textura na largura pedida. Ela é desenhada fora da tela; até ficar pronta vale a última, só
+/// menos nítida, em vez de um quadro vazio a cada passo do zoom.
+fn texture(
+    ui: &egui::Ui,
+    last: egui::Id,
+    uri: &str,
+    width: u32,
+) -> Result<Option<egui::TextureId>, String> {
+    let load = |width: u32| {
+        ui.ctx()
+            .try_load_texture(
+                uri,
+                egui::TextureOptions::LINEAR,
+                egui::load::SizeHint::Width(width),
+            )
+            .map(|poll| match poll {
+                egui::load::TexturePoll::Ready { texture } => Some(texture.id),
+                egui::load::TexturePoll::Pending { .. } => None,
+            })
+            .map_err(|error| error.to_string())
+    };
+    let previous = ui.data(|data| data.get_temp::<u32>(last));
+    // A anterior primeiro: usada em todo quadro, ela não é descartada antes da hora.
+    let shown = match previous.filter(|&previous| previous != width) {
+        Some(previous) => load(previous)?,
+        None => None,
+    };
+    if let Some(texture) = load(width)? {
+        ui.data_mut(|data| data.insert_temp(last, width));
+        return Ok(Some(texture));
+    }
+    Ok(shown)
+}
+
 fn full_id() -> egui::Id {
     egui::Id::unique("diagram-full-screen")
 }
@@ -272,6 +324,16 @@ fn close_full(ctx: &egui::Context) {
 /// Há um diagrama em tela cheia? O resto do app espera, como com um diálogo aberto.
 pub fn is_full(ctx: &egui::Context) -> bool {
     ctx.data(|data| data.get_temp::<String>(full_id()).is_some())
+}
+
+/// O Esc é da tela cheia antes de ser de qualquer coisa atrás dela (a busca da nota, por exemplo):
+/// chamado no começo do quadro.
+pub fn escape(ctx: &egui::Context) {
+    if is_full(ctx)
+        && ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+    {
+        close_full(ctx);
+    }
 }
 
 /// O diagrama em tela cheia, por cima da janela toda.

@@ -984,7 +984,8 @@ struct LiveImage {
     size: egui::Vec2,
     math: Option<usize>,
     note: Option<crate::note_embed_ui::Embed>,
-    diagram: Option<crate::diagram_view::Diagram>,
+    /// O diagrama e a posição dele entre os da nota, que não muda quando outro está em edição.
+    diagram: Option<(usize, crate::diagram_view::Diagram)>,
 }
 
 // Keep the original allocation alive so its pointer identifies the font
@@ -1329,10 +1330,13 @@ fn live_images(
             });
         }
     }
-    for block in &parsed.code_blocks {
-        if !block.language.eq_ignore_ascii_case("mermaid")
-            || active_line
-                .is_some_and(|line| line.start < block.range.end && line.end >= block.range.start)
+    let diagrams = parsed
+        .code_blocks
+        .iter()
+        .filter(|block| block.language.eq_ignore_ascii_case("mermaid"));
+    for (ordinal, block) in diagrams.enumerate() {
+        if active_line
+            .is_some_and(|line| line.start < block.range.end && line.end >= block.range.start)
         {
             continue;
         }
@@ -1349,7 +1353,7 @@ fn live_images(
                 size: crate::diagram_view::frame_size(&diagram, width),
                 math: None,
                 note: None,
-                diagram: Some(diagram),
+                diagram: Some((ordinal, diagram)),
             });
         }
     }
@@ -4565,7 +4569,7 @@ impl Editor {
             let widget = egui::Image::new(&image.uri)
                 .fit_to_exact_size(image.size)
                 .sense(egui::Sense::click());
-            let response = if let Some(diagram) = &image.diagram {
+            let response = if let Some((ordinal, diagram)) = &image.diagram {
                 crate::diagram_view::show(ui, rect, id.with(("live-diagram", ordinal)), diagram)
             } else if let Some(math) = image.math {
                 // Revealing one source removes its image. Keep the remaining

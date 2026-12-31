@@ -126,6 +126,62 @@ fn na_edicao_ao_vivo_arrastar_anda_no_diagrama_e_o_clique_mostra_o_codigo() {
     assert_eq!(session.active_text(), text);
 }
 
+#[test]
+fn em_tela_cheia_os_atalhos_nao_agem_atras_e_o_esc_nao_fecha_a_busca() {
+    let text = fluxo();
+    let mut session = abrir(&[("Fluxo.md", &text)], Palette::MidnightIce, true);
+    leitura(&mut session, "Fluxo.md");
+    esperar_quadro(&mut session);
+    session.key(CTRL, egui::Key::F);
+    session.settle();
+    assert!(session.app().find.open);
+    session.click_label("Tela cheia");
+    let ctx = session.app().ctx.clone();
+    assert!(crate::diagram_view::is_full(&ctx));
+    let (tabs, view) = (session.app().tabs.len(), session.app().view());
+    for key in [egui::Key::W, egui::Key::N, egui::Key::E, egui::Key::P] {
+        session.key(CTRL, key);
+    }
+    session.key(NONE, egui::Key::F2);
+    assert_eq!(session.app().tabs.len(), tabs);
+    assert!(session.app().view() == view && session.app().dialog.is_none());
+    session.key(NONE, egui::Key::Escape);
+    assert!(!crate::diagram_view::is_full(&ctx), "um Esc basta");
+    assert!(session.app().find.open, "a busca continua como estava");
+}
+
+#[test]
+fn o_zoom_de_um_diagrama_nao_muda_quando_outro_esta_em_edicao() {
+    let bloco = "```mermaid\nflowchart LR\n    A[Um] --> B[Dois]\n```\n";
+    let text = format!("Topo\n\n{bloco}\nMeio\n\n{bloco}");
+    let mut session = abrir(&[("Dois.md", &text)], Palette::MidnightIce, true);
+    session.app_mut().open_note(Path::new("Dois.md"));
+    session.settle();
+    session.command("Live preview");
+    esperar_quadro(&mut session);
+    session.wait_for(|app| !app.ctx.has_pending_images());
+    let quadros = |session: &Session| {
+        session
+            .harness
+            .query_all_by_label("Aproximar")
+            .map(|node| node.rect())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(quadros(&session).len(), 2);
+    let second = quadros(&session)[1].center();
+    ponteiro(&mut session, second, Some(true));
+    ponteiro(&mut session, second, Some(false));
+    session.settle();
+    assert!(session.has_label("125%") && session.has_label("100%"));
+    // O clique no primeiro abre o código dele; o segundo continua com o zoom.
+    let first = quadros(&session)[0].left_bottom() + egui::vec2(-200.0, 30.0);
+    ponteiro(&mut session, first, Some(true));
+    ponteiro(&mut session, first, Some(false));
+    session.settle();
+    assert_eq!(quadros(&session).len(), 1);
+    assert!(session.has_label("125%"));
+}
+
 fn grafo() -> Session {
     let notas = cofre_do_grafo();
     let cofre: Vec<(&str, &str)> = notas

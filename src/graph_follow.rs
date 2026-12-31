@@ -112,30 +112,45 @@ impl Follow {
     fn step(&mut self) {
         let mut force = vec![[0.0; 2]; self.nodes.len()];
         for spring in &self.springs {
-            for axis in 0..2 {
-                let stretch =
-                    self.points[spring.b][axis] - self.points[spring.a][axis] - spring.rest[axis];
-                force[spring.a][axis] += stretch;
-                force[spring.b][axis] -= stretch;
-            }
+            let (a, b) = (self.points[spring.a], self.points[spring.b]);
+            let stretch = [b[0] - a[0] - spring.rest[0], b[1] - a[1] - spring.rest[1]];
+            force[spring.a] = [
+                force[spring.a][0] + stretch[0],
+                force[spring.a][1] + stretch[1],
+            ];
+            force[spring.b] = [
+                force[spring.b][0] - stretch[0],
+                force[spring.b][1] - stretch[1],
+            ];
         }
         let mut fastest = 0.0_f32;
-        for node in 1..self.nodes.len() {
-            for axis in 0..2 {
+        // O primeiro está na mão: não obedece às molas.
+        for (node, force) in force.iter().enumerate().skip(1) {
+            let degree = self.degree[node].max(1.0);
+            let home = self.home[node];
+            let (point, speed) = (&mut self.points[node], &mut self.speed[node]);
+            for (axis, force) in force.iter().enumerate() {
                 // Pela média das molas: o nó com muitas ligações pesa mais e a conta não estoura.
-                let pull = force[node][axis] / self.degree[node].max(1.0) * SPRING
-                    - (self.points[node][axis] - self.home[node][axis]) * HOME
-                    - self.speed[node][axis] * DAMPING;
-                self.speed[node][axis] += pull * STEP;
-                self.points[node][axis] += self.speed[node][axis] * STEP;
-                fastest = fastest.max(self.speed[node][axis].abs());
+                let pull = force / degree * SPRING
+                    - (point[axis] - home[axis]) * HOME
+                    - speed[axis] * DAMPING;
+                speed[axis] += pull * STEP;
+                point[axis] += speed[axis] * STEP;
+                fastest = fastest.max(speed[axis].abs());
             }
         }
         self.calm = if fastest < CALM { self.calm + 1 } else { 0 };
     }
 
-    pub fn positions(&self) -> impl Iterator<Item = (usize, Point)> + '_ {
-        self.nodes.iter().copied().zip(self.points.iter().copied())
+    /// Cada nó, onde está e se saiu do lugar de antes do arrasto.
+    pub fn positions(&self) -> impl Iterator<Item = (usize, Point, bool)> + '_ {
+        self.nodes
+            .iter()
+            .zip(self.points.iter().zip(&self.home))
+            .map(|(&node, (&point, home))| {
+                let moved = (point[0] - home[0]).hypot(point[1] - home[1]) > 0.5;
+                (node, point, moved)
+            })
     }
 }
 
@@ -206,7 +221,10 @@ mod tests {
         let mut follow = Follow::new(5, [(5, 5)].into_iter(), |_| [0.0; 2]);
         follow.hold([10.0, 10.0]);
         settle(&mut follow);
-        assert_eq!(follow.positions().collect::<Vec<_>>(), [(5, [10.0, 10.0])]);
+        assert_eq!(
+            follow.positions().collect::<Vec<_>>(),
+            [(5, [10.0, 10.0], true)]
+        );
         follow.advance(f32::NAN);
         assert_eq!(follow.points[0], [10.0, 10.0]);
     }

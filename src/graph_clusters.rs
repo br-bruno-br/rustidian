@@ -270,7 +270,8 @@ fn relax(sizes: &[f32], links: &[(usize, usize)], spacing: f32, link: f32) -> Ve
         0..=1 => 0,
         2..=300 => 160,
         301..=2000 => 80,
-        _ => 40,
+        2001..=10_000 => 40,
+        _ => 16,
     };
     let pull = 0.15 + 0.85 * link;
     let mut push = vec![[0.0; 2]; count];
@@ -383,7 +384,8 @@ fn pack(radius: &[f32], bridges: &BTreeMap<(usize, usize), f32>, tuning: Tuning)
         0..=1 => 0,
         2..=200 => 240,
         201..=1000 => 60,
-        _ => 12,
+        1001..=3000 => 12,
+        _ => 3,
     };
     for _ in 0..rounds {
         for (&(a, b), &weight) in bridges {
@@ -402,7 +404,11 @@ fn pack(radius: &[f32], bridges: &BTreeMap<(usize, usize), f32>, tuning: Tuning)
         }
         separate(&mut centers);
     }
-    for _ in 0..if count > 1000 { 20 } else { 200 } {
+    for _ in 0..match count {
+        0..=1000 => 200,
+        1001..=3000 => 20,
+        _ => 4,
+    } {
         if !separate(&mut centers) {
             break;
         }
